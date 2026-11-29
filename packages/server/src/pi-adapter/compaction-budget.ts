@@ -1,5 +1,5 @@
 import { getCurrentTools, type AssistantMessage, type Model, type Context } from "@earendil-works/pi-ai";
-import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, estimateTokens, serializeConversation } from "@earendil-works/pi-coding-agent";
 
 type SummaryMessages = Parameters<typeof convertToLlm>[0];
 export const AGY_INPUT_MAX_CHARS = 60_000;
@@ -33,15 +33,26 @@ export function requestSize(context: Context): number {
 		+ bytes(context.systemPrompt ?? "") + estimatedWireSize(context.tools ?? getCurrentTools(context.messages));
 }
 
-export function estimatedWireSize(value: unknown): number {
+function payloadContent(value: unknown) {
 	let pictures = 0;
 	const encoded = JSON.stringify(value, (_key, item) => {
 		if (!["image", "image_url", "input_image"].includes(item?.type) && !/^image\//.test(item?.inlineData?.mimeType ?? "")) return item;
 		pictures++;
 		return { type: "image" };
 	});
-	// Same estimate per normalized image as Pi's context estimator; not a wire byte limit.
-	return bytes(encoded ?? "") + pictures * 1200;
+	return { encoded: encoded ?? "", pictures };
+}
+
+export function estimatedWireSize(value: unknown): number {
+	const { encoded, pictures } = payloadContent(value);
+	return bytes(encoded) + pictures * 1200;
+}
+
+/** Ordinary CLI frames include history, system text and tool schemas. Compare
+ * tokens with the model window; reserve byte accounting for controlled summaries. */
+export function estimatedPayloadTokens(value: unknown): number {
+	const { encoded, pictures } = payloadContent(value);
+	return estimateTokens({ role: "user", content: encoded, timestamp: 0 }) + pictures * 1200;
 }
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};

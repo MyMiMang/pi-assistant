@@ -50,7 +50,8 @@
 | `src/pi-adapter/cli-models/context-input.ts` | 编程工具共用记忆块拆分、Pi 公开摘要识别、期间对话增量渲染及输入预算；复用 convert 转录与图片转换 |
 | `test/cli-context-input.test.ts`、`test/cli-models-limits.test.ts` | 上下文归属纯逻辑回归：记忆稳定指纹、消息锚点、跨模型工具转录、摘要补发/超限重开、Pi/models.dev 查表和未知回退 |
 | `e2e/cli-context-ownership-ui.mjs` | 临时假 agy + Mock 中转反复切换，逐轮核验原对话/进程和增量不重复；fake-agy 的 FAKE_AGY_TRACE 独立观测输入 |
-| `test/cli-models-core.test.ts` | 共用渠道离线回归：fresh 超限交 Pi 整理（公开 convertToLlm 识别摘要）、整理后裁剪、空输出错误保留续用及失效清理 |
+| `test/cli-models-core.test.ts` | 共用渠道离线回归：fresh 超限交 Pi 整理、中文普通输入按 token 检查、摘要保守预算、空输出错误保留续用及失效清理 |
+| `test/cli-models-switch-session.test.ts` | 四家假 CLI 的真实协议与 Pi 会话串行切换：各用当前模型整理、期间摘要交接、工具只执行一次；复用 fake-claude/codex/agy/opencode |
 | `src/pi-adapter/cli-models/session-context.ts` | 会话宿主、原生过程公开 hook、标题历史与清理 |
 | `src/pi-adapter/session-events.ts` | 从 index 拆出的会话归一化事件与 entry 映射；组合原生展示事件 |
 | `src/agent-runtime/native-acp-permission.ts` | 复用凭据判断和 requests，按一次性选项审批，暂停取消 |
@@ -129,8 +130,8 @@
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；已删除备用模型选择与重试，兼容 Codex 登录协议 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
 | `agent-runtime/compaction-effects.ts` | 把整理终止与摘要请求用量写入对应对话/帮手，复用消息与用量账本 |
-| `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 容量估算、按线路观察输入上限、有界滚动摘要和普通渠道发送前保护；CLI 恢复检查位于 `cli-models/channel-core.ts` |
-| `test/codex-login-compaction.test.ts`、`test/fixtures/mock-codex-responses.ts`、`e2e/current-model-compaction-ui.mjs` | 真实 Codex 登录编码器 + 合成 OAuth / 本地 SSE：长历史切换、分段、原会话续聊和失败保留；Responses 流格式与 e2e/mock-openai 共用 |
+| `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 复用 Pi token 估算检查普通 CLI 完整输入，受控摘要保留 UTF-8 保守预算；按线路观察上限、有界滚动摘要；CLI 恢复检查位于 `cli-models/channel-core.ts` |
+| `test/codex-login-compaction.test.ts`、`test/fixtures/mock-codex-responses.ts`、`e2e/current-model-compaction-ui.mjs` | 真实 Codex 登录编码器 + 合成 OAuth / 本地 SSE：长历史分段与失败保留，反重力→登录→本机 Codex 携带长中文和完整工具集原对话续聊；复用 Responses 流格式 |
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |

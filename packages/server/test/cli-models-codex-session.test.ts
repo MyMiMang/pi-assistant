@@ -34,11 +34,17 @@ after(() => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-test("当前 Codex 命令行通过无工具临时线程生成真实摘要，再在原 Pi 对话续聊", { timeout: 60_000 }, async () => {
+test("当前 Codex 无工具整理后，携带 115 个工具及中文历史在原 Pi 对话续聊", { timeout: 60_000 }, async () => {
 	setScenario("text");
 	const cwd = join(config.workspaceRoot, "codex-current-summary"); mkdirSync(cwd, { recursive: true });
+	const window = models.getModel(CODEX_PROVIDER, "gpt-6.1-sol")!.contextWindow;
+	const customTools = Array.from({ length: 114 }, (_, i) => defineTool({
+		name: `fixture_${i}`, label: `测试 ${i}`, description: "测".repeat(Math.ceil(window / 114)),
+		parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text" as const, text: "fixture" }], details: {} }),
+	}));
+	const toolNames = ["read", ...customTools.map(t => t.name)];
 	const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
-		model: { provider: CODEX_PROVIDER, id: "gpt-6.1-sol" }, systemPromptAppend: [], tools: ["read"], minimalExtensions: true,
+		model: { provider: CODEX_PROVIDER, id: "gpt-6.1-sol" }, systemPromptAppend: ["中文规则".repeat(2000)], tools: toolNames, customTools, minimalExtensions: true,
 		extensions: [{ name: "current-summary", factory: boundedCompaction({ confirm: async () => true }) }],
 	});
 	try {
@@ -50,10 +56,12 @@ test("当前 Codex 命令行通过无工具临时线程生成真实摘要，再�
 		assert.equal(session.sessionId, id);
 		setScenario("meta");
 		await promptSession(session, "继续验收");
+		const last = session.messages.at(-1);
+		assert.ok(last?.role === "assistant" && last.stopReason === "stop", last?.role === "assistant" ? last.errorMessage ?? "回复未正常结束" : "没有完成回复");
 		const next = JSON.parse(lastAssistantText(session)) as { input: string; tools: string[]; ephemeral: boolean };
 		assert.match(next.input, /当前 Codex 的摘要/);
 		assert.match(next.input, /继续验收/);
-		assert.deepEqual(next.tools, ["read"]);
+		assert.deepEqual(next.tools, toolNames);
 		assert.equal(next.ephemeral, false);
 	} finally { await disposeSession(session); setScenario("one-tool"); }
 });
@@ -79,7 +87,7 @@ test("Pi 会话端到端：Pi 执行工具并把结果交回同一个 Codex 线�
 		parameters: Type.Object({ text: Type.String() }),
 		execute: async (_id, params) => {
 			ran.push(params.text);
-			return { content: [{ type: "text", text: large ? `REJECTED_LARGE_TOOL_BODY:${"x".repeat(300_000)}` : `ECHO:${params.text}` }], details: {} };
+			return { content: [{ type: "text", text: large ? `REJECTED_LARGE_TOOL_BODY:${"x".repeat(models.getModel(CODEX_PROVIDER, "gpt-6.1-sol")!.contextWindow * 5)}` : `ECHO:${params.text}` }], details: {} };
 		},
 	});
 	const create = (sessionFile?: string) => createPiSession({

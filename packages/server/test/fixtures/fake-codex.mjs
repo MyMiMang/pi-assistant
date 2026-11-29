@@ -4,7 +4,7 @@
 // 环境变量：FAKE_CODEX_SCENARIO / FAKE_CODEX_SCENARIO_FILE（场景；文件优先，每轮重新读）、FAKE_CODEX_MCP（假装用户配置里有这些 MCP，逗号分隔）、
 // FAKE_CODEX_ARGS_FILE（每次 app-server 启动把 argv 追加一行 JSON）、FAKE_CODEX_STATE（线程表存放的 JSON 文件，跨进程续用）、
 // FAKE_CODEX_LOG（每个请求追加一行 JSON，单测看收到了什么）。
-// 场景：text | one-tool | meta | hang | steer | not-logged-in | crash | server-requests | image-tool | think | e2e-bash | summary
+// 场景：text | ack | one-tool | meta | hang | steer | not-logged-in | crash | server-requests | image-tool | think | e2e-bash | summary
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -124,7 +124,7 @@ async function runTurn(threadId, turnId, input) {
 		tokenUsage(threadId, turnId);
 		return end(threadId, turnId);
 	}
-	await say(threadId, turnId, "msg_1", `你好，收到：${user}`);
+	await say(threadId, turnId, "msg_1", sc === "ack" ? "本机 Codex 已接手，继续验收。" : `你好，收到：${user}`);
 	tokenUsage(threadId, turnId);
 	return end(threadId, turnId);
 }

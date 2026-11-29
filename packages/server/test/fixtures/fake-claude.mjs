@@ -158,7 +158,11 @@ if (scenario === "env-dump") {
 const tools = await handshake();
 init(tools);
 
-if (scenario === "text") {
+if (scenario === "summary") {
+	if (tools.length || !first.includes("<conversation>")) throw new Error("summary fixture expected no tools and conversation");
+	streamText("当前 Claude 的摘要：停止部署，保留待验收事项。");
+	result("summary");
+} else if (scenario === "text") {
 	streamText(`你好，收到：${first}`);
 	result(`你好，收到：${first}`);
 } else if (scenario === "two-tools") {

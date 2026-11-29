@@ -7,7 +7,7 @@
  * 加新的一家 = 写一个 `CliBackend`（见 docs/MODULES.md），不要复制这里的流程。
  */
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type Api, type AssistantMessageEventStream, type Message, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
-import { estimatedWireSize, inputBudget } from "../compaction-budget.ts";
+import { estimatedPayloadTokens, estimatedWireSize, inputBudget, SUMMARY_INPUT_TOO_LARGE } from "../compaction-budget.ts";
 import { inputChars, splitTurnMemory, summaryOf, withTurnMemory } from "./context-input.ts";
 import type { TokenUsage } from "../../cli-agents/events.ts";
 import type { Tool } from "../../cli-agents/tool-bridge.ts";
@@ -211,11 +211,16 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const compactedCodex = model.provider === "codex" && summaryHash !== previous?.summaryHash;
 		const protectedSend = recovery || compactedCodex || intent?.piaContextSummary === true;
 		const freshInput = () => withTurnMemory(renderFreshInput(messages, protectedSend || backend.freshInputMaxChars === undefined ? undefined : Math.max(0, backend.freshInputMaxChars - memory.length)), memory);
-		const check = (input: CliInput, framing: unknown) => {
+		const check = (input: CliInput, framing: unknown, allowRecovery = messages.at(-1)?.role === "user") => {
 			options?.signal?.throwIfAborted();
 			const chars = typeof input === "string" ? input.length : inputChars(input);
-			if ((backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || estimatedWireSize(framing) > inputBudget(model, options?.maxTokens))
-				throw new Error(recovery ? "历史已整理，本次输入仍超出模型容量，尚未发送。" : "单次整理请求超出渠道容量，尚未发送。");
+			const measure = intent?.piaContextSummary ? estimatedWireSize : estimatedPayloadTokens;
+			if ((backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || measure(framing) > inputBudget(model, options?.maxTokens)) {
+				// A fresh user input can enter the existing one-shot overflow recovery.
+				// A tool result has already executed: do not turn a blocked return into a retry.
+				const overflow = allowRecovery ? "（context window exceeded）" : "";
+				throw new Error(intent?.piaContextSummary ? SUMMARY_INPUT_TOO_LARGE : recovery ? "历史已整理，本次输入仍超出模型容量，尚未发送。" : `本次发送上下文超出模型容量，尚未发送。${overflow}`);
+			}
 		};
 		const baseComposite = backend.composite(model.id, tools, systemPrompt, key);
 		// 切换账号后把账号作用域放进指纹，自动新开会话，不复用旧账号的 conversationId；系统提示、记忆和对话历史照常保留。
@@ -238,7 +243,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				if (protectContinuation) {
 					try {
 						const extra = [...cont.results.values(), ...cont.extras];
-						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools });
+						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools }, false);
 					} catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
 				}
 				b.start();
@@ -247,7 +252,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				existing.pendingIds = new Set();
 				try { await backend.resume(existing, cont, ids, protectContinuation ? (input, frame) => {
 					existing.modelSelection?.throwIfAborted();
-					check(input, frame);
+					check(input, frame, false);
 				} : undefined); }
 				catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
 				await pump(existing, b, model, options, { messages, canRetryFresh: false });

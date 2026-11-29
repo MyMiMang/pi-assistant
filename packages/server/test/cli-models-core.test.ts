@@ -10,7 +10,7 @@ import { makeSyncEntry, SyncStore } from "../src/pi-adapter/cli-models/sync-map.
 
 const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
 const model = { id: "fake", api: "fake", provider: "fake", contextWindow: 32_000, maxTokens: 4_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<Api>;
-function fixture(max?: number, native = false) {
+function fixture(max?: number, native = false, target = model) {
  const requests: LaunchRequest[] = [];
  const store = new SyncStore(null);
  let steps: Step[] = [{ type: "finish", reason: "stop", sessionId: "saved" }];
@@ -29,12 +29,52 @@ function fixture(max?: number, native = false) {
  };
  const channel = createCliChannel(backend, store);
  async function run(messages: Message[], tools = true, systemPrompt?: string, overrides = {}) {
-  const stream = channel.streamSimple(model, normalizeContext({ messages, systemPrompt, tools: tools ? [{ name: "echo", description: "echo", parameters: { type: "object", properties: {} } }] : [] }), { sessionId: "key", ...overrides });
+  const stream = channel.streamSimple(target, normalizeContext({ messages, systemPrompt, tools: tools ? [{ name: "echo", description: "echo", parameters: { type: "object", properties: {} } }] : [] }), { sessionId: "key", ...overrides });
   for await (const _ of stream) { /* drain */ }
   return stream.result();
  }
  return { requests, store, run, setSteps: (s: Step[]) => { steps = s; }, missing: () => { launchError = true; }, resumes: () => resumes };
 }
+
+for (const provider of ["codex", "claude-code", "antigravity", "opencode-cli", "fixture-native"]) test(`${provider}：普通恢复按 token 放行中文，摘要保留保守预算，真实超限不发送`, async () => {
+ const f = fixture(provider === "antigravity" ? 60_000 : undefined, provider === "fixture-native", { ...model, provider });
+ const chinese = [user("中文".repeat(8_000))];
+ assert.equal((await f.run(chinese, true, undefined, { piaContextRecovery: {} })).stopReason, "stop");
+ assert.equal(f.requests.length, 1);
+ const summary = await f.run(chinese, false, undefined, { piaContextSummary: true });
+ assert.match(summary.errorMessage!, /单次整理请求/);
+ assert.equal(isContextOverflow(summary), false);
+ const compacted = convertToLlm([{ role: "compactionSummary", summary: "旧步骤已完成", tokensBefore: 1000, timestamp: 0 }])[0];
+ const oversized = await f.run([compacted, user("x".repeat(160_000))], true, undefined, { piaContextRecovery: {} });
+ assert.match(oversized.errorMessage!, /历史已整理.*尚未发送/);
+ assert.equal(isContextOverflow(oversized), false, "已恢复一次的输入不能循环整理");
+ assert.equal(f.requests.length, 1);
+});
+
+test("Codex 整理后普通发送真超限归入溢出恢复，不误报成摘要请求", async () => {
+ const f = fixture(undefined, false, { ...model, provider: "codex" });
+ const summary = convertToLlm([{ role: "compactionSummary", summary: "已完成旧步骤，当前任务待办", tokensBefore: 1000, timestamp: 0 }])[0];
+ const result = await f.run([summary, user("x".repeat(160_000))]);
+ assert.equal(isContextOverflow(result), true);
+ assert.match(result.errorMessage!, /本次发送上下文/);
+ assert.doesNotMatch(result.errorMessage!, /单次整理请求/);
+ assert.equal(f.requests.length, 0);
+});
+
+test("Codex 工具回填附带超长插话时不触发重做，即使末条消息是用户", async () => {
+ const f = fixture(undefined, false, { ...model, provider: "codex" });
+ const summary = convertToLlm([{ role: "compactionSummary", summary: "旧步骤已完成", tokensBefore: 1000, timestamp: 0 }])[0];
+ const before = [summary, user("当前任务")];
+ f.setSteps([{ type: "content", ev: { type: "tool_call_start", id: "t", name: "echo" } }, { type: "content", ev: { type: "tool_call_end", id: "t", name: "echo", args: {} } }, { type: "tool_use" }]);
+ const call = await f.run(before);
+ assert.equal(call.stopReason, "toolUse");
+ const result: Message = { role: "toolResult", toolCallId: "t", toolName: "echo", content: [{ type: "text", text: "已执行一次" }], isError: false, timestamp: 2 };
+ const blocked = await f.run([...before, call, result, user("x".repeat(160_000))]);
+ assert.match(blocked.errorMessage!, /本次发送上下文.*尚未发送/);
+ assert.equal(isContextOverflow(blocked), false);
+ assert.equal(f.resumes(), 0);
+ assert.equal(f.requests.length, 1);
+});
 
 test("fresh 超限先交 Pi 整理；公开转换的摘要允许淘汰历史；未超与 oneShot 正常", async () => {
  const f = fixture(200);

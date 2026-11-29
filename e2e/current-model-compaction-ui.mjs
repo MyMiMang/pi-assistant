@@ -1,6 +1,6 @@
-/** Fake agy → real Codex login encoder backed by local SSE → same conversation continues. */
+/** Fake agy → real Codex login encoder/local SSE → fake Codex CLI, same conversation. */
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,14 @@ import { closeModelPanel, openModelMenu } from "./model-menu-flow.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const run = makeTempRun("pia-current-model-compact-");
 const out = artifactDir("current-model-compaction");
+const wireFile = join(run.runDir, "codex-wire.jsonl");
+const scenarioFile = join(run.runDir, "codex-scenario");
+const command = join(run.runDir, "fake-codex.cjs");
+writeFileSync(scenarioFile, "ack");
+writeFileSync(command, `#!/usr/bin/env node
+const {execve}=require('node:process');
+execve(${JSON.stringify(process.execPath)},[${JSON.stringify(process.execPath)},${JSON.stringify(join(root, "packages/server/test/fixtures/fake-codex.mjs"))},...process.argv.slice(2)],{...process.env,FAKE_CODEX_SCENARIO_FILE:${JSON.stringify(scenarioFile)},FAKE_CODEX_LOG:${JSON.stringify(wireFile)}});
+`, { mode: 0o755 });
 const port = await new Promise(resolve => { const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const base = `http://127.0.0.1:${port}`;
 const j = async (path, method = "GET", body) => {
@@ -40,7 +48,7 @@ try {
 	});
 	server = startTempServer({ root, port, run, extra: {
 		PIA_AGY_COMMAND: join(root, "packages/server/test/fixtures/fake-agy.mjs"),
-		PIA_CLAUDE_COMMAND: "", PIA_CODEX_COMMAND: "", PIA_OPENCODE_COMMAND: "", PIA_TEST_CODEX_URL: codex.url,
+		PIA_CLAUDE_COMMAND: "", PIA_CODEX_COMMAND: command, PIA_OPENCODE_COMMAND: "", PIA_TEST_CODEX_URL: codex.url,
 	} });
 	await wait(async () => { try { return (await fetch(base + "/api/system")).ok; } catch { return false; } }, "启动临时服务");
 	await j("/api/settings", "PUT", { onboarded: true, skillSuggestEnabled: false });
@@ -87,9 +95,32 @@ try {
 	await page.getByTestId("main-conversation").getByText("继续验收 a.ts，项目代号青竹，保持停止部署。", { exact: true }).waitFor();
 	assert.equal((await agentNow()).conversation_id, cid);
 	await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-continue.png"));
+	// Synthetic Chinese history + the server's complete tool set reproduces the
+	// post-compaction handoff: wire bytes exceed the window while tokens fit.
+	await j(`/api/agents/${agent.id}/messages`, "POST", { text: "继续验收：本机交接标记" + "中".repeat(120_000), conversationId: cid });
+	await wait(async () => (await agentNow()).status === "idle", "登录渠道补充中文历史");
+	const cliMenu = await openModelMenu(page);
+	await page.getByTestId("model-search").fill("gpt-6.1-sol");
+	await cliMenu.locator('[data-testid=model-option][data-model="codex/gpt-6.1-sol"]').first().click();
+	await wait(async () => (await agentNow()).model.provider === "codex", "切换本机 Codex");
+	await closeModelPanel(page);
+	await box.fill("本机 Codex 继续验收"); await box.press("Enter");
+	await page.getByTestId("main-conversation").getByText("本机 Codex 已接手，继续验收。", { exact: true }).waitFor();
+	await wait(async () => (await agentNow()).status === "idle", "本机 Codex 完成");
+	const wire = readFileSync(wireFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
+	const start = wire.findLast(row => row.method === "thread/start").params;
+	const turn = wire.findLast(row => row.method === "turn/start").params;
+	const cliModel = (await j("/api/models")).find(m => m.provider === "codex" && m.id === "gpt-6.1-sol");
+	assert.ok(Buffer.byteLength(JSON.stringify({ ...start, ...turn })) > cliModel.contextWindow, "覆盖旧字节/token误拦");
+	assert.match(JSON.stringify(turn.input), /项目代号青竹/);
+	assert.match(JSON.stringify(turn.input), /本机交接标记/);
+	assert.match(JSON.stringify(turn.input), /本机 Codex 继续验收/);
+	assert.ok(start.dynamicTools.length > 50);
+	assert.equal((await agentNow()).conversation_id, cid);
+	await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-cli-handoff.png"));
 	assert.deepEqual(errors, []);
-	writeFileSync(join(out, "result.json"), JSON.stringify({ summaryRequests: summaries.length, sameConversation: true, protocol: "openai-codex-responses", realAccounts: false }, null, 2));
-	console.log(`PASS：反重力 → Codex 登录协议，${summaries.length} 段整理并在原对话续聊。截图：${out}`);
+	writeFileSync(join(out, "result.json"), JSON.stringify({ summaryRequests: summaries.length, sameConversation: true, protocols: ["openai-codex-responses", "codex-app-server"], cliTools: start.dynamicTools.length, realAccounts: false }, null, 2));
+	console.log(`PASS：反重力 → Codex 登录协议 → 本机 Codex，${summaries.length} 段整理、${start.dynamicTools.length} 个工具，原对话续聊。截图：${out}`);
 } catch (error) {
 	console.error(server?.logs().slice(-4000));
 	if (page) await page.screenshot({ path: join(out, "failure.png") }).catch(() => {});
