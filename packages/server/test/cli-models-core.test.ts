@@ -9,15 +9,15 @@ import { EventQueue } from "../src/pi-adapter/cli-models/event-queue.ts";
 import { makeSyncEntry, SyncStore } from "../src/pi-adapter/cli-models/sync-map.ts";
 
 const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
-const model = { id: "fake", api: "fake", provider: "fake", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<Api>;
-function fixture(max?: number) {
+const model = { id: "fake", api: "fake", provider: "fake", contextWindow: 32_000, maxTokens: 4_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<Api>;
+function fixture(max?: number, native = false) {
  const requests: LaunchRequest[] = [];
  const store = new SyncStore(null);
  let steps: Step[] = [{ type: "finish", reason: "stop", sessionId: "saved" }];
  let launchError = false;
  let resumes = 0;
  const backend: CliBackend<CliLive> = {
-  label: "fake", freshInputMaxChars: max, composite: (model, tools, prompt) => prompt ? toolsPromptComposite(model, tools, prompt) : "same",
+  label: "fake", freshInputMaxChars: max, checkContinuationComposite: native, composite: (model, tools, prompt) => prompt ? toolsPromptComposite(model, tools, prompt) : "same",
   async launch(req) {
    requests.push(req);
    if (launchError && req.resumeSessionId) throw new Error("missing");
@@ -28,8 +28,8 @@ function fixture(max?: number) {
   async resume(l) { resumes++; l.queue.push({ type: "event" }); }, abort() {}, step: () => steps, isResumeFailure: (m) => m === "missing",
  };
  const channel = createCliChannel(backend, store);
- async function run(messages: Message[], tools = true, systemPrompt?: string) {
-  const stream = channel.streamSimple(model, normalizeContext({ messages, systemPrompt, tools: tools ? [{ name: "echo", description: "echo", parameters: { type: "object", properties: {} } }] : [] }), { sessionId: "key" });
+ async function run(messages: Message[], tools = true, systemPrompt?: string, overrides = {}) {
+  const stream = channel.streamSimple(model, normalizeContext({ messages, systemPrompt, tools: tools ? [{ name: "echo", description: "echo", parameters: { type: "object", properties: {} } }] : [] }), { sessionId: "key", ...overrides });
   for await (const _ of stream) { /* drain */ }
   return stream.result();
  }
@@ -55,6 +55,44 @@ test("fresh 超限先交 Pi 整理；公开转换的摘要允许淘汰历史；�
  const one = fixture(200);
  await one.run([user("长".repeat(500))], false);
  assert.equal(one.requests.length, 1);
+});
+
+test("恢复路径核对最终 payload，native fresh 备选过长不启动；摘要不裁切", async () => {
+ const recovery = { piaContextRecovery: {} };
+ const f = fixture(300);
+ const first = await f.run([user("第一轮")]);
+ const messages = [user("第一轮"), first, user("新请求")];
+ assert.equal((await f.run(messages, true, undefined, recovery)).stopReason, "stop");
+ assert.equal(f.requests[1].resumeSessionId, "saved");
+ assert.deepEqual(f.requests[1].input, [{ type: "text", text: "新请求" }]);
+ const before = f.requests.length;
+ assert.equal((await f.run([user("安全请求")], true, undefined, { ...recovery, onPayload: (p: object) => ({ ...p, input: "重".repeat(800) }) })).stopReason, "error");
+ assert.equal(f.requests.length, before);
+ assert.match((await f.run([user("长".repeat(800))], false, undefined, { piaContextSummary: true })).errorMessage ?? "", /尚未发送/);
+ assert.equal(f.requests.length, before);
+ const n = fixture(300, true);
+ const previous = await fixture().run([user("先前请求")]);
+ const history = [user("旧".repeat(600)), previous, user("短增量")];
+ n.store.set("key", makeSyncEntry("saved", "same", history.slice(0, 1), previous));
+ assert.match((await n.run(history, true, undefined, recovery)).errorMessage ?? "", /尚未发送/);
+ assert.equal(n.requests.length, 0);
+});
+
+test("恢复代际只回填新轮工具，旧结果不重放，且新结果仍受预算约束", async () => {
+ const steps: Step[] = [{ type: "content", ev: { type: "tool_call_start", id: "t", name: "echo" } }, { type: "content", ev: { type: "tool_call_end", id: "t", name: "echo", args: {} } }, { type: "tool_use" }];
+ for (const mode of ["new", "old", "large"] as const) {
+  const f = fixture(300);
+  const generation = { piaContextRecovery: {} };
+  f.setSteps(steps);
+  const first = await f.run([user("恢复任务")], true, undefined, mode === "old" ? {} : generation);
+  assert.equal(first.stopReason, "toolUse");
+  const result: Message = { role: "toolResult", toolCallId: "t", toolName: "echo", content: [{ type: "text", text: mode === "large" ? "x".repeat(400) : "已执行一次" }], isError: false, timestamp: 2 };
+  f.setSteps([{ type: "finish", reason: "stop" }]);
+  const outcome = await f.run([user("恢复任务"), first, result], true, undefined, generation);
+  assert.equal(outcome.stopReason, mode === "new" ? "stop" : "error");
+  assert.equal(f.resumes(), mode === "new" ? 1 : 0);
+  assert.equal(f.requests.length, 1);
+ }
 });
 
 test("两轮系统提示对比：记忆变化不重开，稳定规则变化才重开", async () => {

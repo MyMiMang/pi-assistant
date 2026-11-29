@@ -173,8 +173,9 @@ export class CodexHub {
 		return this.starting;
 	}
 
-	async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
+	async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, beforeSend?: () => void): Promise<T> {
 		const c = await this.ensure();
+		beforeSend?.();
 		return c.request<T>(method, params, timeoutMs);
 	}
 
@@ -208,6 +209,10 @@ export class CodexHub {
 
 	markLoaded(threadId: string): void {
 		this.loaded.add(threadId);
+	}
+
+	forgetLoaded(threadId: string): void {
+		this.loaded.delete(threadId);
 	}
 
 	private clearIdle(): void {

@@ -41,6 +41,7 @@ import { guardTools } from "./tool-guard.ts";
 import { releaseNativeSessionContext } from "./cli-models/session-context.ts";
 import { isCliQuotaError } from "./cli-models/provider.ts";
 import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, runWithContextRecovery, syncContextOwnership } from "./context-ownership.ts";
+import { attachContextSendBudget } from "./context-send-budget.ts";
 export { subscribeContextSession as subscribeSession, contextUsage, sessionStats, setContextRecoveryFallback } from "./context-ownership.ts";
 export type { AgentEvent, NativeToolEvent } from "./session-events.ts";
 export { recallQueuedSteer } from "./queue-recall.ts";
@@ -514,11 +515,11 @@ export interface CreateSessionOptions {
 	parentSession?: string;
 	continueRecent?: boolean;
 	model: { provider: string; id: string };
-	/** 思考强度（已按模型收敛） */
-	thinking?: string;
+	thinking?: string; // 已按模型收敛
 	systemPromptAppend: string[];
 	extensions: { name: string; factory: ExtensionFactory }[];
 	waitingForUser?: () => boolean;
+	modelSelectionSignal?: () => AbortSignal;
 	skillPaths?: string[];
 	/**
 	 * 技能选集：只保留返回 true 的技能（在路径白名单之后再次过滤）。
@@ -662,8 +663,7 @@ export async function createPiSession(o: CreateSessionOptions): Promise<AgentSes
 		...(o.excludeTools?.length ? { excludeTools: o.excludeTools } : {}),
 		...(o.customTools?.length ? { customTools: o.customTools } : {}),
 	});
-	installLimitLearning(session);
-	// 触发 session_start：MCP 扩展在此时连接服务器（如 cua-driver）
+	installLimitLearning(session); attachContextSendBudget(session, o.modelSelectionSignal); // session_start 连接 MCP
 	await session.bindExtensions({ onError: (e) => console.warn("[ext]", (e as { error?: unknown }).error ?? e) });
 	if (o.sessionFile) refreshResumedTools(session, o.tools);
 	return session;

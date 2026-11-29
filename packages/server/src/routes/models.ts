@@ -9,6 +9,7 @@ import { bus } from "../bus.ts";
 import { addClaudeCustomModel, claudeCustomModels, removeClaudeCustomModel } from "../claude-custom-models.ts";
 import { cliServices } from "../cli-services.ts";
 import { getSetting, setSetting } from "../db.ts";
+import { saveDefaultModel } from "../agent-runtime/compaction-selection.ts";
 import { answerLogin, cancelLogin, loginLog, startLogin } from "../login-flows.ts";
 import { customProviders, defaultModel, defaultModelSetting, defaultThinking, defaultThinkingSetting, isThinkingLevel, models, providerNames, providerReferences, clearProviderReferences, withProviderName } from "../models.ts";
 import { fastCapability } from "../pi-adapter/fast-mode.ts";
@@ -228,7 +229,7 @@ export function mountModelRoutes(app: Hono<Env>) {
 		}
 		if (b.provider && b.model) {
 			if (!models.getModel(b.provider, b.model)) return c.json({ error: "模型不存在" }, 400);
-			setSetting("defaultModel", { provider: b.provider, id: b.model });
+			saveDefaultModel({ provider: b.provider, id: b.model });
 		}
 		bus.emit({ type: "settings.changed" });
 		return c.json({ ok: true });

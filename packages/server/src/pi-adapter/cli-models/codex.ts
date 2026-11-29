@@ -77,12 +77,17 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 			const cwd = cwdOf();
 			mkdirSync(cwd, { recursive: true });
 			const common = { cwd, approvalPolicy: "never", sandbox: "read-only", baseInstructions: req.systemPrompt ?? null, model: req.model };
+			const input = blocksToCodexInput(typeof req.input === "string" ? [{ type: "text", text: req.input }] : req.input);
+			const dynamicTools = req.resumeSessionId ? [] : req.tools.map(t => ({ type: "function", name: toCodexToolName(t.name), description: t.description, inputSchema: t.inputSchema }));
+			const turn = { input, model: req.model, summary: "auto", ...(req.effort ? { effort: req.effort } : {}) };
+			const checkTurn = () => req.checkFramed?.(req.input, { thread: { ...common, dynamicTools }, turn: { threadId, ...turn } });
 			let threadId = req.resumeSessionId;
+			const wasLoaded = !!threadId && hub.isLoaded(threadId);
+			checkTurn();
 			try {
 				if (threadId) {
 					if (!hub.isLoaded(threadId)) await hub.request("thread/resume", { threadId, ...common });
 				} else {
-					const dynamicTools = req.tools.map((t) => ({ type: "function", name: toCodexToolName(t.name), description: t.description, inputSchema: t.inputSchema }));
 					const r = await hub.request<{ thread: { id: string } }>("thread/start", { ...common, ephemeral: req.oneShot, ...(dynamicTools.length ? { dynamicTools } : {}) });
 					threadId = r.thread.id;
 				}
@@ -90,6 +95,12 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 				const msg = e instanceof Error ? e.message : String(e);
 				throw new Error(req.resumeSessionId && RESUME_FAILED.test(msg) ? msg : describeCodexError(msg));
 			}
+			const discardUnused = () => {
+				if (wasLoaded) return;
+				hub.forgetLoaded?.(threadId);
+				void hub.request("thread/unsubscribe", { threadId }, 10_000).catch(() => {});
+			};
+			try { checkTurn(); } catch (e) { discardUnused(); throw e; }
 			hub.markLoaded(threadId);
 			let resolveReady!: (id: string) => void;
 			let rejectReady!: (e: unknown) => void;
@@ -114,9 +125,10 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 				}),
 			);
 			hub.setActive(threadId, true);
-			const input = blocksToCodexInput(typeof req.input === "string" ? [{ type: "text", text: req.input }] : req.input);
 			try {
-				const r = await hub.request<{ turn: { id: string } }>("turn/start", { threadId, input, model: req.model, summary: "auto", ...(req.effort ? { effort: req.effort } : {}) });
+				const r = await hub.request<{ turn: { id: string } }>("turn/start", { threadId, ...turn }, undefined, () => {
+					try { checkTurn(); } catch (e) { discardUnused(); throw e; }
+				});
 				resolveReady(r.turn.id);
 			} catch (e) {
 				rejectReady(e);
@@ -126,15 +138,17 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 			}
 			return l;
 		},
-		async resume(l, cont) {
+		async resume(l, cont, _ids, checkFramed) {
 			const pending = l.pending!;
+			const blocks = userMessagesToClaude(cont.extras);
+			const input = blocksToCodexInput(blocks);
+			const result = toolResultToCodex(cont.results.get(pending.callId)!);
+			checkFramed?.(blocks, { input, result });
 			// 插话先 steer：排在工具结果之后进入 Codex 的下一次模型请求（实测 5）
-			if (cont.extras.length) {
-				const input = blocksToCodexInput(userMessagesToClaude(cont.extras));
-				if (input.length) await l.ready.then((turnId) => hub.request("turn/steer", { threadId: l.threadId, expectedTurnId: turnId, input })).catch(() => {});
-			}
+			if (input.length) await l.ready.then((turnId) => hub.request("turn/steer", { threadId: l.threadId, expectedTurnId: turnId, input })).catch(() => {});
+			checkFramed?.(blocks, { input, result });
 			l.pending = undefined;
-			hub.respond(pending.rpcId, toolResultToCodex(cont.results.get(pending.callId)!));
+			hub.respond(pending.rpcId, result);
 		},
 		abort: interrupt,
 		release(l, oneShot) {

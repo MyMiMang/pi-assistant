@@ -28,6 +28,8 @@ import { SyncStore } from "./sync-map.ts";
 
 export const ANTIGRAVITY_PROVIDER = "antigravity";
 /** Pi 的 `api` 字段：自定义流式实现的名字 */
+import { AGY_INPUT_MAX_CHARS } from "../compaction-budget.ts";
+
 export const ANTIGRAVITY_API = "antigravity-cli";
 const catalogs = new WeakMap<PiModels, AgyFamily[]>();
 export function agySelectionError(models: PiModels, id: string, effort?: string) {
@@ -89,7 +91,7 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 	return {
 		label: "Antigravity",
 		// agy 1.5.4 实测约 7.5 万字符截断；留余量，升级 agy 后复核。
-		freshInputMaxChars: 60_000,
+		freshInputMaxChars: AGY_INPUT_MAX_CHARS,
 		composite: toolsPromptComposite,
 		accountScope,
 		isResumeFailure: (message) => RESUME_FAILED.test(message),

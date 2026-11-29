@@ -1,72 +1,132 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compactWithFallback, compactionFallbackExtension, isProviderRefusal, refusalWillRetry } from "../src/pi-adapter/compaction-fallback.ts";
-import { compactSession } from "../src/pi-adapter/index.ts";
+import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { boundedCompaction, explicitContextOverflow } from "../src/pi-adapter/compaction-fallback.ts";
+import { MAX_SUMMARY_CALLS, requestSize, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
 
-const refusal = 'Summarization failed: 400: {"message":"内容审计命中风险规则，请调整输入后重试","type":"invalid_request_error"}';
-const fallback = { provider: "backup", id: "summary" };
+const model = (provider: string, api = "openai-completions", contextWindow = 32_000) => ({ provider, id: "summary", api, contextWindow, maxTokens: 1000, baseUrl: `mock://${provider}` }) as Model<string>;
+const user = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
+const reply = (text: string, error?: string) => ({ stopReason: error ? "error" : "stop", errorMessage: error, content: [{ type: "text", text }], usage: { totalTokens: 10 } }) as AssistantMessage;
+const getHook = (factory: ExtensionFactory) => {
+	let hook!: (event: unknown, ctx: unknown) => Promise<unknown>;
+	factory({ on: (name: string, handler: typeof hook) => { if (name === "session_before_compact") hook = handler; } } as never);
+	return hook;
+};
 
-// 复用现有 compactSession 测试的假会话方式：Mock echo 没有摘要 400 场景，不更改公共 Mock 行为。
-test("摘要拒绝分类：4xx（429 除外），不把网络或无须整理当拒绝", () => {
-	assert.equal(isProviderRefusal(refusal), true);
-	for (const message of ["Summarization failed: 429", "Nothing to compact", "fetch failed", "Summarization failed: 500", "400 other error"]) assert.equal(isProviderRefusal(message), false);
-	assert.equal(isProviderRefusal("Summarization failed: 403: forbidden"), true);
+test("只识别明确上下文溢出；不借内容拒绝、认证、网络或限流换渠道", () => {
+	for (const text of ["Codex input exceeds context window", "400 prompt too long: 100001 > 100000", "Turn prefix summarization failed: context window exceeded"])
+		assert.equal(explicitContextOverflow({ stopReason: "error", errorMessage: text }), true, text);
+	for (const text of ["400 内容审计", "429 context window exceeded", "401 Unauthorized", "400 input refused", "fetch failed"])
+		assert.equal(explicitContextOverflow({ stopReason: "error", errorMessage: text }), false, text);
 });
 
-test("手动回退：原样传说明，只重试一次，备用选择限本会话且 finally 清除", async () => {
-	let handler!: (event: unknown, ctx: unknown) => Promise<unknown>;
-	await compactionFallbackExtension({ on: (_event: string, fn: typeof handler) => { handler = fn; } } as never);
-	const lookedUp: unknown[] = [];
-	const probe = (sessionId: string) => handler({}, {
-		sessionManager: { getSessionId: () => sessionId },
-		modelRegistry: { find: (provider: string, id: string) => { lookedUp.push({ provider, id }); return undefined; } },
-	});
-	let calls = 0;
-	const s = {
-		sessionId: "fallback-test", model: { provider: "primary", id: "chat" },
-		compact: async (instructions?: string) => {
-			assert.equal(instructions, "保留待办");
-			assert.equal(refusalWillRetry(s.sessionId, refusal), ++calls === 1, "只有第一次尝试隐藏拒绝消息");
-			assert.equal(refusalWillRetry(s.sessionId, "Summarization failed: 429"), false);
-			assert.equal(refusalWillRetry("other-session", refusal), false);
-			if (calls === 1) throw new Error(refusal);
-			assert.equal(await probe("other-session"), undefined);
-			await assert.rejects(probe(s.sessionId), /备用模型不存在/);
-			return { tokensBefore: 42, summary: "摘要" };
-		},
-	};
-	assert.deepEqual(await compactSession(s as never, "保留待办", fallback), { tokensBefore: 42, summary: "摘要" });
-	assert.equal(calls, 2);
-	assert.equal(refusalWillRetry(s.sessionId, refusal), false, "成功后清理重试状态");
-	assert.deepEqual(lookedUp, [fallback]);
-	assert.equal(await probe(s.sessionId), undefined, "成功后临时映射已清除");
-	calls = 0;
-	s.compact = async () => {
-		if (++calls === 1) throw new Error(refusal);
-		throw new Error("backup failed");
-	};
-	await assert.rejects(compactWithFallback(s as never, undefined, fallback), /backup failed/);
-	assert.equal(calls, 2);
-	assert.equal(await probe(s.sessionId), undefined, "失败后临时映射也清除");
-	assert.equal(refusalWillRetry(s.sessionId, refusal), false, "失败后也清理重试状态");
+test("UTF-8 分批保留旧摘要和长消息，图片按模态而非 base64，超总额在发前拒绝", () => {
+	const text = '中文😀\\"\n'.repeat(5_000);
+	const plan = summaryPlan(model("primary"), [user(text)], "停止部署；保留文件 a.ts", "保留待办");
+	assert.ok(plan.parts.length > 1 && plan.parts.length <= MAX_SUMMARY_CALLS);
+	assert.ok(plan.parts.join("").includes(text));
+	assert.ok(plan.parts.join("").includes("停止部署；保留文件 a.ts"));
+	assert.throws(() => summaryPlan(model("primary"), [user(text.repeat(20))], "", ""), /批上限/);
+	assert.ok(requestSize({ messages: [{ role: "user", timestamp: 1, content: [{ type: "image", mimeType: "image/png", data: "A".repeat(500_000) }] }] }) < 2000);
 });
 
-test("无默认模型、同模型、非拒绝错误不重试", async () => {
-	for (const [message, backup] of [[refusal, undefined], [refusal, fallback], ["Summarization failed: 429", { provider: "other", id: "x" }], ["network error", fallback]] as const) {
-		let calls = 0;
-		const error = new Error(message);
-		const s = {
-			sessionId: "no-retry", model: fallback,
-			compact: async () => {
-				calls++;
-				if (!backup || backup === fallback) assert.equal(refusalWillRetry(s.sessionId, refusal), false);
-				assert.equal(refusalWillRetry(s.sessionId, message), false);
-				throw error;
-			},
-		};
-		await assert.rejects(compactWithFallback(s as never, undefined, backup), (e) => e === error);
-		assert.equal(calls, 1);
-		assert.equal(refusalWillRetry(s.sessionId, refusal), false);
+test("长工具输出不被 SDK 摘要截断；AGY 字符约束进入分批", () => {
+	const value = "开头" + "a".repeat(40_000) + "MIDDLE" + "b".repeat(30_000) + "TAIL 禁止重试";
+	const plan = summaryPlan(model("antigravity", "antigravity-cli", 200_000), [
+		{ role: "toolResult", toolName: "read", toolCallId: "pair-19", timestamp: 1, isError: true, content: [{ type: "text", text: value }] },
+	], "", "");
+	assert.ok(plan.parts.length > 1);
+	assert.ok(plan.parts.every(p => p.length < 60_000));
+	const frames = plan.parts.flatMap(part => part.trim().split("\n").map(line => JSON.parse(line)));
+	assert.equal(JSON.parse(frames.map(f => f.text).join(""))[0].text, value);
+	for (const [i, f] of frames.entries()) {
+		assert.equal(f.toolCallId, "pair-19");
+		assert.equal(f.isError, true);
+		assert.equal(f.fragment, i + 1);
+		assert.equal(f.start, frames[i - 1]?.end ?? 0);
+		assert.equal(f.end - f.start, f.text.length);
+	}
+});
+
+test("不同调用 ID 交换后摘要输入不同，巨大调用参数跨批仍带配对和顺序", () => {
+	const history = (a: string, b: string): Parameters<typeof summaryPlan>[1] => [
+		{ ...reply(""), role: "assistant", timestamp: 1, content: [
+			{ type: "toolCall", id: a, name: "write", arguments: { path: "a.ts", content: "x".repeat(50_000) + "末尾" } },
+			{ type: "toolCall", id: b, name: "write", arguments: { path: "b.ts" } },
+		] },
+		{ role: "toolResult", timestamp: 2, toolCallId: "A", toolName: "write", isError: true, content: [{ type: "text", text: "failed" }] },
+	];
+	const plan = (a: string, b: string) => summaryPlan(model("primary"), history(a, b), "", "").parts.join("");
+	const source = plan("A", "B");
+	assert.notEqual(source, plan("B", "A"));
+	const frames = source.trim().split("\n").map(line => JSON.parse(line));
+	const first = frames.filter(f => f.role === "assistant" && f.toolCallId === "A");
+	assert.ok(first.length > 1);
+	assert.ok(first.every(f => f.toolName === "write" && f.messageIndex === 0 && f.blockIndex === 0));
+	assert.deepEqual(JSON.parse(first.map(f => f.text).join("")), { path: "a.ts", content: "x".repeat(50_000) + "末尾" });
+});
+
+test("连续整理继承结构化文件追踪，并兼容旧 SDK 与首轮候选记录", async () => {
+	const primary = model("primary");
+	const h = getHook(boundedCompaction());
+	let prior: unknown = { type: "compaction", details: { modifiedFiles: ["legacy.ts"] }, summary: "旧摘要\n\n文件操作记录（来自已发生的调用）：\n读取：old.ts" };
+	for (const path of ["first.ts", "second.ts"]) {
+		const result = await h({ branchEntries: [prior], reason: "overflow", signal: new AbortController().signal,
+			preparation: { messagesToSummarize: [user("信息")], turnPrefixMessages: [], firstKeptEntryId: "tail", tokensBefore: 500,
+				fileOps: { read: new Set(), written: new Set([path]), edited: new Set() } } }, {
+			model: primary, getSystemPrompt: () => "",
+			sessionManager: { getSessionId: () => "file-chain", buildSessionProjection: () => ({ entries: [{ sourceEntry: { id: "tail" }, messages: [user("近期")] }] }) },
+			modelRegistry: { find: () => primary, hasConfiguredAuth: () => true, streamSimple: () => ({ result: async () => reply("故意省略了文件名") }) },
+		}) as { compaction: { summary: string; details: { writtenFiles: string[]; modifiedFiles: string[]; readFiles: string[] } } };
+		assert.match(result.compaction.summary, /old\.ts[\s\S]*first\.ts[\s\S]*legacy\.ts/);
+		assert.deepEqual(result.compaction.details.writtenFiles, path === "first.ts" ? ["first.ts"] : ["first.ts", "second.ts"]);
+		prior = { type: "compaction", ...result.compaction };
+	}
+});
+
+test("单一 hook：备用真实换目标并重新约束，拒绝/取消/原生无目标不发额外请求，已发生用量仍入账", async () => {
+	const primary = model("primary");
+	const backup = model("backup", "openai-completions", 27_000);
+	const native = model("native-fixture", "native-fixture-acp-native");
+	for (const mode of ["fallback", "refusal", "decline", "cancel", "native", "native-no-backup", "length"] as const) {
+		const calls: string[] = [], usage: string[] = [], confirmations: number[] = [];
+		const ctl = new AbortController();
+		let aborts = 0;
+		const h = getHook(boundedCompaction({
+			fallback: () => mode === "native-no-backup" ? null : backup,
+			confirm: async (max, targets) => {
+				confirmations.push(max);
+				assert.deepEqual(targets.map(t => t.provider), mode === "native" ? ["backup"] : ["primary", "backup"]);
+				if (mode === "cancel") ctl.abort();
+				return mode !== "decline";
+			}, usage: m => usage.push(m.provider),
+		}));
+		const result = await h({ reason: "overflow", signal: ctl.signal, customInstructions: "不要重放动作", preparation: {
+			messagesToSummarize: [user("已执行动作；不要重放；还需验收")], turnPrefixMessages: [user("轮次中止：停止部署")],
+			previousSummary: "旧摘要", firstKeptEntryId: "tail", tokensBefore: 500, fileOps: { read: new Set(), written: new Set(["src/a.ts"]), edited: new Set() },
+		} }, {
+			model: mode.startsWith("native") ? native : primary,
+			getSystemPrompt: () => "系统规则",
+			sessionManager: { getSessionId: () => mode, buildSessionProjection: () => ({ entries: [{ sourceEntry: { id: "tail" }, messages: [user("近期内容")] }] }) },
+			modelRegistry: {
+				find: () => backup, hasConfiguredAuth: () => true,
+				streamSimple: (m: Model<string>, ctx: Parameters<typeof requestSize>[0]) => {
+					assert.equal(ctx.tools, undefined);
+					assert.ok(requestSize(ctx) < m.contextWindow);
+					assert.match(JSON.stringify(ctx.messages), /不要重放动作.*旧摘要.*停止部署/);
+					calls.push(m.provider);
+					const response = m === backup ? reply("已执行动作；停止部署；待验收") : mode === "length" ? { ...reply("未完成"), stopReason: "length" } : reply("", mode === "refusal" ? "400 内容审计" : "400 prompt too long: 100001 > 100000");
+					return { result: async () => response };
+				},
+			}, abort: () => { aborts++; },
+		}) as { cancel?: boolean; compaction?: { summary: string } };
+		const expected = mode === "fallback" ? ["primary", "backup"] : mode === "native" ? ["backup"] : mode === "refusal" || mode === "length" ? ["primary"] : [];
+		assert.deepEqual(calls, expected, mode);
+		assert.deepEqual(usage, expected, mode);
+		assert.deepEqual(confirmations, mode === "native-no-backup" ? [] : mode === "native" ? [1] : [2], mode);
+		if (mode === "fallback" || mode === "native") assert.match(result.compaction?.summary ?? "", /已执行动作.*停止部署.*待验收[\s\S]*src\/a\.ts/);
+		else { assert.deepEqual(result, { cancel: true }); assert.equal(aborts, 1); }
 	}
 });

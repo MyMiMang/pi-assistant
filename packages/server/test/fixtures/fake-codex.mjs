@@ -82,13 +82,15 @@ async function runTurn(threadId, turnId, input) {
 	const tools = t.tools ?? [];
 	note("thread/status/changed", { threadId, status: { type: "active", activeFlags: [] } });
 	note("turn/started", { threadId, turn: { id: turnId, items: [], status: "inProgress" } });
-	const sc = scenario();
+	const requestedScenario = scenario();
+	const sc = requestedScenario === "recovery-pending-after-overflow" ? user.includes("stage2-summary-") ? "recovery-pending" : "overflow-without-summary" : requestedScenario;
 	const interrupted = () => turns.get(turnId)?.interrupted;
 	if (sc === "crash") process.exit(1);
 	if (sc === "not-logged-in") {
 		note("error", { threadId, turnId, willRetry: false, error: { message: "Not logged in. Please run codex login" } });
 		return end(threadId, turnId, "failed");
 	}
+	if (sc === "overflow-without-summary" && !user.includes("stage2-summary-")) return end(threadId, turnId, "failed", "Codex error: Your input exceeds the context window of this model.");
 	if (sc === "think") think(threadId, turnId, "先想一想");
 	if (sc === "meta") {
 		const body = { thread: threadId, resumed: t.resumed === true, model: t.model, effort: turns.get(turnId).effort, summary: turns.get(turnId).summary, tools: tools.map((x) => x.name), instructions: t.instructions, input: user, ephemeral: t.ephemeral === true, mcp, cwd: t.cwd, approvalPolicy: t.approvalPolicy, sandbox: t.sandbox };
@@ -103,11 +105,12 @@ async function runTurn(threadId, turnId, input) {
 		tokenUsage(threadId, turnId);
 		return end(threadId, turnId);
 	}
-	if (["one-tool", "hang", "steer", "image-tool", "e2e-bash"].includes(sc)) {
+	if (["one-tool", "hang", "steer", "image-tool", "e2e-bash", "recovery-tool", "recovery-pending"].includes(sc)) {
 		await say(threadId, turnId, "msg_0", "我来调工具。");
-		const name = sc === "e2e-bash" ? "bash" : (tools.find((x) => x.name === "echo") ? "echo" : tools[0]?.name ?? "echo");
-		const args = sc === "e2e-bash" ? { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" } : { text: "hi" };
+		const name = ["e2e-bash", "recovery-tool", "recovery-pending"].includes(sc) ? "bash" : (tools.find((x) => x.name === "echo") ? "echo" : tools[0]?.name ?? "echo");
+		const args = sc === "recovery-pending" ? { command: `i=0; while [ ! -f ${JSON.stringify(process.env.FAKE_CODEX_RELEASE)} ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; test "$i" -lt 100 && printf 'codex-late-%s-result\\n' synthetic` } : sc === "recovery-tool" ? { command: "printf 'codex-new-%s-result\\n' synthetic" } : sc === "e2e-bash" ? { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" } : { text: "hi" };
 		const res = await callTool(threadId, turnId, name, args, `call_${turnId}_1`);
+		if (sc === "recovery-pending") log({ method: "fixture/toolResult", threadId, turnId, receivedLateBody: resultText(res).includes("codex-late-synthetic-result"), success: res?.success });
 		tokenUsage(threadId, turnId);
 		if (interrupted()) return end(threadId, turnId, "interrupted");
 		const extra = steers.length ? ` steered:${steers.map((s) => textOfInput(s)).join("|")}` : "";

@@ -91,14 +91,17 @@ export class AgentRuntime {
 		return pick?.provider === "antigravity" ? legacyAgySelection(models, pick.id) : undefined;
 	}
 
-	modelFor(a: AgentRow) {
+	modelSelectionFor(a: AgentRow) {
 		const configured = this.configuredModelFor(a);
 		const inherited = configured ? null : defaultModelSetting();
 		const pick = configured ?? (inherited?.provider === "antigravity" ? inherited : null);
 		const legacy = this.legacyAgyFor(a);
-		if (legacy && (!a.thinking || a.thinking === legacy.effort)) return { provider: "antigravity", id: legacy.familyId };
-		return pick && (cliServiceFor(pick.provider) || models.getModel(pick.provider, pick.id)) ? pick : defaultModel();
+		if (legacy && (!a.thinking || a.thinking === legacy.effort)) return { model: { provider: "antigravity", id: legacy.familyId }, usesDefault: !configured };
+		if (pick && (cliServiceFor(pick.provider) || models.getModel(pick.provider, pick.id))) return { model: pick, usesDefault: !configured };
+		return { model: defaultModel(), usesDefault: true };
 	}
+
+	modelFor(a: AgentRow) { return this.modelSelectionFor(a).model; }
 
 	private exactAgyError() {
 		const a = getAgent(this.id);
@@ -459,12 +462,12 @@ export class AgentRuntime {
 	}
 
 	/** 手动整理上下文（Pi compaction）。instructions 可选，只影响摘要请求（希望保留什么）；空 = 原行为，不改变主会话 / 安全策略。 */
-	async compact(instructions?: string) {
+	async compact(instructions?: string, operationId?: string) {
 		const s = await this.ensure();
 		if (!s) throw new Error("还没有可用的模型");
 		if (isSessionBusy(s)) throw new Error("助理正在工作，等这一轮结束再整理");
 		const focus = typeof instructions === "string" ? instructions.trim() : "";
-		return compactSession(s, focus || undefined, defaultModel() ?? undefined);
+		return compactSession(s, focus || undefined, undefined, operationId);
 	}
 
 	/** 让助理在后台接着做一轮（指令对模型可见，聊天里不显示）。返回 false 表示这一轮没能触发（无会话/模型或 Pi 报错）——

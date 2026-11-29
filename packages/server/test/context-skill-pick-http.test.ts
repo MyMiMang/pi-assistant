@@ -9,6 +9,7 @@
  *   POST /api/rooms/:rid/messages（群聊暂不支持 skills）
  * 并读**服务进程写入的会话文件**确认技能块确实进了模型上下文（不是只在客户端 payload 里）。
  *
+ * 普通消息仍走 Mock，仅摘要用例将测试助理切到 OpenAI-compatible 编码器，连接本机随机端口的合成中转。
  * 边界：不读真实用户数据 / 不碰钥匙串 / 不调付费模型。
  */
 import "./setup.ts";
@@ -19,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import { startThemeDraftMock } from "./theme-draft-mock.ts";
 
 const serverDir = join(import.meta.dirname, "..");
 const dataDir = mkdtempSync(join(tmpdir(), "pia-context-skill-http-"));
@@ -130,7 +132,7 @@ test("未加载会话：最近助理用量包含缓存，按当前模型计算�
 	} finally { db.close(); }
 });
 
-test("整理上下文：instructions 类型 / 长度 / 缺省", async () => {
+test("整理上下文：instructions 类型 / 长度 / 缺省及带重点的摘要请求", async (t) => {
 	const a = await mkAgent("compact-agent");
 	const cid = a.conversation_id as string;
 
@@ -150,17 +152,40 @@ test("整理上下文：instructions 类型 / 长度 / 缺省", async () => {
 	for (let i = 0; i < 6; i++) {
 		const ctx = await req(`/api/conversations/${cid}/context`);
 		if ((ctx.body.tokens ?? 0) > 45000) break;
-		await req(`/api/agents/${a.id}/messages`, { method: "POST", body: { text: `第${i}段命令。` + "甲".repeat(40000) } });
+		const sent = await req(`/api/agents/${a.id}/messages`, { method: "POST", body: { text: `第${i}段命令。` + "甲".repeat(40000) } });
+		assert.equal(sent.status, 200, JSON.stringify(sent.body));
 		await waitFor(() => sessionHas(a.id, `第${i}段命令。`), 30_000);
 		await waitAgentIdle(a.id);
 	}
 
-	// 带重点：成功，返回 SDK 实际给的 tokensBefore / summary（Mock 摘要）
-	const withFocus = await req(`/api/conversations/${cid}/compact`, { method: "POST", body: { instructions: "保留需求、决策和待办" } });
+	// 历史由普通 Mock 产生；只将这位助理的摘要请求交给真实编码器和合成中转。
+	const summary = "合成摘要：记录需求、决策和待办。";
+	const relay = await startThemeDraftMock([{ text: summary }]);
+	t.after(() => relay.close());
+	const model = "compact-fixture";
+	const registered = await req("/api/models/custom", { method: "POST", body: {
+		name: "Compaction fixture", api: "openai-completions", baseUrl: relay.url, noKey: true,
+		models: [{ id: model, contextWindow: 262144, maxTokens: 8192 }],
+	} });
+	assert.equal(registered.status, 200, JSON.stringify(registered.body));
+	const updated = await req(`/api/agents/${a.id}`, { method: "PATCH", body: { model: { provider: registered.body.id, id: model } } });
+	assert.equal(updated.status, 200, JSON.stringify(updated.body));
+	assert.equal(relay.seen.length, 0, "整理前没有调用合成中转");
+
+	const focus = "保留需求、决策和待办";
+	const withFocus = await req(`/api/conversations/${cid}/compact`, { method: "POST", body: { instructions: focus } });
 	assert.equal(withFocus.status, 200, JSON.stringify(withFocus.body));
 	assert.equal(withFocus.body.ok, true);
-	assert.ok(typeof withFocus.body.summary === "string" && withFocus.body.summary.length > 0, "返回真实摘要");
-	assert.ok(typeof withFocus.body.tokensBefore === "number", "返回真实 tokensBefore");
+	assert.equal(withFocus.body.summary, summary);
+	assert.ok(Number.isSafeInteger(withFocus.body.tokensBefore) && withFocus.body.tokensBefore > 0, "返回真实 tokensBefore");
+
+	assert.equal(relay.seen.length, 1, "只有一次摘要请求");
+	const [payload] = relay.seen;
+	assert.equal(payload.model, model);
+	const cap = payload.max_completion_tokens ?? payload.max_tokens;
+	assert.ok(Number.isSafeInteger(cap) && cap > 0 && cap <= 1024, `摘要请求的有效输出上限：${cap}`);
+	assert.ok(payload.tools === undefined || (Array.isArray(payload.tools) && payload.tools.length === 0), "摘要请求不带工具");
+	assert.ok(payload.messages.some((m: Json) => m.role === "user" && JSON.stringify(m.content).includes(`整理重点：${focus}`)), "重点实际进入摘要请求");
 });
 
 test("技能入口：GET 只下发已启用技能的元数据", async () => {

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import { conversationOf, renderFreshInput, type ClaudeBlock } from "./convert.ts";
-import { inputChars, renderDelta, summaryOf } from "./context-input.ts";
+import { inputChars, renderDelta, summaryMessageOf, summaryOf } from "./context-input.ts";
 
 export interface SyncEntry {
 	claudeSessionId: string;
@@ -18,9 +18,14 @@ export interface SyncEntry {
 	/** 当时用的 claude 模型（`opus` 等）；换了就不续用 */
 	model: string;
 	updatedAt: number;
+	summaryHash?: string;
 }
 
 const sha = (s: string): string => createHash("sha1").update(s).digest("hex");
+export const channelSummaryHash = (messages: readonly Message[], entryId?: string) => {
+	const summary = summaryMessageOf(messages);
+	return entryId ? sha(`entry:${entryId}`) : summary ? sha(JSON.stringify([summary.timestamp, summary.text])) : undefined;
+};
 
 /** 一条消息的指纹：角色 + 文字 + 图片摘要 + 工具调用 / 结果的 id 和名字。思考内容不算（回传时可能被改写）。 */
 export function messageHash(m: Message): string {
@@ -39,8 +44,8 @@ export function messageHash(m: Message): string {
 export const messageAnchor = (m: Message): string => `${m.timestamp}:${messageHash(m)}`;
 
 /** 这一轮正常结束（`result`）后记下的对照项：`messages` 是这次请求时 Pi 给的上下文，`reply` 是我们刚回答的那条助理消息。 */
-export function makeSyncEntry(claudeSessionId: string, model: string, messages: readonly Message[], reply: Message, now = Date.now()): SyncEntry {
-	return { claudeSessionId, lastSeen: messageAnchor(reply), model, updatedAt: now };
+export function makeSyncEntry(claudeSessionId: string, model: string, messages: readonly Message[], reply: Message, now = Date.now(), summaryHash = channelSummaryHash(messages)): SyncEntry {
+	return { claudeSessionId, lastSeen: messageAnchor(reply), model, updatedAt: now, summaryHash };
 }
 
 export type TurnPlan =

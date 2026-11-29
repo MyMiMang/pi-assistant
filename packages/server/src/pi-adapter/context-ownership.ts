@@ -1,8 +1,7 @@
 /** 编程工具拥有上下文；Pi 只在明确溢出时整理一次，并继续已有输入。 */
-import { calculateContextTokens, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
-import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+import { calculateContextTokens, estimateTokens, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { CLI_PROVIDER_IDS } from "./cli-models/provider.ts";
-import { compactSessionWithFallback } from "./compaction-fallback.ts";
+import { compactSessionWithFallback, explicitContextOverflow } from "./compaction-fallback.ts";
 import { subscribeSession, type AgentEvent } from "./session-events.ts";
 
 type ContextModel = { provider: string; id: string; api?: string; contextWindow?: number };
@@ -18,8 +17,12 @@ export const contextOwnershipExtension = (settingsManager: SettingsManager): Ext
 	pi.on("model_select", (event) => { settingsManager.setCompactionEnabled(!cliOwnsContext(event.model)); });
 };
 
-type Run = { cancelled: boolean; settled?: Extract<AgentEvent, { type: "settled" }>; listeners: Set<(event: AgentEvent) => void> };
+type Run = { cancelled: boolean; recovering?: boolean; settled?: Extract<AgentEvent, { type: "settled" }>; listeners: Set<(event: AgentEvent) => void> };
 const runs = new WeakMap<AgentSession, Run>();
+export const cliRecoveryGeneration = (s: AgentSession) => {
+	const run = runs.get(s);
+	return run?.recovering ? run : undefined;
+};
 /** 拦住恢复过程中的中间 settled，避免运行时提前释放会话 / 宣布任务完成。 */
 export function subscribeContextSession(s: AgentSession, fn: (event: AgentEvent) => void): () => void {
 	return subscribeSession(s, (event) => {
@@ -57,11 +60,12 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 	try {
 		await submit();
 		const last = s.messages.at(-1);
-		if (run.cancelled || run.settled?.aborted || !cliOwnsContext(s.model) || s.model !== model || last?.role !== "assistant" || last.provider !== model?.provider || last.model !== model.id || last.stopReason !== "error" || !isContextOverflow(last)) return;
+		if (run.cancelled || run.settled?.aborted || !cliOwnsContext(s.model) || s.model !== model || last?.role !== "assistant" || last.provider !== model?.provider || last.model !== model.id || last.stopReason !== "error" || !explicitContextOverflow(last)) return;
 		// 明确溢出的请求没有正文或工具调用才可安全重试。已发生的步骤保留，不重放。
 		if (last.content.some((b) => b.type === "toolCall" || (b.type === "text" && b.text.trim()) || (b.type === "thinking" && b.thinking.trim()))) return;
 		await compactSessionWithFallback(s, undefined, recoveryFallback() ?? undefined);
 		if (run.cancelled || s.model !== model) return;
+		run.recovering = true;
 		await s.sendCustomMessage({
 			customType: "cli-context-recovery",
 			content: "（系统通知）上下文已整理。请继续完成上文尚未回答的用户请求；已完成的步骤不要重做，状态不明的操作先核实。",
@@ -75,8 +79,13 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 
 export function contextUsage(s: AgentSession): { tokens: number | null; contextWindow: number | null } {
 	if (cliOwnsContext(s.model)) return { tokens: reportedContextTokens(s), contextWindow: s.model?.contextWindow ?? null };
-	const u = s.getContextUsage();
-	return { tokens: u?.tokens ?? null, contextWindow: u?.contextWindow ?? s.model?.contextWindow ?? null };
+	const projection = s.sessionManager.buildSessionProjection();
+	const branch = s.sessionManager.getBranch();
+	const boundary = branch.findLastIndex(e => e.type === "model_change" || e.type === "compaction" || e.type === "context_edit");
+	const latest = projection.entries.findLast(e => e.messages.some(m => m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted" && calculateContextTokens(m.usage) > 0));
+	const matches = latest?.messages.some(m => m.role === "assistant" && m.provider === s.model?.provider && m.model === s.model?.id);
+	const fresh = matches && branch.findIndex(e => e.id === latest?.sourceEntry.id) > boundary;
+	return { tokens: fresh ? s.getContextUsage()?.tokens ?? null : projection.messages.reduce((n, m) => n + estimateTokens(m), 0), contextWindow: s.model?.contextWindow ?? null };
 }
 
 /** 输入框圆环与模型详情共用；累计账本继续由 Pi 统计。 */

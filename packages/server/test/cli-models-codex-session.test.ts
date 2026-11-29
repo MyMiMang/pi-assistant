@@ -5,25 +5,26 @@
  */
 import "./setup.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { config } from "../src/config.ts";
 import { CODEX_PROVIDER, registerCodexProvider } from "../src/pi-adapter/cli-models/codex.ts";
-import { createPiSession, defineTool, disposeSession, lastAssistantText, PiModels, promptSession, Type } from "../src/pi-adapter/index.ts";
+import { createPiSession, defineTool, disposeSession, lastAssistantText, PiModels, promptSession, sessionFileOf, Type } from "../src/pi-adapter/index.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-codex.mjs");
 const dataDir = mkdtempSync(join(tmpdir(), "pia-cx-session-"));
 const scenarioFile = join(dataDir, "scenario");
+const wireFile = join(dataDir, "wire.jsonl");
 const setScenario = (s: string) => writeFileSync(scenarioFile, s);
 let channel: Awaited<ReturnType<typeof registerCodexProvider>>;
 let models: PiModels;
 before(async () => {
 	setScenario("one-tool");
 	models = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
-	channel = await registerCodexProvider(models, { dataDir, command: () => FAKE, extraEnv: () => ({ FAKE_CODEX_SCENARIO_FILE: scenarioFile }) });
+	channel = await registerCodexProvider(models, { dataDir, command: () => FAKE, extraEnv: () => ({ FAKE_CODEX_SCENARIO_FILE: scenarioFile, FAKE_CODEX_LOG: wireFile }) });
 });
 after(() => {
 	channel.disposeAll();
@@ -45,6 +46,7 @@ test("Pi 会话端到端：Pi 执行工具并把结果交回同一个 Codex 线�
 	const ws = join(config.workspaceRoot, "cx-e2e");
 	mkdirSync(ws, { recursive: true });
 	const ran: string[] = [];
+	let large = false;
 	const echo = defineTool({
 		name: "echo",
 		label: "回显",
@@ -52,10 +54,11 @@ test("Pi 会话端到端：Pi 执行工具并把结果交回同一个 Codex 线�
 		parameters: Type.Object({ text: Type.String() }),
 		execute: async (_id, params) => {
 			ran.push(params.text);
-			return { content: [{ type: "text", text: `ECHO:${params.text}` }], details: {} };
+			return { content: [{ type: "text", text: large ? `REJECTED_LARGE_TOOL_BODY:${"x".repeat(300_000)}` : `ECHO:${params.text}` }], details: {} };
 		},
 	});
-	const session = await createPiSession({
+	const create = (sessionFile?: string) => createPiSession({
+		sessionFile,
 		models,
 		cwd: ws,
 		agentDir: join(config.agentsDir, "cx-e2e"),
@@ -63,12 +66,12 @@ test("Pi 会话端到端：Pi 执行工具并把结果交回同一个 Codex 线�
 		model: { provider: CODEX_PROVIDER, id: "gpt-6.1-sol" },
 		thinking: "high",
 		systemPromptAppend: ["你是测试助理。"],
-		extensions: [],
+		extensions: [{ name: "fixture-summary", factory: pi => { pi.on("session_before_compact", event => ({ compaction: { summary: "synthetic manual summary", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } })); } }],
 		tools: ["echo"],
 		customTools: [echo] as never,
 		minimalExtensions: true,
-		inMemorySession: true,
 	});
+	let session = await create();
 	try {
 		await promptSession(session, "帮我回显");
 		for (let i = 0; i < 400 && session.isStreaming; i++) await sleep(25);
@@ -92,6 +95,55 @@ test("Pi 会话端到端：Pi 执行工具并把结果交回同一个 Codex 线�
 		assert.equal(info.effort, "high");
 		assert.equal(info.model, "gpt-6.1-sol");
 		assert.deepEqual(info.tools, ["echo"]);
+
+		setScenario("text");
+		for (let i = 0; i < 7; i++) await promptSession(session, `fixture-${i}: ${"synthetic note ".repeat(1700)}`);
+		const readTurns = () => readFileSync(wireFile, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.method === "turn/start");
+		const sessionId = session.sessionId;
+		const beforeFirst = readTurns().at(-1).params.threadId;
+		const first = await session.compact();
+		setScenario("meta");
+		await promptSession(session, "first identical-summary boundary");
+		const firstThread = readTurns().at(-1).params.threadId;
+		assert.notEqual(firstThread, beforeFirst);
+		await promptSession(session, "normal continuation of first summary");
+		assert.equal(readTurns().at(-1).params.threadId, firstThread);
+		setScenario("text");
+		for (let i = 0; i < 4; i++) await promptSession(session, `second-fixture-${i}: ${"synthetic note ".repeat(1700)}`);
+		const second = await session.compact();
+		assert.equal(first.summary, second.summary);
+		const entries = session.sessionManager.getBranch().filter(e => e.type === "compaction");
+		assert.equal(entries.length, 2);
+		assert.notEqual(entries[0].id, entries[1].id);
+		assert.equal(session.sessionId, sessionId);
+		setScenario("meta");
+		await promptSession(session, "second identical-summary boundary");
+		const secondThread = readTurns().at(-1).params.threadId;
+		assert.notEqual(secondThread, firstThread);
+		await promptSession(session, "normal continuation of second summary");
+		assert.equal(readTurns().at(-1).params.threadId, secondThread);
+		const file = sessionFileOf(session);
+		assert.ok(file);
+		await disposeSession(session);
+		session = await create(file);
+		assert.equal(session.sessionId, sessionId);
+		await promptSession(session, "continuation after reloading second summary");
+		assert.equal(readTurns().at(-1).params.threadId, secondThread);
+		console.log("same-summary receipt", { firstThread, secondThread, reloadedSameThread: true, keptSameSession: session.sessionId === sessionId });
+		setScenario("text");
+		for (let i = 0; i < 4; i++) await promptSession(session, `large-fixture-${i}: ${"synthetic note ".repeat(1700)}`);
+		await session.compact();
+		large = true;
+		setScenario("one-tool");
+		const n = readFileSync(wireFile, "utf8").length;
+		await promptSession(session, "after manual compact, call one tool");
+		assert.deepEqual(ran, ["hi", "hi"], "旧工具不重新执行，当前工具执行一次");
+		const wire = readFileSync(wireFile, "utf8").slice(n);
+		assert.match(wire, /synthetic manual summary/);
+		assert.ok(!wire.includes("REJECTED_LARGE_TOOL_BODY"), "超限工具结果不得交给假 Codex");
+		const last = session.messages.at(-1);
+		assert.ok(last?.role === "assistant" && last.stopReason === "error");
+		assert.match(last.errorMessage ?? "", /超出.*容量/);
 	} finally {
 		await disposeSession(session);
 	}

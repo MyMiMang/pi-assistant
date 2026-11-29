@@ -183,9 +183,9 @@ async function turn(text, seq) {
 		if (scenario === "usage-result-repeat") out(receipt); // 仅在该用例的最后一轮重放最终回执
 		return;
 	}
-	if (scenario === "one-tool" || scenario === "bash-approval") {
+	if (scenario === "one-tool" || scenario === "bash-approval" || scenario === "recovery-tool") {
 		respond("我来查一下。");
-		const [name, args] = scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
+		const [name, args] = scenario === "recovery-tool" ? ["bash", { command: "printf 'agy-old-%s-result\\n' synthetic" }] : scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
 		const t = startTool(name, args);
 		const r = await t.promise;
 		finishTool(t, r);

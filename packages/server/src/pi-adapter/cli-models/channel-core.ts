@@ -7,12 +7,13 @@
  * 加新的一家 = 写一个 `CliBackend`（见 docs/MODULES.md），不要复制这里的流程。
  */
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type Api, type AssistantMessageEventStream, type Message, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import { estimatedWireSize, inputBudget } from "../compaction-budget.ts";
 import { inputChars, splitTurnMemory, summaryOf, withTurnMemory } from "./context-input.ts";
 import type { TokenUsage } from "../../cli-agents/events.ts";
 import type { Tool } from "../../cli-agents/tool-bridge.ts";
 import { conversationOf, matchContinuation, renderFreshInput, thinkingToEffort, toolDefOf, type ClaudeBlock, type Continuation } from "./convert.ts";
 import { SegmentBuilder, type SegmentEvent } from "./segment.ts";
-import { makeSyncEntry, messageHash, planTurn, type SyncStore, type TurnPlan } from "./sync-map.ts";
+import { channelSummaryHash, makeSyncEntry, messageHash, planTurn, type SyncStore, type TurnPlan } from "./sync-map.ts";
 
 /** 发给命令行工具的用户输入：纯文字或统一的内容块（文字 / base64 图片） */
 export type CliInput = string | ClaudeBlock[];
@@ -29,6 +30,8 @@ export interface LaunchRequest {
 	input: CliInput;
 	/** native 协商后无法 load 时的新会话完整输入；不用于任意错误重试。 */
 	freshInput: CliInput;
+	/** Validate additional backend framing before a protected request can enter RPC. */
+	checkFramed?: (input: CliInput, value: unknown) => void;
 	tools: Tool[];
 	oneShot: boolean;
 	/** 这一轮开始时「模型 + 工具集 + 系统提示」的指纹，结束时写对照表用 */
@@ -50,6 +53,10 @@ export interface CliLive {
 	composite: string;
 	/** 挂起工具时的摘要；显式整理后重建该执行，避免把旧挂起工具结果交错回填。 */
 	summary?: string;
+	codexSummaryHash?: string;
+	recoveryGeneration?: object;
+	protectedContinuation?: boolean;
+	modelSelection?: AbortSignal;
 }
 
 /** 原生事件翻译出来的「步骤」：骨架按它推进 SegmentBuilder */
@@ -80,7 +87,7 @@ export interface CliBackend<L extends CliLive> {
 	/** 启动 / 续用并发出首条输入；失败抛错（message 就是给用户看的中文说明） */
 	launch(req: LaunchRequest): Promise<L>;
 	/** Pi 执行完工具回来：先交插话，再把结果回给挂着的那几个调用（`ids` = 之前挂着的 toolCall id） */
-	resume(live: L, cont: Continuation, ids: string[]): Promise<void>;
+	resume(live: L, cont: Continuation, ids: string[], checkFramed?: LaunchRequest["checkFramed"]): Promise<void>;
 	/** 打断运行（结束进程 / `turn/interrupt`），尽力而为；不负责从表里删 */
 	abort(live: L): void;
 	/** 原生事件 → 步骤。`b` 是当前这一段（可读 `toolCallIds` 等） */
@@ -131,6 +138,12 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		let responded = false;
 		for (;;) {
 			const item = await l.queue.next();
+			if (l.modelSelection?.aborted && !l.dead) {
+				backend.abort(l);
+				finish(l);
+				b.fail("aborted", "模型已切换，旧轮次已停止。");
+				return;
+			}
 			if (item.type === "aborted") {
 				finish(l);
 				if (l.key) store.delete(l.key);
@@ -163,7 +176,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						if (s.fallbackUsage) b.useFallbackUsage(s.fallbackUsage);
 						if (s.remainderUsage) b.addUsage(s.remainderUsage);
 						b.finish(s.reason);
-						if (l.key && s.sessionId) store.set(l.key, makeSyncEntry(s.sessionId, l.composite, ctx.messages, b.message));
+						if (l.key && s.sessionId) store.set(l.key, makeSyncEntry(s.sessionId, l.composite, ctx.messages, b.message, undefined, l.codexSummaryHash));
 						return;
 					case "fail":
 						finish(l);
@@ -191,7 +204,19 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const effort = model.api === "antigravity-cli" ? options && "agyEffort" in options ? (options as SimpleStreamOptions & { agyEffort?: string }).agyEffort : options?.reasoning : thinkingToEffort(options?.reasoning);
 		const tools = piTools.map(toolDefOf);
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
-		const freshInput = () => withTurnMemory(renderFreshInput(messages, backend.freshInputMaxChars === undefined ? undefined : Math.max(0, backend.freshInputMaxChars - memory.length)), memory);
+		const intent = options as (SimpleStreamOptions & { piaContextRecovery?: object; piaContextSummary?: boolean; piaModelSelection?: AbortSignal; piaCompactionEntry?: string }) | undefined;
+		const recovery = intent?.piaContextRecovery;
+		const previous = key ? store.get(key) : undefined;
+		const summaryHash = channelSummaryHash(messages, intent?.piaCompactionEntry);
+		const compactedCodex = model.provider === "codex" && summaryHash !== previous?.summaryHash;
+		const protectedSend = recovery || compactedCodex || intent?.piaContextSummary === true;
+		const freshInput = () => withTurnMemory(renderFreshInput(messages, protectedSend || backend.freshInputMaxChars === undefined ? undefined : Math.max(0, backend.freshInputMaxChars - memory.length)), memory);
+		const check = (input: CliInput, framing: unknown) => {
+			options?.signal?.throwIfAborted();
+			const chars = typeof input === "string" ? input.length : inputChars(input);
+			if ((backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || estimatedWireSize(framing) > inputBudget(model, options?.maxTokens))
+				throw new Error(recovery ? "历史已整理，本次输入仍超出模型容量，尚未发送。" : "单次整理请求超出渠道容量，尚未发送。");
+		};
 		const baseComposite = backend.composite(model.id, tools, systemPrompt, key);
 		// 切换账号后把账号作用域放进指纹，自动新开会话，不复用旧账号的 conversationId；系统提示、记忆和对话历史照常保留。
 		const composite = account && account !== "legacy" ? JSON.stringify([account, baseComposite]) : baseComposite;
@@ -199,21 +224,40 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		// 同一轮续接也先核对宿主上下文与指纹，避免把结果交给已换工作目录的进程。
 		const existing = key ? live.get(key) : undefined;
 		if (key && existing) {
-			const cont = existing.dead || existing.composite !== composite || (existing.summary ?? "") !== summaryOf(messages) ? null : matchContinuation(messages, existing.pendingIds);
+			if (existing.modelSelection?.aborted) {
+				kill(key);
+				return b.fail("aborted", "模型已切换，未向旧模型回填工具结果。");
+			}
+			const cont = existing.dead || existing.composite !== composite || ((existing.summary ?? "") !== summaryOf(messages) || (model.provider === "codex" && existing.codexSummaryHash !== summaryHash)) ? null : matchContinuation(messages, existing.pendingIds);
 			if (cont) {
+				if (existing.recoveryGeneration !== recovery) {
+					kill(key);
+					return b.fail("error", "历史已整理，旧工具轮次不安全，尚未继续发送。");
+				}
+				const protectContinuation = protectedSend || existing.protectedContinuation;
+				if (protectContinuation) {
+					try {
+						const extra = [...cont.results.values(), ...cont.extras];
+						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools });
+					} catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
+				}
 				b.start();
 				watch(existing, options?.signal);
 				const ids = [...existing.pendingIds];
 				existing.pendingIds = new Set();
-				await backend.resume(existing, cont, ids);
+				try { await backend.resume(existing, cont, ids, protectContinuation ? (input, frame) => {
+					existing.modelSelection?.throwIfAborted();
+					check(input, frame);
+				} : undefined); }
+				catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
 				await pump(existing, b, model, options, { messages, canRetryFresh: false });
 				return;
 			}
 			kill(key); // 对不上（Pi 重试 / 分支 / 进程已死）：丢掉旧的，当新的一轮
 		}
 
-		let plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: renderFreshInput(messages, backend.freshInputMaxChars) } : planTurn(key ? store.get(key) : undefined, composite, messages, backend.freshInputMaxChars);
-		if (plan.mode === "resume" && backend.freshInputMaxChars !== undefined && inputChars(withTurnMemory(plan.input, memory)) > backend.freshInputMaxChars) {
+		let plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: renderFreshInput(messages, backend.freshInputMaxChars) } : planTurn(compactedCodex ? undefined : previous, composite, messages, backend.freshInputMaxChars);
+		if (!recovery && plan.mode === "resume" && backend.freshInputMaxChars !== undefined && inputChars(withTurnMemory(plan.input, memory)) > backend.freshInputMaxChars) {
 			plan = { mode: "fresh", reason: "本轮记忆和补发内容超过渠道上限", input: freshInput() };
 		}
 		let started = false;
@@ -228,10 +272,17 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			let l: L;
 			try {
 				if (account !== backend.accountScope?.()) return b.fail("error", "Antigravity 账号已变化，请重新发送。");
-				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: freshInput(), tools, oneShot, composite, forget: (x) => finish(x as L) });
+				const fresh = freshInput();
+				if (protectedSend) {
+					intent?.piaModelSelection?.throwIfAborted();
+					if (payload.model !== model.id) throw new Error("请求目标已变化，尚未发送。");
+					check(payload.input, { ...payload, tools });
+					if (backend.checkContinuationComposite) check(fresh, { ...payload, input: fresh, tools });
+				}
+				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: protectedSend ? (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); check(input, frame); } : undefined, tools, oneShot, composite, forget: (x) => finish(x as L) });
 			} catch (e) {
 				const msg = e instanceof Error ? e.message : String(e);
-				if (plan.mode === "resume" && attempt === 0 && backend.isResumeFailure(msg)) {
+				if (!recovery && plan.mode === "resume" && attempt === 0 && backend.isResumeFailure(msg)) {
 					if (key) store.delete(key);
 					plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: renderFreshInput(messages, backend.freshInputMaxChars) };
 					continue;
@@ -243,9 +294,13 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				b.start();
 			}
 			l.summary = summaryOf(messages);
+			l.codexSummaryHash = model.provider === "codex" ? summaryHash : undefined;
+			l.recoveryGeneration = recovery;
+			l.protectedContinuation = Boolean(protectedSend);
+			l.modelSelection = protectedSend ? intent?.piaModelSelection : undefined;
 			if (key) live.set(key, l);
 			watch(l, options?.signal);
-			const out = await pump(l, b, model, options, { messages, canRetryFresh: plan.mode === "resume" && attempt === 0 });
+			const out = await pump(l, b, model, options, { messages, canRetryFresh: !recovery && plan.mode === "resume" && attempt === 0 });
 			if (out !== "retry-fresh") return;
 			plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: renderFreshInput(messages, backend.freshInputMaxChars) };
 		}

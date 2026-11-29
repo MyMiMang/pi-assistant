@@ -39,7 +39,10 @@ import { db, uid } from "../db.ts";
 import { deliverFromWorkspace, fileInfo, insideWorkspace, workspaceOf } from "../files.ts";
 import { insertMessage, roomOfConversation } from "../messages.ts";
 import { localBashOperations } from "../pi-adapter/index.ts";
-import { compactionFallbackExtension } from "../pi-adapter/compaction-fallback.ts";
+import { boundedCompaction } from "../pi-adapter/compaction-fallback.ts";
+import { providerNames } from "../models.ts";
+import { compactionEffects } from "./compaction-effects.ts";
+import { compactionSelectionSignal } from "./compaction-selection.ts";
 import { bgJobsExtension, makeBackgroundBashTool } from "../pi-adapter/bg-shell.ts";
 import { bgOwnerFor } from "./bg-wiring.ts";
 import { notify } from "../push.ts";
@@ -57,6 +60,11 @@ import { agentBusy, announceHelper } from "./background-tasks.ts";
 
 export function latestUserMessage(conversationId: string | null) {
 	return db.prepare("SELECT id FROM messages WHERE role = 'user' AND (conversation_id = ? OR (room_id IS NOT NULL AND room_id = ?)) ORDER BY rowid DESC LIMIT 1").get(conversationId, roomOfConversation(conversationId)) as { id: string } | undefined;
+}
+
+export function compactionModelSignal(agentId: string, conversationId: string | null, usesBackup: boolean) {
+	const a = getAgent(agentId);
+	return compactionSelectionSignal(agentId, usesBackup || (!!a && runtime(agentId, conversationId).modelSelectionFor(a).usesDefault));
 }
 
 export async function extensionsFor(agentId: string, conversationId: string | null, taskId: string | null, opts: { allowSpawn: boolean; subagentId?: string; actor?: MemoryActor }) {
@@ -275,7 +283,19 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 			}),
 		},
 	];
-	exts.push({ name: "pia-compaction-fallback", factory: compactionFallbackExtension });
+	exts.push({ name: "pia-compaction-fallback", factory: boundedCompaction({
+		choose: async (candidates, signal, operationId) => {
+			const names = providerNames();
+			const labels = candidates.map(m => `${names.get(m.provider) ?? m.provider} / ${m.name} (${m.provider}/${m.id})`);
+			const { answer } = await requests.question(agentId, taskId, "当前模型不能安全整理。请选择本次整理模型，选定后还需确认才会发送原聊天内容。", [...labels, "取消"], false, conversationId, operationId && !taskId && !opts.subagentId ? { purpose: "manual-compaction", operationId } : {}, signal);
+			return candidates[labels.indexOf(answer ?? "")];
+		},
+		selection: usesBackup => compactionModelSignal(agentId, conversationId, usesBackup),
+		...compactionEffects(agentId, conversationId, taskId, opts.subagentId),
+		confirm: async (batches, targets, signal, operationId) => !signal.aborted && (await requests.question(agentId, taskId,
+			`原聊天内容将交给 ${targets.map(m => `${providerNames().get(m.provider) ?? m.provider}/${m.id}`).join("、")} 整理，最多 ${batches} 次摘要请求，可能产生费用。继续吗？`,
+			["继续整理", "取消"], false, conversationId, operationId && !taskId && !opts.subagentId ? { purpose: "manual-compaction", operationId } : {}, signal)).answer === "继续整理",
+	}) });
 	if (roomHooks) exts.push(...(roomHooks.extensions(agentId, conversationId, taskId) as never[]));
 	// 单聊的「大事走方案」工具：只给用户可见单聊的主会话（群会话 / 帮手 / 后台任务不挂，工具内部再按对话判断一次）
 	if (!taskId && !opts.subagentId && opts.actor !== "group") exts.push({ name: "pia-chat-project", factory: chatProjectTools(agentId, conversationId) as never });
@@ -455,6 +475,7 @@ export function describeRoutine(spec: { trigger: string; cron?: string | null; q
 
 export function integrationsFor(agentId: string, conversationId: string | null) {
 	return {
+		modelSelectionSignal: () => compactionModelSignal(agentId, conversationId, false),
 		mcpServers: mcpServersFor(agentId),
 		mcpLogPath: join(config.dataDir, "logs", "mcp.log"),
 		packagePaths: packagePathsFor(agentId),

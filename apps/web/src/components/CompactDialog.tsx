@@ -2,18 +2,49 @@
  * 「整理上下文」小弹窗：可选填「希望保留什么」，默认空 = 原行为（直接整理）。
  *
  * 只影响摘要请求（Pi `session.compact(instructions)`），不进主会话 system prompt、
- * 不改变权限 / 安全策略；取消不发任何请求，也不触发模型调用。
+ * 不改变权限 / 安全策略；整理开始后可取消当前操作。
  * 以 hook 形式返回 [弹窗节点, 打开函数]，供对话菜单与上下文圆环共用。
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { newClientId } from "../replies";
+import type { Message } from "../types";
+import { QuestionCard } from "./Cards";
 import { api } from "../api";
 import { Button, Modal } from "./ui";
 
 export function useCompactDialog(conversationId: string | null): readonly [ReactNode, (onDone?: () => void) => void] {
 	const [open, setOpen] = useState(false);
 	const [text, setText] = useState("");
-	const [busy, setBusy] = useState(false);
+	const [operation, setOperation] = useState<{ id: string; conversationId: string } | null>(null);
+	const active = useRef<typeof operation>(null);
+	const busy = operation !== null;
+	const reads = useRef<AbortController | null>(null);
+	const [lookup, setLookup] = useState<{ id: string; question?: Message | null; error?: string } | null>(null);
+	const currentLookup = operation && lookup?.id === operation.id ? lookup : null;
+	const question = currentLookup?.question;
+	useEffect(() => {
+		if (!operation) return;
+		const controller = new AbortController();
+		reads.current = controller;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const current = () => !controller.signal.aborted && active.current === operation;
+		const read = async () => {
+			try {
+				const result = await api<{ question: Message | null }>(`/api/conversations/${operation.conversationId}/compact/question?operationId=${encodeURIComponent(operation.id)}`, {
+					signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+				});
+				if (current()) setLookup({ id: operation.id, question: result.question });
+			} catch {
+				if (current()) setLookup({ id: operation.id, error: "暂时无法读取整理确认，稍后会重试；也可以取消整理。" });
+			} finally {
+				if (current()) timer = setTimeout(read, 1000);
+			}
+		};
+		void read();
+		return () => { controller.abort(); clearTimeout(timer); };
+	}, [operation]);
 	const [err, setErr] = useState("");
+	const [cancelling, setCancelling] = useState(false);
 	const [done, setDone] = useState<(() => void) | null>(null);
 	const show = (onDone?: () => void) => {
 		setText("");
@@ -24,18 +55,37 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 	const close = () => {
 		if (!busy) setOpen(false);
 	};
+	const cancel = async () => {
+		if (!busy) return close();
+		const current = active.current;
+		if (!current || cancelling) return;
+		setCancelling(true);
+		try {
+			await api(`/api/conversations/${current.conversationId}/compact/cancel`, { method: "POST" });
+			if (active.current === current) {
+				reads.current?.abort();
+				setLookup(null);
+			}
+		}
+		catch (e) { setErr(`取消失败：${e instanceof Error ? e.message : String(e)}`); }
+		finally { setCancelling(false); }
+	};
 	const submit = async (instructions: string) => {
-		if (!conversationId || busy) return;
-		setBusy(true);
+		if (!conversationId || active.current) return;
+		const current = { conversationId, id: newClientId() };
+		active.current = current;
+		setOperation(current);
 		setErr("");
 		try {
-			await api(`/api/conversations/${conversationId}/compact`, { method: "POST", json: instructions ? { instructions } : {} });
+			await api(`/api/conversations/${conversationId}/compact`, { method: "POST", json: { operationId: current.id, ...(instructions ? { instructions } : {}) } });
 			setOpen(false);
 			done?.();
 		} catch (e) {
 			setErr(`整理失败：${e instanceof Error ? e.message : String(e)}`);
 		} finally {
-			setBusy(false);
+			reads.current?.abort();
+			active.current = null;
+			setOperation(null);
 		}
 	};
 	const focus = text.trim();
@@ -49,16 +99,19 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 					onChange={(e) => setText(e.target.value)}
 					placeholder="希望保留什么？（可不填）例如：保留需求、决策和待办"
 					maxLength={2000}
+					disabled={busy}
 					autoFocus
 					data-testid="compact-instructions"
 				/>
+				{question && <div data-testid="compact-question"><QuestionCard key={question.id} m={question} /></div>}
+				{currentLookup?.error && <p role="status" className="text-sm text-red-500">{currentLookup.error}</p>}
 				{err && (
 					<div className="text-sm text-red-500" data-testid="compact-error">
 						{err}
 					</div>
 				)}
 				<div className="flex justify-end gap-2">
-					<Button variant="ghost" onClick={close} disabled={busy} data-testid="compact-cancel">
+					<Button variant="ghost" onClick={() => void cancel()} disabled={cancelling} data-testid="compact-cancel">
 						取消
 					</Button>
 					<Button variant="outline" disabled={busy || !conversationId} onClick={() => void submit("")} title="不指定重点，按原行为整理" data-testid="compact-direct">

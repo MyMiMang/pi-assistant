@@ -2,9 +2,11 @@
 import { recallUserMessage } from "../recall.ts";
 import { deleteAgentSubagentLimits } from "../subagents.ts";
 import { isStopCommand } from "../interject.ts";
+import { saveAgentModel } from "../agent-runtime/compaction-selection.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { mountCompactionRoutes } from "./compaction.ts";
 import { mountUploadRoutes } from "./uploads.ts";
 import { bus } from "../bus.ts";
 import { config } from "../config.ts";
@@ -117,10 +119,10 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		// 默认头像是名字前两个字：改名时若头像仍是旧名字的默认头像，跟着新名字走，否则群成员条/列表还显示旧名
 		let avatar = b.avatar !== undefined ? cleanAvatar(b.avatar, name) : a.avatar;
 		if (name !== a.name && avatar === cleanAvatar("", a.name)) avatar = cleanAvatar("", name);
-		db.prepare("UPDATE agents SET name = ?, avatar = ?, color = ?, persona = ?, description = ?, model_provider = ?, model_id = ? WHERE id = ?").run(
-			name, avatar, b.color ?? a.color, b.persona ?? a.persona, b.description ?? a.description,
-			b.model === undefined ? a.model_provider : (b.model?.provider ?? null), b.model === undefined ? a.model_id : (b.model?.id ?? null), a.id,
+		db.prepare("UPDATE agents SET name = ?, avatar = ?, color = ?, persona = ?, description = ? WHERE id = ?").run(
+			name, avatar, b.color ?? a.color, b.persona ?? a.persona, b.description ?? a.description, a.id,
 		);
+		if (b.model !== undefined) saveAgentModel(a.id, b.model);
 		if (b.thinking !== undefined) db.prepare("UPDATE agents SET thinking = ?, thinking_explicit = ? WHERE id = ?").run(b.thinking, b.thinking === null ? 0 : 1, a.id);
 		// Fast 与思考强度是两个独立字段：这里只改 fast，不动 thinking / 模型选择
 		if (b.fast !== undefined) db.prepare("UPDATE agents SET fast = ? WHERE id = ?").run(b.fast ? 1 : 0, a.id);
@@ -204,6 +206,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		if (files.length !== (b.attachments?.length ?? 0)) return c.json({ error: "部分附件已不可用；本次未送达。" }, 400);
 		const text = (b.text ?? "").slice(0, 100_000);
 		if (!text.trim() && !files.length) return c.json({ error: "empty" }, 400);
+		if (runtime(id, conv).session?.isCompacting && (!isStopCommand(text) || files.length)) return c.json({ error: "正在整理上下文，本次未发送。请等整理结束后再发送。" }, 409);
 		const msg = insertMessage({ agentId: id, conversationId: conv, role: "user", content: text, replyToId: b.replyToId ?? null, replySnapshot: snapshot, clientId: b.clientId ?? null, meta: { attachments: files.map(fileInfo), from: by(c), ...(b.replyToId ? { replyTo: b.replyToId } : {}) } });
 		// 正在工作时：停止词立即停；其他消息插进正在进行的任务（delivery: queued → delivered）
 		const r = runtime(id, conv);
@@ -312,21 +315,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		const percent = contextWindow ? Math.min(100, Math.round((tokens / contextWindow) * 1000) / 10) : null;
 		return c.json({ tokens, contextWindow, percent, model: model ? withProviderName({ provider: model.provider, id: model.id, name: model.name }) : null, session: null });
 	});
-	/** 手动整理上下文（Pi compaction）。可选 body { instructions }：只影响摘要请求（希望保留什么），
-	 *  不进主会话 system prompt、不改变权限 / 安全策略；缺省 / 空串 = 原行为。 */
-	app.post("/api/conversations/:cid/compact", async (c) => {
-		const conv = getConversation(c.req.param("cid"));
-		if (!conv) return c.json({ error: "not_found" }, 404);
-		const b = await c.req.json<{ instructions?: unknown }>().catch(() => ({}) as { instructions?: unknown });
-		if (b.instructions !== undefined && b.instructions !== null && typeof b.instructions !== "string") return c.json({ error: "invalid_instructions" }, 400);
-		const raw = typeof b.instructions === "string" ? b.instructions : "";
-		if (raw.length > 2000) return c.json({ error: "instructions_too_long" }, 400);
-		try {
-			return c.json({ ok: true, ...(await runtime(conv.agent_id, conv.id).compact(raw)) });
-		} catch (e) {
-			return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
-		}
-	});
+	mountCompactionRoutes(app);
 	// ---------------------------------------------------------------- 从消息另开会话分支
 	/** 从某一则 user 消息另开一个分支对话（Pi 公开 SessionManager fork）；不自动发 prompt、不重放工具。 */
 	app.post("/api/conversations/:cid/fork", async (c) => {

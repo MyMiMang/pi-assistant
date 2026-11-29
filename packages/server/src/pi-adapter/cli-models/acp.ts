@@ -100,6 +100,12 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 			const context = native ? nativeContext(req.key) : undefined;
 			const prefix = [req.systemPrompt, "你在 Pi 助理中为用户工作。保留你自己的系统指令与原生工具；工作地点是当前助理的工作文件夹。你也可以调用已提供的 Pi 工具使用助理电脑、浏览器、记忆、群聊以及发送文件；这些工具按 Pi 的权限规则执行。原生工具已执行的操作不要再交给 Pi 重复执行。"].filter(Boolean).join("\n\n");
 			const prepend = (input: LaunchRequest["input"]) => [{ type: "text" as const, text: prefix }, ...(typeof input === "string" ? [{ type: "text" as const, text: input }] : input)];
+			const actual = native && !req.resumeSessionId ? prepend(req.input) : req.input;
+			const fallback = native ? prepend(req.freshInput) : undefined;
+			if (native && req.checkFramed) {
+				req.checkFramed(actual, { prompt: actual, tools: req.tools });
+				if (fallback) req.checkFramed(fallback, { prompt: fallback, tools: req.tools });
+			}
 			let initialInput = req.input;
 			let proc = await pool.take(req.key, req.composite, (p) => !!req.resumeSessionId && p.sessionId === req.resumeSessionId);
 			if (!proc) {
@@ -149,7 +155,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 					},
 				}),
 			);
-			if (!proc.sendPrompt(blocksToAcpPrompt(initialInput), req.model, req.effort, native ? blocksToAcpPrompt(prepend(req.freshInput)) : undefined)) {
+			if (!proc.sendPrompt(blocksToAcpPrompt(initialInput), req.model, req.effort, fallback ? blocksToAcpPrompt(fallback) : undefined)) {
 				proc.abort();
 				for (const off of l.offs) off();
 				throw new Error(`${label} 无法接收输入，运行已停止`);

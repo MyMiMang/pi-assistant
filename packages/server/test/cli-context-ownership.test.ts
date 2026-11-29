@@ -6,18 +6,27 @@ import { test, type TestContext } from "node:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model } from "@earendil-works/pi-ai";
 import { registerApiProvider, unregisterApiProviders } from "@earendil-works/pi-ai/compat";
 import { config } from "../src/config.ts";
+import { db, now } from "../src/db.ts";
+import { bindSession } from "../src/agent-runtime/bind-session.ts";
+import { compactionEffects } from "../src/agent-runtime/compaction-effects.ts";
+import { compactionModelSignal } from "../src/agent-runtime/extensions.ts";
+import { runtime } from "../src/agent-runtime/agent-runtime.ts";
+import { getAgent } from "../src/agent-runtime/rows.ts";
+import { initModels, models as runtimeModels, defaultModel, cliChannelsReady } from "../src/models.ts";
+import { requests } from "../src/requests.ts";
+import { compactionSelectionSignal, saveAgentModel, saveDefaultModel } from "../src/agent-runtime/compaction-selection.ts";
 import { abortSession, applyModelSettings, compactSession, contextUsage, createPiSession, disposeSession, injectContext, lastAssistantText, PiModels, promptSession, sessionStats, subscribeSession, triggerHidden, type AgentEvent, type ExtensionFactory } from "../src/pi-adapter/index.ts";
 import { cliOwnsContext, setContextRecoveryFallback } from "../src/pi-adapter/context-ownership.ts";
-import { compactionFallbackExtension } from "../src/pi-adapter/compaction-fallback.ts";
+import { boundedCompaction } from "../src/pi-adapter/compaction-fallback.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
 let serial = 0;
 const textOf = (m: { content: unknown }) => typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: { text?: string }) => b.text ?? "").join("") : "";
-async function fixture(t: TestContext, opts: { provider?: string; dynamic?: boolean; compact?: ExtensionFactory; defaultSummary?: boolean } = {}) {
+async function fixture(t: TestContext, opts: { provider?: string; dynamic?: boolean; compact?: ExtensionFactory; defaultSummary?: boolean; splitFixture?: boolean; summaryOptions?: Parameters<typeof boundedCompaction>[0] } = {}) {
 	const provider = opts.provider ?? "antigravity";
-	const api = opts.dynamic ? `${provider}-acp-native` : `ownership-fixture-${++serial}`;
-	const fm = { provider, api, id: "mock", name: "Mock CLI", baseUrl: "mock://local", reasoning: false, contextWindow: 32_000, maxTokens: 1_000, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-	type Response = AssistantMessage | ((ctx: Context) => AssistantMessage);
+	const api = opts.dynamic ? `${provider}-acp-native` : opts.defaultSummary ? "openai-completions" : `ownership-fixture-${++serial}`;
+	const fm = { provider, api, id: "mock", name: "Mock CLI", baseUrl: "mock://local", reasoning: false, contextWindow: provider === "ordinary-fixture" && !opts.splitFixture ? 400_000 : opts.defaultSummary ? 64_000 : 32_000, maxTokens: 1_000, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+	type Response = AssistantMessage | ((ctx: Context) => AssistantMessage | Promise<AssistantMessage>);
 	let responses: Response[] = [];
 	const faux = { getModel: () => fm, setResponses: (r: Response[]) => { responses = [...r]; } };
 	const requestedProviders: string[] = [];
@@ -26,10 +35,15 @@ async function fixture(t: TestContext, opts: { provider?: string; dynamic?: bool
 		const stream = createAssistantMessageEventStream();
 		const response = responses.shift();
 		assert.ok(response, "Mock 请求次数超过预期");
-		const m = { ...(typeof response === "function" ? response(ctx) : response), provider: model.provider, model: model.id, api: model.api, timestamp: Date.now() };
-		stream.push({ type: "start", partial: m });
-		if (m.stopReason === "error") stream.push({ type: "error", reason: "error", error: m });
-		else stream.push({ type: "done", reason: "stop", message: m });
+		const send = (reply: AssistantMessage) => {
+			const m = { ...reply, provider: model.provider, model: model.id, api: model.api, timestamp: Date.now() };
+			stream.push({ type: "start", partial: m });
+			if (m.stopReason === "error") stream.push({ type: "error", reason: "error", error: m });
+			else stream.push({ type: "done", reason: "stop", message: m });
+		};
+		const result = typeof response === "function" ? response(ctx) : response;
+		if (result instanceof Promise) void result.then(send);
+		else send(result);
 		return stream;
 	};
 	// compact() 的公开低层函数不经 session ModelRuntime，需同样注册临时协议。
@@ -47,14 +61,15 @@ async function fixture(t: TestContext, opts: { provider?: string; dynamic?: bool
 			return { compaction: { summary: "已完成历史步骤；继续当前请求。", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } };
 		});
 	});
-	const s = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"), model: { provider, id: "mock" }, systemPromptAppend: [], extensions: opts.defaultSummary ? [{ name: "fallback", factory: compactionFallbackExtension }] : [{ name: "fixture-compact", factory: compact }], minimalExtensions: true, inMemorySession: true, tools: [] });
+	const s = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"), model: { provider, id: "mock" }, systemPromptAppend: [], extensions: opts.defaultSummary ? [{ name: "fallback", factory: boundedCompaction({ confirm: async () => true, ...opts.summaryOptions }) }] : [{ name: "fixture-compact", factory: compact }], minimalExtensions: true, inMemorySession: true, tools: [] });
 	const events: AgentEvent[] = [];
 	const off = subscribeSession(s, (e) => events.push(e));
 	t.after(async () => { off(); await disposeSession(s); });
 	const reply = (text = "完成", tokens = 500): AssistantMessage => ({ role: "assistant", content: text ? [{ type: "text", text }] : [], provider, model: "mock", api, timestamp: Date.now(), stopReason: "stop", usage: { input: tokens ? tokens - 50 : 0, output: tokens ? 30 : 0, cacheRead: tokens ? 10 : 0, cacheWrite: tokens ? 10 : 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
 	const overflow = (): AssistantMessage => ({ ...reply("", 0), stopReason: "error", errorMessage: "重开会话历史超过上限，先整理上下文再继续（context window exceeded）" });
 	const seed = async () => {
-		faux.setResponses([reply("历史回复" + "甲".repeat(90_000)), reply("最近回复" + "乙".repeat(90_000))]);
+		const length = opts.splitFixture ? 58_000 : 90_000;
+		faux.setResponses([reply("历史回复" + "a".repeat(length)), reply("最近回复" + "b".repeat(90_000))]);
 		await promptSession(s, "旧历史");
 		await promptSession(s, "最近历史");
 	};
@@ -91,7 +106,7 @@ test("CLI 超阈值不整理，手动仍可整理，普通模型恢复自动整�
 	assert.equal(f.compactCalls(), 1);
 	const ordinary = "ownership-api";
 	const fm = f.faux.getModel();
-	f.models.registerProvider(ordinary, { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: ordinary, id: "mock" }] });
+	f.models.registerProvider(ordinary, { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: ordinary, id: "mock", contextWindow: 200_000 }] });
 	await f.models.setRuntimeApiKey(ordinary, "local-fixture");
 	await applyModelSettings(f.s, f.models, { provider: ordinary, id: "mock" }, "off");
 	assert.equal(f.s.settingsManager.getCompactionSettings(f.s.model).enabled, true);
@@ -99,7 +114,7 @@ test("CLI 超阈值不整理，手动仍可整理，普通模型恢复自动整�
 	await f.s.setModel(f.models.getModel("antigravity", "mock")!);
 	assert.equal(f.s.settingsManager.getCompactionSettings(f.s.model).enabled, false);
 	await f.s.setModel(f.models.getModel(ordinary, "mock")!);
-	f.faux.setResponses([f.reply("API 高用量" + "丙".repeat(90_000), 31_500) as never]);
+	f.faux.setResponses([f.reply("API 高用量" + "c".repeat(90_000), 195_000) as never]);
 	await promptSession(f.s, "普通 API");
 	assert.ok(f.compactCalls() >= 2, "普通模型应恢复阈值整理");
 });
@@ -125,9 +140,18 @@ test("明确溢出：公开手动整理一次后安全继续，用户 / 附件�
 
 test("溢出恢复经真实 Pi 手动摘要请求；摘要和继续都使用临时 Mock", async (t) => {
 	const f = await fixture(t, { defaultSummary: true });
+	const target = "summary-fallback";
+	const fm = f.faux.getModel();
+	f.models.registerProvider(target, { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: target }] });
+	await f.models.setRuntimeApiKey(target, "local-fixture");
+	setContextRecoveryFallback(() => ({ provider: target, id: "mock" }));
+	t.after(() => setContextRecoveryFallback(() => null));
 	await f.seed();
 	f.events.length = 0;
-	f.faux.setResponses([f.overflow(), f.reply("历史步骤已经完成，保留当前用户请求。"), f.reply("当前轮次前缀摘要，用户请求尚未完成。"), f.reply("默认摘要后完成")]);
+	f.faux.setResponses([f.overflow(), ...Array.from({ length: 9 }, () => (ctx: Context) => {
+		const text = ctx.messages.map(textOf).join("\n");
+		return text.includes("<conversation>") ? f.reply("历史步骤已经完成，保留当前用户请求。") : f.reply("默认摘要后完成");
+	})]);
 	await promptSession(f.s, "当前待答请求");
 	assert.equal(lastAssistantText(f.s), "默认摘要后完成", JSON.stringify({ last: f.s.messages.at(-1), events: f.events.filter((e) => e.type === "compaction_end") }));
 	assert.equal(f.events.filter((e) => e.type === "compaction_end" && e.ok).length, 1);
@@ -143,12 +167,221 @@ test("溢出摘要遭 400 拒绝时复用手动入口的默认备用模型，恢
 	await f.models.setRuntimeApiKey("summary-backup", "local-fixture");
 	setContextRecoveryFallback(() => ({ provider: "summary-backup", id: "mock" }));
 	t.after(() => setContextRecoveryFallback(() => null));
-	const refusal = { ...f.overflow(), errorMessage: "400: input refused" };
-	f.faux.setResponses([f.overflow(), refusal, f.reply("备用摘要"), f.reply("当前轮次前缀摘要"), f.reply("备用摘要后完成")]);
+	f.faux.setResponses([f.overflow(), ...Array.from({ length: 9 }, () => (ctx: Context) => {
+		return ctx.messages.map(textOf).join("\n").includes("<conversation>") ? f.reply("备用摘要") : f.reply("备用摘要后完成");
+	})]);
 	await promptSession(f.s, "保留当前用户请求");
 	assert.equal(lastAssistantText(f.s), "备用摘要后完成");
 	assert.ok(f.requestedProviders.includes("summary-backup"), "摘要请求必须实际发给默认备用模型");
+	assert.equal(f.events.filter(e => e.type === "compaction_end").length, 1, "仅发布一次最终整理事件");
+	assert.ok(f.requestedProviders.length - 4 <= 8, "整次整理含备用最多8次");
 	assert.equal(f.s.model?.provider, "antigravity");
+});
+
+test("普通 API 的手动、阈值和溢出使用同一公开整理 hook；摘要失败不继续", async (t) => {
+	for (const mode of ["manual", "threshold", "overflow", "overflow-failed"] as const) {
+		const f = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true });
+		await f.seed();
+		f.events.length = 0;
+		const before = f.requestedProviders.length;
+		let summaries = 0;
+		const sum = (ctx: Context) => {
+			assert.match(ctx.messages.map(textOf).join("\n"), /<conversation>/);
+			summaries++;
+			return mode === "overflow-failed" ? { ...f.overflow(), errorMessage: "401 unauthorized" } : f.reply("一份完整摘要");
+		};
+		if (mode === "manual") {
+			f.faux.setResponses([sum]);
+			assert.match((await compactSession(f.s)).summary, /完整摘要/);
+		} else {
+			f.faux.setResponses([mode === "threshold" ? f.reply("c".repeat(90_000), 399_000) : f.overflow(), sum, f.reply("恢复后的回复")]);
+			await promptSession(f.s, "本轮唯一输入");
+			assert.equal(f.s.sessionManager.getBranch().filter(e => e.type === "message" && e.message.role === "user" && textOf(e.message).includes("本轮唯一输入")).length, 1);
+			assert.equal(f.events.filter(e => e.type === "settled").length, 1);
+		}
+		const success = mode !== "overflow-failed";
+		assert.equal(summaries, 1, mode);
+		assert.equal(f.events.filter(e => e.type === "compaction_end" && e.ok).length, success ? 1 : 0, mode);
+		assert.equal(f.requestedProviders.length - before, mode === "manual" ? 1 : mode === "overflow" ? 3 : 2, mode);
+	}
+});
+
+test("确认中切模型：旧计划零摘要请求、零提交；成功摘要用量进入会话累计一次", async (t) => {
+	const success = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true });
+	await success.seed();
+	const before = success.s.getSessionStats().tokens.total;
+	success.faux.setResponses([success.reply("完整摘要", 100)]);
+	await compactSession(success.s);
+	assert.equal(success.s.getSessionStats().tokens.total - before, 100);
+	assert.equal(success.s.sessionManager.getEntries().filter(e => e.type === "usage").length, 1);
+	let ready!: () => void;
+	let allow!: () => void;
+	const entered = new Promise<void>(r => { ready = r; });
+	const consent = new Promise<boolean>(r => { allow = () => r(true); });
+	const f = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true, summaryOptions: { confirm: () => { ready(); return consent; } } });
+	const fm = f.faux.getModel();
+	f.models.registerProvider("switch-target", { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: "switch-target" }] });
+	await f.models.setRuntimeApiKey("switch-target", "local-fixture");
+	await f.seed();
+	const requests = f.requestedProviders.length;
+	const attempt = assert.rejects(compactSession(f.s, undefined, { provider: "switch-target", id: "mock" }), /模型已切换|线路已变化/);
+	await entered;
+	await applyModelSettings(f.s, f.models, { provider: "switch-target", id: "mock" }, "off");
+	allow();
+	await attempt;
+	assert.equal(f.requestedProviders.length, requests);
+	assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
+});
+
+test("批次在途切模型：保留已返回的用量，不发送下一批或提交摘要", async (t) => {
+	const tracked: number[] = [];
+	const f = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true, summaryOptions: { usage: (_m, usage) => tracked.push(usage.totalTokens) } });
+	const fm = f.faux.getModel();
+	f.models.registerProvider("batch-switch", { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: "batch-switch" }] });
+	await f.models.setRuntimeApiKey("batch-switch", "local-fixture");
+	await f.seed();
+	let entered!: () => void;
+	let release!: (msg: AssistantMessage) => void;
+	const ready = new Promise<void>(r => { entered = r; });
+	const reply = new Promise<AssistantMessage>(r => { release = r; });
+	const before = f.s.getSessionStats().tokens.total;
+	const requests = f.requestedProviders.length;
+	f.faux.setResponses([() => { entered(); return reply; }]);
+	const attempt = assert.rejects(compactSession(f.s, undefined, { provider: "batch-switch", id: "mock" }), /模型已切换|线路已变化/);
+	await ready;
+	await applyModelSettings(f.s, f.models, { provider: "batch-switch", id: "mock" }, "off");
+	release(f.reply("迟到的完整响应", 100));
+	await attempt;
+	assert.equal(f.requestedProviders.length - requests, 1);
+	assert.deepEqual(tracked, [100]);
+	assert.equal(f.s.getSessionStats().tokens.total - before, 100);
+	assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
+});
+
+test("持久保存 A→B→A：确认、首/末批及自动忙时均停旧计划", async (t) => {
+	const A = { provider: "ordinary-fixture", id: "mock" }, B = { provider: "aba-backup", id: "mock" };
+	for (const mode of ["confirm", "first", "last", "auto"] as const) {
+		const agent = `selection-${mode}`;
+		db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agent, agent, "A", "#111", now());
+		saveAgentModel(agent, A);
+		saveDefaultModel(B);
+		let reached!: () => void, proceed!: () => void;
+		const ready = new Promise<void>(r => { reached = r; });
+		const gate = new Promise<void>(r => { proceed = r; });
+		const f = await fixture(t, { provider: A.provider, defaultSummary: true, summaryOptions: {
+			fallback: () => B, selection: usesDefault => compactionSelectionSignal(agent, usesDefault),
+			confirm: async () => { if (mode === "confirm" || mode === "auto") { reached(); await gate; } return true; },
+		} });
+		const fm = f.faux.getModel();
+		f.models.registerProvider(B.provider, { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: B.provider }] });
+		await f.models.setRuntimeApiKey(B.provider, "local-fixture");
+		await f.seed();
+		const before = f.s.getSessionStats().tokens.total;
+		const requests = f.requestedProviders.length;
+		const pending = async () => { reached(); await gate; return f.reply("迟到摘要", 100); };
+		const refusal = { ...f.reply("", 100), stopReason: "error" as const, errorMessage: "context window exceeded" };
+		f.faux.setResponses(mode === "auto" ? [f.overflow()] : mode === "last" ? [refusal, pending] : [pending]);
+		const op = mode === "auto" ? promptSession(f.s, "自动恢复") : assert.rejects(compactSession(f.s, undefined, B), /模型已切换/);
+		await ready;
+		assert.equal(f.s.model?.provider, A.provider);
+		if (mode === "last") { saveDefaultModel(A); saveDefaultModel(B); }
+		else { saveAgentModel(agent, B); saveAgentModel(agent, A); }
+		proceed(); await op;
+		const billed = mode === "first" ? 1 : mode === "last" ? 2 : 0;
+		assert.equal(f.requestedProviders.length - requests, billed + (mode === "auto" ? 1 : 0), mode);
+		assert.equal(f.s.getSessionStats().tokens.total - before, billed * 100, mode);
+		assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0, mode);
+	}
+});
+
+test("实际回落默认时保存 ABA 停旧整理；有效显式同模型不受无关默认影响", async (t) => {
+	await initModels(memoryCredentialStore());
+	await cliChannelsReady();
+	const A = { provider: "ordinary-fixture", id: "mock" }, B = { provider: "r4-alternate", id: "mock" };
+	for (const mode of ["confirm", "first", "last", "auto", "inherit", "explicit", "same", "unrelated", "backup"] as const) {
+		const agent = `r4-${mode}`, cid = `${agent}-conv`;
+		const explicit = ["explicit", "same", "unrelated", "backup"].includes(mode);
+		const split = ["confirm", "first", "last"].includes(mode);
+		const stop = !["explicit", "same", "unrelated"].includes(mode);
+		const confirm = mode === "confirm";
+		const rt = runtime(agent, cid);
+		db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agent, agent, "A", "#111", now());
+		db.prepare("INSERT INTO conversations(id,agent_id,title,created_at,updated_at) VALUES(?,?,?,?,?)").run(cid, agent, "fixture", now(), now());
+		saveAgentModel(agent, explicit ? A : mode === "inherit" ? null : { provider: "removed-provider", id: "removed-model" });
+		saveDefaultModel(mode === "backup" ? B : A);
+		let reached!: () => void, resume!: () => void;
+		const ready = new Promise<void>(r => { reached = r; });
+		const gate = new Promise<void>(r => { resume = r; });
+		const f = await fixture(t, { provider: A.provider, defaultSummary: true, splitFixture: split, summaryOptions: {
+			...compactionEffects(agent, cid, null), fallback: defaultModel, selection: usesBackup => compactionModelSignal(agent, cid, usesBackup),
+			confirm: async (count, _targets, signal) => {
+				assert.equal(count, 2);
+				if (!confirm) return true;
+				const result = requests.question(agent, null, "R4 合成确认", ["继续整理", "取消"], false, cid, {}, signal);
+				reached();
+				return (await result).answer === "继续整理";
+			},
+		} });
+		const fm = f.faux.getModel();
+		for (const pick of [A, B]) {
+			const registration = { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, ...pick }] };
+			runtimeModels.registerProvider(pick.provider, registration);
+			if (pick === B) { f.models.registerProvider(pick.provider, registration); await f.models.setRuntimeApiKey(pick.provider, "local-fixture"); }
+		}
+		assert.deepEqual(rt.modelSelectionFor(getAgent(agent)!), { model: A, usesDefault: !explicit }, mode);
+		await f.seed();
+		const before = f.s.getSessionStats().tokens.total, requestsBefore = f.requestedProviders.length;
+		const delayed = async () => { reached(); await gate; return f.reply("旧计划返回", 100); };
+		f.faux.setResponses(mode === "auto" ? [f.overflow(), delayed] : mode === "last" ? [f.reply("首批摘要", 100), delayed] : [delayed]);
+		const op = (mode === "auto" ? promptSession(f.s, "自动溢出") : compactSession(f.s)).catch((e: unknown) => e);
+		await Promise.race([ready, op.then(result => assert.fail(`${mode}: 未到测试检查点：${String(result)}`))]);
+		if (mode === "auto") assert.equal(f.s.isStreaming, true);
+		const question = confirm ? requests.pendingQuestionId(cid, "R4 合成确认") : null;
+		if (confirm) assert.ok(question);
+		if (mode === "unrelated") {
+			const other = `${agent}-other`;
+			db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(other, other, "B", "#111", now());
+			saveAgentModel(other, B);
+		} else if (mode !== "same") {
+			saveDefaultModel(mode === "backup" ? A : B);
+			assert.deepEqual(rt.modelFor(getAgent(agent)!), explicit ? A : B);
+		}
+		saveDefaultModel(mode === "backup" ? B : A);
+		assert.deepEqual(rt.modelFor(getAgent(agent)!), A);
+		assert.equal(f.s.model?.provider, A.provider);
+		resume();
+		const result = await op;
+		if (mode !== "auto") {
+			if (stop) assert.match(String(result), /模型已切换/, mode);
+			else assert.ok(!(result instanceof Error), mode);
+		}
+		const billed = confirm ? 0 : mode === "last" ? 2 : 1;
+		assert.equal(f.requestedProviders.length - requestsBefore, billed + (mode === "auto" ? 1 : 0), mode);
+		assert.equal(f.s.getSessionStats().tokens.total - before, billed * 100, mode);
+		assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "usage").length, billed, mode);
+		assert.equal(db.prepare("SELECT COUNT(*) AS n FROM usage_calls WHERE agent_id=? AND conversation_id=?").get(agent, cid)?.n, billed, mode);
+		assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, stop ? 0 : 1, mode);
+		assert.equal(requests.pendingQuestionId(cid, "R4 合成确认"), null);
+		if (question) assert.equal(requests.resolve(question, { answer: "继续整理" }, "fixture").error, "already_resolved");
+	}
+});
+
+test("真实 hook 的终止与 bindSession 只留一条整理失败消息及正确用量归属", async (t) => {
+	const agent = "r2-summary-binding", task = "r2-summary-task";
+	db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agent, "合成摘要", "A", "#111", now());
+	const f = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true, summaryOptions: compactionEffects(agent, null, task, task) });
+	await f.seed();
+	const off = bindSession(f.s, agent, null, task, () => {}, task);
+	t.after(off);
+	const before = f.s.getSessionStats().tokens.total;
+	f.faux.setResponses([f.overflow(), { ...f.reply("", 100), stopReason: "error", errorMessage: "401 unauthorized" }]);
+	await promptSession(f.s, "本轮合成消息");
+	const failures = db.prepare("SELECT agent_id,task_id,subagent_id FROM messages WHERE agent_id=? AND role='system' AND content LIKE '整理上下文失败%'").all(agent);
+	assert.deepEqual(failures.map(row => ({ ...row })), [{ agent_id: agent, task_id: task, subagent_id: task }]);
+	const usage = db.prepare("SELECT provider,subagent_id,input,output FROM usage_calls WHERE agent_id=? AND input>0").all(agent);
+	assert.deepEqual(usage.map(row => ({ ...row })), [{ provider: "ordinary-fixture", subagent_id: task, input: 50, output: 30 }]);
+	assert.equal(f.s.getSessionStats().tokens.total - before, 100);
+	assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
 });
 
 test("连续溢出只恢复一次；隐藏唤醒也走同一路径", async (t) => {

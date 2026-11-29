@@ -16,14 +16,14 @@ export function splitTurnMemory(prompt: string | undefined): { systemPrompt: str
 const probe = convertToLlm([{ role: "compactionSummary", summary: "pia-compaction-probe", tokensBefore: 0, timestamp: 0 }])[0];
 const prefix = probe?.role === "user" && Array.isArray(probe.content) && probe.content[0]?.type === "text"
 	? probe.content[0].text.split("pia-compaction-probe")[0] : "";
-export function summaryOf(messages: readonly Message[]): string {
-	if (!prefix) return "";
+export const summaryOf = (messages: readonly Message[]): string => summaryMessageOf(messages)?.text ?? "";
+export function summaryMessageOf(messages: readonly Message[]): { text: string; timestamp: number } | undefined {
+	if (!prefix) return;
 	for (const m of messages) {
 		if (m.role !== "user") continue;
 		const text = typeof m.content === "string" ? m.content : m.content.find((b) => b.type === "text")?.text ?? "";
-		if (text.startsWith(prefix)) return text;
+		if (text.startsWith(prefix)) return { text, timestamp: m.timestamp };
 	}
-	return "";
 }
 
 /** 用户原始输入保留图片；期间其他模型的回答和工具按共用转录规则渲染。 */

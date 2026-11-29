@@ -112,6 +112,7 @@
 | `agent-runtime/` | 运行时实现：`rows` 助理/任务表读写，`system-rules` 系统提示，`room-hooks` 群聊挂钩，`bind-session` Pi 事件写成消息，`extensions` 每个会话挂的扩展/工具与 MCP，`skill-suggest` 技能建议，`agent-runtime` 每个对话的会话（发消息/插话/停止/整理），`background-tasks` 后台 / 定时 / 巡检的帮手入口、旧 tasks 表迁移与降权即停，`subagent-driver` 子代理会话，`agent-session` 建助理会话（主会话 / 后台任务 / 子代理共用 `createAgentSession`），`bg-wiring` 长命令转后台的接线（只给用户看得见的对话：作业落 bg_jobs 表、结束通知、服务重启标「中断」） |
 | `messages.ts` | 消息落库与引用快照；lastContextTokens 共用最近助理消息读入量（上下文接口与群自动整理） |
 | `routes/agent-folders.ts` | 个人助理文件夹管理及原子批量移动；解散仅清除归类 |
+| `routes/compaction.ts` | 手动整理、取消、当前操作待确认卡，复用会话鉴权与 requests，不依赖聊天分页 |
 | `message-search.ts`、`routes/message-search.ts` | 当前会话/群正文搜索、范围校验和稳定游标；不读取模型上下文或附件内容 |
 | `conversations.ts` | 一个助理多个对话 |
 | `fork.ts` | 从消息另开会话分支 |
@@ -124,7 +125,11 @@
 | `pi-packages.ts` | Pi 扩展包（npm/git/本地） |
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
-| `pi-adapter/compaction-fallback.ts` | 手动整理摘要遇 4xx（429 除外）时临时换默认模型再试一次；扩展通过公开 compact 接口生成摘要，finally 清理会话映射 |
+| `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
+| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的摘要 hook：校验无工具能力、确认额外调用、按实际目标分批、失败关闭；仅明确溢出才使用已确认的备用 |
+| `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
+| `agent-runtime/compaction-effects.ts` | 把整理终止与摘要请求用量写入对应对话/帮手，复用消息与用量账本 |
+| `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 容量估算、按线路观察输入上限、有界滚动摘要和普通渠道发送前保护；CLI 恢复检查位于 `cli-models/channel-core.ts` |
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |

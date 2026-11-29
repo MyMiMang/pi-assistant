@@ -1,0 +1,32 @@
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { observeInputLimit } from "./compaction-budget.ts";
+import { cliOwnsContext, cliRecoveryGeneration } from "./context-ownership.ts";
+
+/** Public stream boundary: after SDK projection and send-intent filtering, before provider I/O. */
+export function attachContextSendBudget(session: AgentSession, modelSelectionSignal?: () => AbortSignal) {
+	const agent = session.agent;
+	const next = agent.streamFunction;
+	agent.streamFunction = async (model, context, options) => {
+		// Ordinary API turns use the SDK's token estimates and upstream overflow handling.
+		// The summary path separately bounds its controlled payloads; its UTF-8 estimate
+		// is not a normal-send token count. CLI adapters keep their own channel limits.
+		const recovery = cliOwnsContext(model) ? cliRecoveryGeneration(session) : undefined;
+		const codex = model.provider === "codex";
+		const guarded = cliOwnsContext(model) ? {
+			...options, piaContextRecovery: recovery, piaModelSelection: codex ? modelSelectionSignal?.() : undefined,
+			piaCompactionEntry: codex ? session.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id : undefined,
+		} : {
+			...options,
+			onPayload: async (payload: unknown, target: typeof model) => {
+				const effective = await options?.onPayload?.(payload, target) ?? payload;
+				options?.signal?.throwIfAborted();
+				return effective;
+			},
+		};
+		const stream = await next(model, context, guarded);
+		void stream.result().then(result => {
+			if (result.stopReason === "error" && result.errorMessage && result.provider === model.provider && result.model === model.id) observeInputLimit(model, result.errorMessage);
+		}, () => {});
+		return stream;
+	};
+}

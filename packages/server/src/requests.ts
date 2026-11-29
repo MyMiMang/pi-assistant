@@ -9,7 +9,7 @@
 import { bus } from "./bus.ts";
 import { db, now, uid } from "./db.ts";
 import { hostFileAccess } from "./host-control.ts";
-import { insertMessage, roomOfConversation, updateMessage } from "./messages.ts";
+import { getMessage, insertMessage, roomOfConversation, updateMessage } from "./messages.ts";
 import { notify } from "./push.ts";
 
 type Resolver = (r: { approved?: boolean; answer?: string; note?: string; scope?: "task" }) => void;
@@ -68,13 +68,24 @@ export const requests = {
 		return create("approval", agentId, taskId, toolName, { input, summary, risk, ...(opts.allowTask ? { allowTask: true } : {}) }, "需要你批准一个操作", conversationId, opts.signal);
 	},
 	/** extra：卡片上多带的字段（比如群里项目的 projectId，界面按项目筛选用） */
-	question(agentId: string, taskId: string | null, question: string, options: string[], allowFreeText: boolean, conversationId?: string | null, extra: Record<string, unknown> = {}) {
-		return create("question", agentId, taskId, null, { ...extra, question, options, allowFreeText }, "助理有个问题想问你", conversationId);
+	question(agentId: string, taskId: string | null, question: string, options: string[], allowFreeText: boolean, conversationId?: string | null, extra: Record<string, unknown> = {}, signal?: AbortSignal) {
+		return create("question", agentId, taskId, null, { ...extra, question, options, allowFreeText }, "助理有个问题想问你", conversationId, signal);
 	},
 	/** 刚用 question() 建的那张卡的编号：create() 同步落库，按插入顺序取最新一张（同一毫秒里可能还有别的提问，不能只按时间取）。 */
 	pendingQuestionId(conversationId: string, question: string): string | null {
 		const r = db.prepare("SELECT id FROM requests WHERE conversation_id = ? AND status = 'pending' AND kind = 'question' AND json_extract(payload, '$.question') = ? ORDER BY rowid DESC LIMIT 1").get(conversationId, question) as { id: string } | undefined;
 		return r?.id ?? null;
+	},
+	manualCompactionQuestion(agentId: string, conversationId: string, operationId: string) {
+		const row = db.prepare(`SELECT id FROM requests WHERE agent_id = ? AND conversation_id = ?
+			AND task_id IS NULL AND status = 'pending' AND kind = 'question'
+			AND json_extract(payload, '$.purpose') = 'manual-compaction'
+			AND json_extract(payload, '$.operationId') = ? LIMIT 1`).get(agentId, conversationId, operationId) as { id: string } | undefined;
+		const live = row && pending.get(row.id);
+		const m = live && getMessage(live.messageId);
+		return m?.role === "card" && m.agent_id === agentId && m.conversation_id === conversationId && m.task_id == null && m.subagent_id == null &&
+			m.meta.kind === "question" && m.meta.status === "pending" && m.meta.requestId === row?.id && m.meta.taskId == null &&
+			m.meta.purpose === "manual-compaction" && m.meta.operationId === operationId ? m : null;
 	},
 	resolve(id: string, r: { approved?: boolean; answer?: string; note?: string; scope?: "task" }, by: string) {
 		const row = db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
