@@ -44,3 +44,4 @@
 | [0032](0032-cli-context-ownership.md) | 编程工具渠道的上下文由工具自己管，Pi 只补发增量 |
 | [0033](0033-unified-right-rail.md) | 标题栏保留一个工作区入口，助理详情和模型设置同页 |
 | [0034](0034-current-model-compaction.md) | 切换后由当前模型分段整理并在原对话续聊，去掉备用摘要模型 |
+| [0035](0035-resumable-compaction.md) | 超长整理保存断点、优化分段并展示进度，全部完成后一次提交 |

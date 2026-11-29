@@ -4,6 +4,7 @@ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { estimateTokens, SessionManager, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { CLI_PROVIDER_IDS } from "./cli-models/provider.ts";
 import { finalPayloadOverBudget, inputBudget, observeInputLimit, requireSummaryOutputCap, runSummaryPlan, SUMMARY_INPUT_TOO_LARGE, summaryPlan } from "./compaction-budget.ts";
+import { CHECKPOINT_TYPE, compactionAnchor, compactionModelRoute as route, summaryCheckpoints } from "./compaction-checkpoint.ts";
 
 type ModelRef = { provider: string; id: string };
 type ManualCompaction = { error?: string; operationId?: string };
@@ -14,24 +15,35 @@ const cli = (model: Model<string>) => CLI_PROVIDER_IDS.includes(model.provider) 
 // Pi 1.5.0's Codex login encoder intentionally omits max_output_tokens: this is
 // a protocol difference, not an inability to summarize. Never change providers here.
 const supportsSummary = (m: Model<string>) => !native(m);
-const route = (m: Model<string> | undefined) => m && JSON.stringify([m.provider, m.id, m.api, m.baseUrl, m.contextWindow, m.maxTokens]);
 export function explicitContextOverflow(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
 	const e = message.errorMessage ?? "";
 	return message.stopReason === "error" && !/\b(?:401|403|429)\b|内容审计|content.filter|rate.limit|unauthorized/i.test(e)
 		&& (/prompt too long\s*:?\s*\d+\s*>\s*\d+|codex.*input exceeds.*context/i.test(e) || isContextOverflow(message as AssistantMessage));
 }
 
+export type CompactionProgress = { completed: number; total: number; resumed: number; model: string; operationId?: string; status: "running" | "done" | "interrupted" };
 type SummaryOptions = {
 	selection?: () => AbortSignal;
-	confirm?: (batches: number, targets: readonly ModelRef[], signal: AbortSignal, operationId?: string) => Promise<boolean>;
+	confirm?: (batches: number, targets: readonly ModelRef[], signal: AbortSignal, operationId?: string, resumed?: number) => Promise<boolean>;
+	progress?: (progress: CompactionProgress) => void;
 	failure?: (reason: string) => void;
 	usage?: (model: ModelRef, usage: AssistantMessage["usage"]) => void;
 };
 
 export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactory => pi => {
 	let active: AbortController | undefined;
+	let progress: CompactionProgress | undefined;
+	const notifyProgress = (value: CompactionProgress) => {
+		try { options.progress?.(value); } catch { /* UI failures must never enable the SDK's default summary fallback. */ }
+	};
+	const finish = (status: "done" | "interrupted") => {
+		if (progress) notifyProgress({ ...progress, status });
+		progress = undefined;
+	};
 	pi.on("model_select", () => { active?.abort(new Error("整理期间模型已切换，请按新选择重新整理。")); });
-	pi.on("session_shutdown", () => { active?.abort(); });
+	pi.on("session_shutdown", () => { active?.abort(); finish("interrupted"); });
+	pi.on("session_compact", () => finish("done"));
+	pi.on("session_compact_failed", () => finish("interrupted"));
 	pi.on("session_before_compact", async (event, ctx) => {
 		const id = ctx.sessionManager.getSessionId();
 		const slot = manual.get(id);
@@ -48,20 +60,25 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			if (!supportsSummary(model)) throw new Error("当前编程工具尚不支持仅生成摘要的请求，原对话已保留。");
 			if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error("当前模型尚未登录或配置，原对话已保留。");
 			const manager = ctx.sessionManager;
-			const anchor = manager.getBranch?.().findLast(e => e.type !== "usage")?.id;
+			const anchor = compactionAnchor(manager.getBranch?.() ?? []);
 			const registry = ctx.modelRegistry;
 			const registeredRoute = route(registry.find(model.provider, model.id));
 			const provider = registry.getProvider?.(model.provider);
 			const plan = summaryPlan(model, history, p.previousSummary ?? "", event.customInstructions ?? "");
+			const checkpoints = summaryCheckpoints(model, plan, manager.getBranch?.() ?? []);
 			const validate = () => {
 				signal.throwIfAborted();
 				if (route(ctx.model) !== selectedRoute || ctx.sessionManager !== manager || manager.getSessionId() !== id ||
-					manager.getBranch?.().findLast(e => e.type !== "usage")?.id !== anchor || route(registry.find(model.provider, model.id)) !== registeredRoute || registry.getProvider?.(model.provider) !== provider)
+					compactionAnchor(manager.getBranch?.() ?? []) !== anchor || route(registry.find(model.provider, model.id)) !== registeredRoute || registry.getProvider?.(model.provider) !== provider)
 					throw new Error("整理期间会话或模型线路已变化，请重新整理。");
 			};
-			const confirmed = plan.parts.length <= 1 || await options.confirm?.(plan.parts.length, [model], signal, slot?.operationId);
+			const remainingBatches = plan.parts.length - checkpoints.resume.completed;
+			const confirmed = remainingBatches <= 1 || await options.confirm?.(remainingBatches, [model], signal, slot?.operationId, checkpoints.resume.completed);
 			validate();
 			if (!confirmed) throw new Error("分段整理已取消，未发送。");
+			progress = { total: plan.parts.length, completed: checkpoints.resume.completed, resumed: checkpoints.resume.completed,
+				model: model.name || model.id, operationId: slot?.operationId, status: "running" };
+			notifyProgress(progress);
 			const result = await runSummaryPlan(plan, signal,
 				(context, maxTokens, requestSignal) => {
 					validate();
@@ -81,6 +98,11 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 						options.usage?.(model, response.usage);
 					}
 					validate();
+				}, checkpoints.resume, (completed, summary) => {
+					validate();
+					pi.appendEntry(CHECKPOINT_TYPE, checkpoints.checkpoint(completed, summary));
+					progress = { ...progress!, completed };
+					notifyProgress(progress);
 				});
 			if (!result.summary) throw new Error("摘要渠道未完成整理；没有保存摘要。" + (result.error ? ` ${result.error.slice(0, 240)}` : ""));
 			const prior = event.branchEntries?.findLast(e => e.type === "compaction");
@@ -108,6 +130,7 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			validate();
 			return { compaction: { summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore, details } };
 		} catch (error) {
+			finish("interrupted");
 			const cancelled = event.signal.aborted;
 			const reason = cancelled ? "整理已取消" : error instanceof Error ? error.message : "整理未完成";
 			if (slot) slot.error = reason;

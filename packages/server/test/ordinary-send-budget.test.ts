@@ -12,7 +12,7 @@ const model: Model<"openai-completions"> = { id: "ordinary-synthetic", provider:
 const tool = { name: "read_fixture", description: "Read fixture report.", parameters: Type.Object({ id: Type.String() }) };
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
-for (const [label, section] of [["ASCII", "past report with ordinary words ".repeat(1100)], ["Chinese", "这是一条合成项目记录，供后续讨论。".repeat(800)]] as const) {
+for (const [label, section] of [["ASCII", "past report with ordinary words ".repeat(2200)], ["Chinese", "这是一条合成项目记录，供后续讨论。".repeat(800)]] as const) {
 	test(`普通 ${label} 长历史与配对工具结果继续发送`, async () => {
 		const context: Context = { systemPrompt: "Synthetic room-like instructions.", tools: [tool], messages: [
 			{ role: "user", content: section, timestamp: 1 },
@@ -39,9 +39,10 @@ for (const [label, section] of [["ASCII", "past report with ordinary words ".rep
 		};
 		const direct = await invoke(false), wrapped = await invoke(true);
 		console.log(JSON.stringify({ label, route: [model.provider, model.id, model.api, model.baseUrl], contextWindowTokens: model.contextWindow,
-			outputTokens: 4000, summaryHeuristicUtf8: requestSize(context), derivedTokenBudget: inputBudget(model, 4000),
+			outputTokens: 4000, summaryHeuristicTokens: requestSize(context), derivedTokenBudget: inputBudget(model, 4000),
 			sdkMessageTokenEstimate: context.messages.reduce((n, m) => n + estimateTokens(m), 0), lifecycle: "stream-boundary probe; no AgentSession compaction or settled loop", direct, wrapped }));
 		assert.ok(requestSize(context) > inputBudget(model, 4000));
+		assert.ok(context.messages.reduce((n, m) => n + estimateTokens(m), 0) < inputBudget(model, 4000));
 		assert.equal(direct.providerCalls, 1);
 		assert.match(JSON.stringify(direct.response), /continued/);
 		assert.deepEqual(wrapped, direct);

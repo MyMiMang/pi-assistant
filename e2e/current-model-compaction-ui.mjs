@@ -10,10 +10,12 @@ import { makeTempRun, startTempServer, browserEnv, cleanupTempRun } from "./fixt
 import { artifactDir } from "./fixtures/artifacts.mjs";
 import { stableShot } from "./fixtures/stable-shot.mjs";
 import { closeModelPanel, openModelMenu } from "./model-menu-flow.mjs";
+import { resumableCompactionScenario } from "./resumable-compaction-flow.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const run = makeTempRun("pia-current-model-compact-");
 const out = artifactDir("current-model-compaction");
+const resume = process.argv.some(a => a.startsWith("--resume")) ? resumableCompactionScenario() : null;
 const wireFile = join(run.runDir, "codex-wire.jsonl");
 const scenarioFile = join(run.runDir, "codex-scenario");
 const command = join(run.runDir, "fake-codex.cjs");
@@ -40,16 +42,18 @@ try {
 		const input = JSON.stringify(body.input);
 		if (input.includes("<conversation>")) {
 			assert.ok(!body.tools?.length);
+			if (resume) return resume.summary();
 			return "已整理：项目代号青竹；保留停止部署的要求；a.ts 已修改，接下来验收。";
 		}
 		assert.match(input, /项目代号青竹/);
 		assert.match(input, /继续验收/);
 		return "继续验收 a.ts，项目代号青竹，保持停止部署。";
 	});
-	server = startTempServer({ root, port, run, extra: {
+	const start = () => startTempServer({ root, port, run, extra: {
 		PIA_AGY_COMMAND: join(root, "packages/server/test/fixtures/fake-agy.mjs"),
 		PIA_CLAUDE_COMMAND: "", PIA_CODEX_COMMAND: command, PIA_OPENCODE_COMMAND: "", PIA_TEST_CODEX_URL: codex.url,
 	} });
+	server = start();
 	await wait(async () => { try { return (await fetch(base + "/api/system")).ok; } catch { return false; } }, "启动临时服务");
 	await j("/api/settings", "PUT", { onboarded: true, skillSuggestEnabled: false });
 	await wait(async () => (await j("/api/models")).some(m => m.provider === "openai-codex" && m.contextWindow === 150_000), "注册本地 Codex 登录协议");
@@ -58,7 +62,7 @@ try {
 	const agent = await j("/api/agents", "POST", { name: "当前模型整理验证", model: { provider: "antigravity", id: "claude-sonnet-5-5" } });
 	const cid = agent.conversation_id;
 	const agentNow = async () => (await j("/api/agents")).find(a => a.id === agent.id);
-	for (let i = 0; i < 4; i++) {
+	for (let i = 0; i < (resume ? 8 : 4); i++) {
 		await j(`/api/agents/${agent.id}/messages`, "POST", { text: `第${i}段：项目代号青竹；停止部署；a.ts 已修改。` + "中".repeat(18_000), conversationId: cid });
 		await wait(async () => (await agentNow()).status === "idle", `假反重力第${i}轮完成`);
 	}
@@ -84,47 +88,56 @@ try {
 	assert.match(await question.innerText(), /当前模型/);
 	await stableShot(page, dialog, join(out, "current-model-batches.png"));
 	await question.getByRole("button", { name: "继续整理", exact: true }).click();
-	await dialog.waitFor({ state: "hidden" });
-	await page.getByTestId("context-ring").click();
-	const summaries = codex.seen.filter(r => JSON.stringify(r.input).includes("<conversation>"));
-	assert.ok(summaries.length >= 2);
-	assert.ok(summaries.every(r => r.model === "gpt-6-astra"));
-	assert.match(JSON.stringify(summaries[1].input), /已整理：项目代号青竹/);
-	const box = page.locator('[data-testid="main-conversation"] textarea:not(.pa-card textarea)');
-	await box.fill("继续验收"); await box.press("Enter");
-	await page.getByTestId("main-conversation").getByText("继续验收 a.ts，项目代号青竹，保持停止部署。", { exact: true }).waitFor();
-	assert.equal((await agentNow()).conversation_id, cid);
-	await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-continue.png"));
-	// Synthetic Chinese history + the server's complete tool set reproduces the
-	// post-compaction handoff: wire bytes exceed the window while tokens fit.
-	await j(`/api/agents/${agent.id}/messages`, "POST", { text: "继续验收：本机交接标记" + "中".repeat(120_000), conversationId: cid });
-	await wait(async () => (await agentNow()).status === "idle", "登录渠道补充中文历史");
-	const cliMenu = await openModelMenu(page);
-	await page.getByTestId("model-search").fill("gpt-6.1-sol");
-	await cliMenu.locator('[data-testid=model-option][data-model="codex/gpt-6.1-sol"]').first().click();
-	await wait(async () => (await agentNow()).model.provider === "codex", "切换本机 Codex");
-	await closeModelPanel(page);
-	await box.fill("本机 Codex 继续验收"); await box.press("Enter");
-	await page.getByTestId("main-conversation").getByText("本机 Codex 已接手，继续验收。", { exact: true }).waitFor();
-	await wait(async () => (await agentNow()).status === "idle", "本机 Codex 完成");
-	const wire = readFileSync(wireFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
-	const start = wire.findLast(row => row.method === "thread/start").params;
-	const turn = wire.findLast(row => row.method === "turn/start").params;
-	const cliModel = (await j("/api/models")).find(m => m.provider === "codex" && m.id === "gpt-6.1-sol");
-	assert.ok(Buffer.byteLength(JSON.stringify({ ...start, ...turn })) > cliModel.contextWindow, "覆盖旧字节/token误拦");
-	assert.match(JSON.stringify(turn.input), /项目代号青竹/);
-	assert.match(JSON.stringify(turn.input), /本机交接标记/);
-	assert.match(JSON.stringify(turn.input), /本机 Codex 继续验收/);
-	assert.ok(start.dynamicTools.length > 50);
-	assert.equal((await agentNow()).conversation_id, cid);
-	await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-cli-handoff.png"));
-	assert.deepEqual(errors, []);
-	writeFileSync(join(out, "result.json"), JSON.stringify({ summaryRequests: summaries.length, sameConversation: true, protocols: ["openai-codex-responses", "codex-app-server"], cliTools: start.dynamicTools.length, realAccounts: false }, null, 2));
-	console.log(`PASS：反重力 → Codex 登录协议 → 本机 Codex，${summaries.length} 段整理、${start.dynamicTools.length} 个工具，原对话续聊。截图：${out}`);
+	if (resume) {
+		await resume.verify({ page, dialog, j, cid, out, wait, before: process.argv.includes("--resume-before"), restart: async () => {
+			await server.stop(); server = start();
+			await wait(async () => { try { return (await j("/api/models")).some(m => m.provider === "openai-codex"); } catch { return false; } }, "重启临时服务");
+		} });
+		assert.deepEqual(errors, []);
+	} else {
+		await dialog.waitFor({ state: "hidden" });
+		await page.getByTestId("context-ring").click();
+		const summaries = codex.seen.filter(r => JSON.stringify(r.input).includes("<conversation>"));
+		assert.ok(summaries.length >= 2);
+		assert.ok(summaries.every(r => r.model === "gpt-6-astra"));
+		assert.match(JSON.stringify(summaries[1].input), /已整理：项目代号青竹/);
+		const box = page.locator('[data-testid="main-conversation"] textarea:not(.pa-card textarea)');
+		await box.fill("继续验收"); await box.press("Enter");
+		await page.getByTestId("main-conversation").getByText("继续验收 a.ts，项目代号青竹，保持停止部署。", { exact: true }).waitFor();
+		assert.equal((await agentNow()).conversation_id, cid);
+		await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-continue.png"));
+		// Synthetic Chinese history + the server's complete tool set reproduces the
+		// post-compaction handoff: wire bytes exceed the window while tokens fit.
+		await j(`/api/agents/${agent.id}/messages`, "POST", { text: "继续验收：本机交接标记" + "中".repeat(120_000), conversationId: cid });
+		await wait(async () => (await agentNow()).status === "idle", "登录渠道补充中文历史");
+		const cliMenu = await openModelMenu(page);
+		await page.getByTestId("model-search").fill("gpt-6.1-sol");
+		await cliMenu.locator('[data-testid=model-option][data-model="codex/gpt-6.1-sol"]').first().click();
+		await wait(async () => (await agentNow()).model.provider === "codex", "切换本机 Codex");
+		await closeModelPanel(page);
+		await box.fill("本机 Codex 继续验收"); await box.press("Enter");
+		await page.getByTestId("main-conversation").getByText("本机 Codex 已接手，继续验收。", { exact: true }).waitFor();
+		await wait(async () => (await agentNow()).status === "idle", "本机 Codex 完成");
+		const wire = readFileSync(wireFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
+		const start = wire.findLast(row => row.method === "thread/start").params;
+		const turn = wire.findLast(row => row.method === "turn/start").params;
+		const cliModel = (await j("/api/models")).find(m => m.provider === "codex" && m.id === "gpt-6.1-sol");
+		assert.ok(Buffer.byteLength(JSON.stringify({ ...start, ...turn })) > cliModel.contextWindow, "覆盖旧字节/token误拦");
+		assert.match(JSON.stringify(turn.input), /项目代号青竹/);
+		assert.match(JSON.stringify(turn.input), /本机交接标记/);
+		assert.match(JSON.stringify(turn.input), /本机 Codex 继续验收/);
+		assert.ok(start.dynamicTools.length > 50);
+		assert.equal((await agentNow()).conversation_id, cid);
+		await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-cli-handoff.png"));
+		assert.deepEqual(errors, []);
+		writeFileSync(join(out, "result.json"), JSON.stringify({ summaryRequests: summaries.length, sameConversation: true, protocols: ["openai-codex-responses", "codex-app-server"], cliTools: start.dynamicTools.length, realAccounts: false }, null, 2));
+		console.log(`PASS：反重力 → Codex 登录协议 → 本机 Codex，${summaries.length} 段整理、${start.dynamicTools.length} 个工具，原对话续聊。截图：${out}`);
+	}
 } catch (error) {
 	console.error(server?.logs().slice(-4000));
 	if (page) await page.screenshot({ path: join(out, "failure.png") }).catch(() => {});
 	throw error;
 } finally {
 	await browser?.close(); await server?.stop(); codex?.close(); cleanupTempRun(run);
+	resume?.release();
 }

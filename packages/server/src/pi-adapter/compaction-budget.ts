@@ -27,10 +27,18 @@ export function inputBudget(model: Model<string>, output = Math.min(model.maxTok
 	return Math.floor(Math.min(model.contextWindow - output, caps.get(key(model)) ?? Infinity) - WRAPPER_RESERVE);
 }
 
-/** Deliberately conservative UTF-8 accounting, not a provider tokenizer. */
+/** Code/log ASCII gets twice Pi's usual token estimate. Non-ASCII keeps its
+ * UTF-8 upper bound; this avoids treating a Chinese character as 1/4 token.
+ * Not a tokenizer: real route limits remain observable and final encoding is checked. */
+function summaryTextTokens(text: string): number {
+	let ascii = 0;
+	for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) ascii++;
+	return bytes(text) - ascii / 2;
+}
+
 export function requestSize(context: Context): number {
-	return estimatedWireSize(context.messages.map(m => m.role === "assistant" ? { role: m.role, content: m.content } : m))
-		+ bytes(context.systemPrompt ?? "") + estimatedWireSize(context.tools ?? getCurrentTools(context.messages));
+	return estimatedSummaryTokens(context.messages.map(m => m.role === "assistant" ? { role: m.role, content: m.content } : m))
+		+ summaryTextTokens(context.systemPrompt ?? "") + estimatedSummaryTokens(context.tools ?? getCurrentTools(context.messages));
 }
 
 function payloadContent(value: unknown) {
@@ -43,13 +51,13 @@ function payloadContent(value: unknown) {
 	return { encoded: encoded ?? "", pictures };
 }
 
-export function estimatedWireSize(value: unknown): number {
+export function estimatedSummaryTokens(value: unknown): number {
 	const { encoded, pictures } = payloadContent(value);
-	return bytes(encoded) + pictures * 1200;
+	return summaryTextTokens(encoded) + pictures * 1200;
 }
 
 /** Ordinary CLI frames include history, system text and tool schemas. Compare
- * tokens with the model window; reserve byte accounting for controlled summaries. */
+ * tokens with the model window; summaries use the more conservative estimate above. */
 export function estimatedPayloadTokens(value: unknown): number {
 	const { encoded, pictures } = payloadContent(value);
 	return estimateTokens({ role: "user", content: encoded, timestamp: 0 }) + pictures * 1200;
@@ -76,7 +84,7 @@ export function finalPayloadOverBudget(model: Model<string>, payload: unknown, o
 	const p = record(payload);
 	const config = googleShape(model.api) ? record(p.config) : {};
 	const reserve = effectiveOutputCap(model, payload) ?? Math.max(output ?? 0, model.maxTokens);
-	return estimatedWireSize({ messages: p.messages, input: p.input, instructions: p.instructions,
+	return estimatedSummaryTokens({ messages: p.messages, input: p.input, instructions: p.instructions,
 		system: p.system, systemPrompt: p.systemPrompt, tools: p.tools, response_format: p.response_format, text: p.text,
 		contents: p.contents, systemInstruction: config.systemInstruction, googleTools: config.tools, toolConfig: config.toolConfig, responseSchema: config.responseSchema, responseJsonSchema: config.responseJsonSchema }) > inputBudget(model, reserve);
 }
@@ -89,9 +97,14 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 	// Login and CLI protocols may not encode maxTokens. Use the same conservative
 	// output reservation before splitting and at the final payload boundary.
 	const budget = inputBudget(model, model.maxTokens);
-	const overhead = bytes(JSON.stringify(prompt("", "", focus))) + 128;
+	// The character-limited AGY protocol must satisfy both dimensions, including escapes.
+	const encodedSize = (s: string) => {
+		const encoded = JSON.stringify(s).slice(1, -1);
+		return Math.max(summaryTextTokens(encoded), model.api === "antigravity-cli" ? encoded.length : 0);
+	};
+	const overhead = encodedSize(prompt("", "", focus)) + 128;
 	const carry = output * SUMMARY_BYTES_PER_OUTPUT_TOKEN;
-	// JSON-encoded bytes bound UTF-16 characters as well; leave room for channel framing.
+	// Leave room for channel framing and the prior summary, without assuming an output cap.
 	const charCap = model.api === "antigravity-cli" ? AGY_INPUT_MAX_CHARS - WRAPPER_RESERVE : Infinity;
 	const limit = Math.min(budget, charCap) - overhead - carry;
 	if (output < MIN_OUTPUT_TOKENS || limit <= 0) throw new Error("所选摘要模型没有足够空间整理这段历史。");
@@ -104,7 +117,7 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 		parts.push(part); part = ""; size = 0;
 	};
 	const push = (block: string) => {
-		const n = bytes(JSON.stringify(block)) - 2;
+		const n = encodedSize(block);
 		if (n <= limit) {
 			if (size + n > limit) flush();
 			part += block; size += n;
@@ -113,14 +126,13 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 		// Split without dropping content or breaking a Unicode scalar. Quotes/control characters
 		// count by their JSON representation, not raw UTF-16 length.
 		for (const ch of block) {
-			const b = bytes(JSON.stringify(ch)) - 2;
+			const b = encodedSize(ch);
 			if (b > limit) throw new Error("整理模型窗口太小，未发送摘要请求。");
 			if (size + b > limit) flush();
 			part += ch; size += b;
 		}
 	};
 	if (previous) push(`<earlier-summary>\n${previous}\n</earlier-summary>\n\n`);
-	const encodedSize = (s: string) => bytes(JSON.stringify(s)) - 2;
 	const tool = (metadata: Record<string, unknown>, source: string) => {
 		let start = 0, end = 0, encoded = 0, fragment = 1;
 		const frame = (text: string, to: number) => `${JSON.stringify({ ...metadata, fragment, start, end: to, text })}\n`;
@@ -152,10 +164,13 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 
 export async function runSummaryPlan(plan: ReturnType<typeof summaryPlan>, signal: AbortSignal,
 	request: (context: Context, output: number, signal: AbortSignal) => Promise<AssistantMessage>,
-	observe?: (response: AssistantMessage) => void) {
-	let summary = "";
+	observe?: (response: AssistantMessage) => void,
+	resume = { completed: 0, summary: "" }, saved?: (completed: number, summary: string) => void) {
+	let summary = resume.summary;
 	const usage: AssistantMessage["usage"][] = [];
-	for (const part of plan.parts) {
+	signal.throwIfAborted();
+	for (let i = resume.completed; i < plan.parts.length; i++) {
+		const part = plan.parts[i];
 		// Each batch gets its own deadline. Time spent confirming or summarizing an
 		// earlier batch must not cancel the next one (previously 90s for the whole job).
 		const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -170,6 +185,7 @@ export async function runSummaryPlan(plan: ReturnType<typeof summaryPlan>, signa
 		summary = response.content.flatMap(b => b.type === "text" ? [b.text] : []).join("\n");
 		if (!summary.trim() || bytes(JSON.stringify(summary)) - 2 > plan.carry) throw new Error("摘要为空或超出保留预算，未保存历史摘要。");
 		usage.push(response.usage);
+		saved?.(i + 1, summary);
 	}
 	if (!summary) throw new Error("没有可整理的历史。");
 	return { summary, usage } as const;

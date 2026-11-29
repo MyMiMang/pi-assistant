@@ -286,8 +286,8 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	exts.push({ name: "pia-compaction", factory: boundedCompaction({
 		selection: () => compactionModelSignal(agentId, conversationId, false),
 		...compactionEffects(agentId, conversationId, taskId, opts.subagentId),
-		confirm: async (batches, targets, signal, operationId) => !signal.aborted && (await requests.question(agentId, taskId,
-			`当前模型 ${targets.map(m => `${providerNames().get(m.provider) ?? m.provider}/${m.id}`).join("、")} 将分 ${batches} 段整理这次的长对话。继续吗？`,
+		confirm: async (batches, targets, signal, operationId, resumed) => !signal.aborted && (await requests.question(agentId, taskId,
+			`${resumed ? `已恢复 ${resumed} 段进度。` : ""}当前模型 ${targets.map(m => `${providerNames().get(m.provider) ?? m.provider}/${m.id}`).join("、")} 将分 ${batches} 段整理${resumed ? "剩余内容" : "这次的长对话"}。继续吗？`,
 			["继续整理", "取消"], false, conversationId, operationId && !taskId && !opts.subagentId ? { purpose: "manual-compaction", operationId } : {}, signal)).answer === "继续整理",
 	}) });
 	if (roomHooks) exts.push(...(roomHooks.extensions(agentId, conversationId, taskId) as never[]));

@@ -7,7 +7,7 @@
  * 加新的一家 = 写一个 `CliBackend`（见 docs/MODULES.md），不要复制这里的流程。
  */
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type Api, type AssistantMessageEventStream, type Message, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
-import { estimatedPayloadTokens, estimatedWireSize, inputBudget, SUMMARY_INPUT_TOO_LARGE } from "../compaction-budget.ts";
+import { estimatedPayloadTokens, estimatedSummaryTokens, inputBudget, SUMMARY_INPUT_TOO_LARGE } from "../compaction-budget.ts";
 import { inputChars, splitTurnMemory, summaryOf, withTurnMemory } from "./context-input.ts";
 import type { TokenUsage } from "../../cli-agents/events.ts";
 import type { Tool } from "../../cli-agents/tool-bridge.ts";
@@ -214,7 +214,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const check = (input: CliInput, framing: unknown, allowRecovery = messages.at(-1)?.role === "user") => {
 			options?.signal?.throwIfAborted();
 			const chars = typeof input === "string" ? input.length : inputChars(input);
-			const measure = intent?.piaContextSummary ? estimatedWireSize : estimatedPayloadTokens;
+			const measure = intent?.piaContextSummary ? estimatedSummaryTokens : estimatedPayloadTokens;
 			if ((backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || measure(framing) > inputBudget(model, options?.maxTokens)) {
 				// A fresh user input can enter the existing one-shot overflow recovery.
 				// A tool result has already executed: do not turn a blocked return into a retry.

@@ -3,6 +3,7 @@ import type { Env } from "./common.ts";
 import { getConversation } from "../conversations.ts";
 import { requests } from "../requests.ts";
 import { runtime } from "../runtime.ts";
+import { compactionProgressMessage } from "../agent-runtime/compaction-effects.ts";
 
 const validCompactOperation = (id: unknown): id is string => typeof id === "string" && /^[\w-]{1,80}$/.test(id);
 
@@ -21,7 +22,7 @@ export function mountCompactionRoutes(app: Hono<Env>) {
 		const operationId = c.req.query("operationId");
 		if (!validCompactOperation(operationId)) return c.json({ error: "invalid_operation_id" }, 400);
 		c.header("Cache-Control", "no-store");
-		return c.json({ question: requests.manualCompactionQuestion(conv.agent_id, conv.id, operationId) });
+		return c.json({ question: requests.manualCompactionQuestion(conv.agent_id, conv.id, operationId), progress: compactionProgressMessage(conv.agent_id, conv.id, operationId) });
 	});
 	app.post("/api/conversations/:cid/compact", async (c) => {
 		const conv = getConversation(c.req.param("cid"));

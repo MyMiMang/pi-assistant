@@ -60,6 +60,12 @@ jobs:
           PIA_SECRETS=file node --test e2e/agy-updater-manifest.mjs
           node --test e2e/agy-legacy-default-http.mjs
           node e2e/agy-exact-effort-ui.mjs
+      - name: 上下文整理与断点续跑浏览器专项
+        run: |
+          CHROME=$(node -p "require('playwright-core').chromium.executablePath()")
+          export CHROME
+          node --import tsx e2e/current-model-compaction-ui.mjs
+          node --import tsx e2e/current-model-compaction-ui.mjs --resume
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: e2e-screenshots, path: artifacts }

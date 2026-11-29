@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bindSession } from "../src/agent-runtime/bind-session.ts";
 import { db, now } from "../src/db.ts";
+import { compactionEffects, compactionProgressMessage } from "../src/agent-runtime/compaction-effects.ts";
 
 test("整理结束：无须整理不插红字，其他失败和成功照旧", () => {
 	const agentId = "bind-compact";
@@ -27,4 +28,24 @@ test("整理结束：无须整理不插红字，其他失败和成功照旧", ()
 	unbind();
 });
 
-// 摘要主目标与备用均在一个 SDK hook 内完成。真实事件次数由 cli-context-ownership.test.ts 断言。
+test("逐段进度更新同一卡片，手动操作查询不串会话/操作，暂停后下次另起一张", () => {
+	const agentId = "compact-progress", cid = "compact-progress-conv";
+	db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agentId, agentId, "A", "#111", now());
+	db.prepare("INSERT INTO conversations(id,agent_id,title,created_at,updated_at) VALUES(?,?,?,?,?)").run(cid, agentId, "fixture", now(), now());
+	const effects = compactionEffects(agentId, cid, null);
+	const progress = { status: "running" as const, total: 5, completed: 0, resumed: 0, model: "测试模型", operationId: "one" };
+	effects.progress!(progress);
+	const first = compactionProgressMessage(agentId, cid, "one")!;
+	assert.equal(first.status, "streaming");
+	effects.progress!({ ...progress, completed: 2 });
+	assert.equal(compactionProgressMessage(agentId, cid, "one")!.id, first.id);
+	assert.equal(compactionProgressMessage(agentId, cid, "one")!.meta.completed, 2);
+	assert.equal(compactionProgressMessage(agentId, "other", "one"), null);
+	assert.equal(compactionProgressMessage(agentId, cid, "other"), null);
+	effects.progress!({ ...progress, completed: 2, status: "interrupted" });
+	assert.equal(compactionProgressMessage(agentId, cid, "one")!.status, "interrupted");
+	effects.progress!({ ...progress, completed: 2, resumed: 2, operationId: "two" });
+	assert.notEqual(compactionProgressMessage(agentId, cid, "two")!.id, first.id);
+	effects.progress!({ ...progress, completed: 5, resumed: 2, operationId: "two", status: "done" });
+	assert.equal(compactionProgressMessage(agentId, cid, "two")!.status, "done");
+});

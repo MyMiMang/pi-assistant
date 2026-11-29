@@ -51,7 +51,7 @@
 | `test/cli-context-input.test.ts`、`test/cli-models-limits.test.ts` | 上下文归属纯逻辑回归：记忆稳定指纹、消息锚点、跨模型工具转录、摘要补发/超限重开、Pi/models.dev 查表和未知回退 |
 | `e2e/cli-context-ownership-ui.mjs` | 临时假 agy + Mock 中转反复切换，逐轮核验原对话/进程和增量不重复；fake-agy 的 FAKE_AGY_TRACE 独立观测输入 |
 | `test/cli-models-core.test.ts` | 共用渠道离线回归：fresh 超限交 Pi 整理、中文普通输入按 token 检查、摘要保守预算、空输出错误保留续用及失效清理 |
-| `test/cli-models-switch-session.test.ts` | 四家假 CLI 的真实协议与 Pi 会话串行切换：各用当前模型整理、期间摘要交接、工具只执行一次；复用 fake-claude/codex/agy/opencode |
+| `test/cli-models-switch-session.test.ts` | 四家假 CLI 的真实协议与 Pi 会话串行切换：各自分段停止续跑、当前模型摘要交接、工具只执行一次；复用 fake-claude/codex/agy/opencode |
 | `src/pi-adapter/cli-models/session-context.ts` | 会话宿主、原生过程公开 hook、标题历史与清理 |
 | `src/pi-adapter/session-events.ts` | 从 index 拆出的会话归一化事件与 entry 映射；组合原生展示事件 |
 | `src/agent-runtime/native-acp-permission.ts` | 复用凭据判断和 requests，按一次性选项审批，暂停取消 |
@@ -128,10 +128,12 @@
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；已删除备用模型选择与重试，兼容 Codex 登录协议 |
+| `pi-adapter/compaction-checkpoint.ts`、`test/compaction-checkpoint.test.ts` | Pi 公开 custom entry 保存逐段摘要；线路/重点/历史前缀校验、重开续跑、取消与失败不提交半成品 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
-| `agent-runtime/compaction-effects.ts` | 把整理终止与摘要请求用量写入对应对话/帮手，复用消息与用量账本 |
-| `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 复用 Pi token 估算检查普通 CLI 完整输入，受控摘要保留 UTF-8 保守预算；按线路观察上限、有界滚动摘要；CLI 恢复检查位于 `cli-models/channel-core.ts` |
+| `agent-runtime/compaction-effects.ts` | 整理终止、逐段进度卡和摘要用量落盘；手动弹窗按操作读取同一卡片，复用消息与用量账本 |
+| `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 普通 CLI 复用 Pi token 估算；摘要对英文留双倍估算余量、非英文保留 UTF-8 上界，并独立检查 AGY 字符数；按线路观察上限、断点滚动摘要；完整 CLI 帧检查共用 `cli-models/channel-core.ts` |
 | `test/codex-login-compaction.test.ts`、`test/fixtures/mock-codex-responses.ts`、`e2e/current-model-compaction-ui.mjs` | 真实 Codex 登录编码器 + 合成 OAuth / 本地 SSE：长历史分段与失败保留，反重力→登录→本机 Codex 携带长中文和完整工具集原对话续聊；复用 Responses 流格式 |
+| `e2e/resumable-compaction-flow.mjs` | 复用上述页面夹具的进度/刷新/取消/重启续跑场景（`--resume`），桌面与窄屏截图 |
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
@@ -310,6 +312,7 @@
 | `SidebarRoomSection.tsx` | 群聊列表的独立展开状态与新建按钮；折叠不切换会话 |
 | `Conversations.tsx` | 对话菜单 |
 | `CompactDialog.tsx` | 整理上下文弹窗 |
+| `CompactionProgress.tsx` | 聊天与整理弹窗共用进度卡：已完成/总段数、恢复段数、暂停和完成；刷新/重启复用持久消息状态 |
 | `ContextRing.tsx` | 上下文圆环；ContextDetails 共用用量详情与整理入口（圆环、助理模型页）；e2e `member-context-ui.mjs` 覆盖群 / 单聊模型页 |
 | `ModelPicker.tsx` | 模型 + 思考 + Fast 选择（全应用唯一一套） |
 | `ModelOptions.tsx` | 模型显示名 |

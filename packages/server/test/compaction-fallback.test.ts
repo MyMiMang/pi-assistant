@@ -2,16 +2,16 @@ import "./setup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { boundedCompaction, explicitContextOverflow } from "../src/pi-adapter/compaction-fallback.ts";
 import { requestSize, runSummaryPlan, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
 
 const model = (provider: string, api = "openai-completions", contextWindow = 32_000) => ({ provider, id: "summary", api, contextWindow, maxTokens: 1000, baseUrl: `mock://${provider}` }) as Model<string>;
 const user = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
 const reply = (text: string, error?: string) => ({ stopReason: error ? "error" : "stop", errorMessage: error, content: [{ type: "text", text }], usage: { totalTokens: 10 } }) as AssistantMessage;
-const getHook = (factory: ExtensionFactory) => {
+const getHook = (factory: ExtensionFactory, manager?: SessionManager) => {
 	let hook!: (event: unknown, ctx: unknown) => Promise<unknown>;
-	factory({ on: (name: string, handler: typeof hook) => { if (name === "session_before_compact") hook = handler; } } as never);
+	factory({ appendEntry: (type: string, data: unknown) => manager?.appendCustomEntry(type, data), on: (name: string, handler: typeof hook) => { if (name === "session_before_compact") hook = handler; } } as never);
 	return hook;
 };
 
@@ -21,6 +21,32 @@ test("只识别明确上下文溢出；不借内容拒绝、认证、网络或�
 	for (const text of ["400 内容审计", "429 context window exceeded", "401 Unauthorized", "400 input refused", "fetch failed"])
 		assert.equal(explicitContextOverflow({ stopReason: "error", errorMessage: text }), false, text);
 });
+
+for (const api of ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "google-vertex"]) {
+	test(`${api} 共用整理层：中途失败后续跑，切换协议不能借用旧进度`, async () => {
+		const target = model("ordinary-fixture", api);
+		const manager = SessionManager.inMemory();
+		const tail = manager.appendMessage(user("保留的近期内容"));
+		const history = [user("完整历史" + "中".repeat(30_000))];
+		const total = summaryPlan(target, history, "", "").parts.length;
+		let requests = 0;
+		const confirmations: number[] = [];
+		const hook = getHook(boundedCompaction({ confirm: async (_n, _m, _s, _id, resumed) => { confirmations.push(resumed ?? 0); return true; } }), manager);
+		const ctx = { model: target, getSystemPrompt: () => "", sessionManager: manager, abort: () => {}, modelRegistry: {
+			find: () => target, hasConfiguredAuth: () => true, streamSimple: () => ({ result: async () => ++requests === 2 ? reply("", "429 quota exceeded") : reply("成功摘要，保留待办") }),
+		} };
+		const event = { reason: "manual", signal: new AbortController().signal, preparation: { messagesToSummarize: history, turnPrefixMessages: [], firstKeptEntryId: tail, tokensBefore: 1000,
+			fileOps: { read: new Set(), written: new Set(), edited: new Set() } } };
+		assert.deepEqual(await hook(event, ctx), { cancel: true });
+		assert.equal(requests, 2);
+		assert.ok((await hook(event, ctx) as { compaction?: unknown }).compaction);
+		assert.deepEqual(confirmations, [0, 1]);
+		assert.equal(requests, total + 1, "成功段只请求一次");
+		target.api = "different-route";
+		await hook(event, ctx);
+		assert.equal(confirmations.at(-1), 0, "换协议后重新校验，不沿用旧断点");
+	});
+}
 
 test("UTF-8 分批保留旧摘要和长消息，图片按模态而非 base64，超过八段仍按历史生成有限计划", () => {
 	const text = '中文😀\\"\n'.repeat(5_000);
@@ -94,7 +120,7 @@ test("当前模型独立整理：API、登录 Codex 和 CLI；失败/不支持�
 		const primary = model(mode === "native" ? "native-fixture" : mode, api);
 		const calls: string[] = [], usage: string[] = [];
 		let aborts = 0;
-		const h = getHook(boundedCompaction({ usage: m => usage.push(m.provider) }));
+		const h = getHook(boundedCompaction({ usage: m => usage.push(m.provider), progress: () => { throw new Error("合成进度通知失败"); } }));
 		const result = await h({ reason: "overflow", signal: new AbortController().signal, customInstructions: "不要重放动作", preparation: {
 			messagesToSummarize: [user("已执行动作；还需验收")], turnPrefixMessages: [user("停止部署")],
 			previousSummary: "旧摘要", firstKeptEntryId: "tail", tokensBefore: 500, fileOps: { read: new Set(), written: new Set(["src/a.ts"]), edited: new Set() },

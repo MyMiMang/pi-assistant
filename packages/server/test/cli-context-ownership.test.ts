@@ -68,7 +68,7 @@ async function fixture(t: TestContext, opts: { provider?: string; dynamic?: bool
 	const reply = (text = "完成", tokens = 500): AssistantMessage => ({ role: "assistant", content: text ? [{ type: "text", text }] : [], provider, model: "mock", api, timestamp: Date.now(), stopReason: "stop", usage: { input: tokens ? tokens - 50 : 0, output: tokens ? 30 : 0, cacheRead: tokens ? 10 : 0, cacheWrite: tokens ? 10 : 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
 	const overflow = (): AssistantMessage => ({ ...reply("", 0), stopReason: "error", errorMessage: "重开会话历史超过上限，先整理上下文再继续（context window exceeded）" });
 	const seed = async () => {
-		const length = opts.splitFixture ? 58_000 : 90_000;
+		const length = opts.splitFixture ? 116_000 : 90_000;
 		faux.setResponses([reply("历史回复" + "a".repeat(length)), reply("最近回复" + "b".repeat(90_000))]);
 		await promptSession(s, "旧历史");
 		await promptSession(s, "最近历史");
