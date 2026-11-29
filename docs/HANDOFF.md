@@ -1,7 +1,7 @@
 # 交接文档（HANDOFF）
 只写**当前状态**，保持一屏到两屏。历史进度在 [history/HANDOFF-2026-10-18.md](history/HANDOFF-2026-10-18.md)，不要再往这里追加长段落。
 ## 当前版本（2026-11-29）
-- 基于已发布 beta.85（`15214b8f`）：当前模型整理修复已完成本地验收，用户已授权打包 beta.86；正式 CI、安全扫描、安装冒烟及更新清单待同提交核验后公开。
+- 已发布 [beta.86](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.86)（`e418ac93`）：当前模型整理修复；同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/46267110972)、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/46267125035)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/46267125038) 全过，13 项资产、更新签名及 Linux 校验和独立核验通过，公共自动更新已指向 beta.86；未自动安装或重启用户 App。
 - 开发分工：**pi助理开发总管**接替 Claude 负责规划、代码审查与验收；**Pi 开发助理**按批准方案实施代码，模块化、复用和可维护性同为验收要求。
 - 2026-11-04 Pi 1.3.0 → 1.5.0（未打包）：适配层不用改；唯一变化是 codemode 第 3 个并发脚本从「报上限错误」变成排队，测试改名 `pi-codemode-worker-queue.test.ts`。Jev 分类器从此能传图，快速执行者设计已按此更新（草稿，待实现）。
 - 2026-11-05 快速执行者第二、三版 + 开启流程简化（决策 0028）+ 复核修复已合 main，随 beta.51 发布：通用三项真机测速见 `design/fast-executor.md` 末尾（计算器 246.5→54.4 秒）；目标模式改用 OpenRouter 的 Jev 真机走通（商店任务 125.7→62.5 秒）；不做「快模型」；设置页测试 C 段过时待重写。beta.50 打了 tag 后取消（GitHub 留一个未公开草稿），跳号。
