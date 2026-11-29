@@ -2,6 +2,7 @@
 //   GET  /v1/models            → 模型列表（需要 Bearer key）
 //   POST /v1/chat/completions  → 流式 / 非流式回复
 import { createServer } from "node:http";
+import { responsesEventStream } from "../packages/server/test/fixtures/mock-codex-responses.ts";
 
 export function startMockOpenAI({ port = 0, key = "sk-relay-test", requiredHeader = null } = {}) {
 	const seen = [];
@@ -27,9 +28,7 @@ export function startMockOpenAI({ port = 0, key = "sk-relay-test", requiredHeade
 		if (req.method === "POST" && req.url === "/v1/responses") {
 			const j = JSON.parse(body || "{}");
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-			const response = { id: "r1", model: j.model, status: "completed", output: [{ type: "message", id: "msg1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "本地 Responses 回复", annotations: [] }] }], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
-			const events = [{ type: "response.created", response: { id: "r1" } }, { type: "response.output_item.added", output_index: 0, item: response.output[0] }, { type: "response.output_text.delta", output_index: 0, delta: "本地 Responses 回复" }, { type: "response.output_item.done", output_index: 0, item: response.output[0] }, { type: "response.completed", response }];
-			res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+			res.end(responsesEventStream("本地 Responses 回复", j.model));
 			return;
 		}
 		if (req.method === "POST" && req.url === "/v1/chat/completions") {

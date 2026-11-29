@@ -4,7 +4,7 @@
 // 环境变量：FAKE_CODEX_SCENARIO / FAKE_CODEX_SCENARIO_FILE（场景；文件优先，每轮重新读）、FAKE_CODEX_MCP（假装用户配置里有这些 MCP，逗号分隔）、
 // FAKE_CODEX_ARGS_FILE（每次 app-server 启动把 argv 追加一行 JSON）、FAKE_CODEX_STATE（线程表存放的 JSON 文件，跨进程续用）、
 // FAKE_CODEX_LOG（每个请求追加一行 JSON，单测看收到了什么）。
-// 场景：text | one-tool | meta | hang | steer | not-logged-in | crash | server-requests | image-tool | think | e2e-bash
+// 场景：text | one-tool | meta | hang | steer | not-logged-in | crash | server-requests | image-tool | think | e2e-bash | summary
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -92,6 +92,12 @@ async function runTurn(threadId, turnId, input) {
 	}
 	if (sc === "overflow-without-summary" && !user.includes("stage2-summary-")) return end(threadId, turnId, "failed", "Codex error: Your input exceeds the context window of this model.");
 	if (sc === "think") think(threadId, turnId, "先想一想");
+	if (sc === "summary") {
+		if (tools.length || !t.ephemeral || !user.includes("<conversation>")) return end(threadId, turnId, "failed", "summary fixture expected an ephemeral thread without tools");
+		await say(threadId, turnId, "msg_1", "当前 Codex 的摘要：停止部署，保留待验收事项。");
+		tokenUsage(threadId, turnId);
+		return end(threadId, turnId);
+	}
 	if (sc === "meta") {
 		const body = { thread: threadId, resumed: t.resumed === true, model: t.model, effort: turns.get(turnId).effort, summary: turns.get(turnId).summary, tools: tools.map((x) => x.name), instructions: t.instructions, input: user, ephemeral: t.ephemeral === true, mcp, cwd: t.cwd, approvalPolicy: t.approvalPolicy, sandbox: t.sandbox };
 		await say(threadId, turnId, "msg_1", JSON.stringify(body));

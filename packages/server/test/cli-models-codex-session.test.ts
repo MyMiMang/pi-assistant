@@ -13,6 +13,7 @@ import { config } from "../src/config.ts";
 import { CODEX_PROVIDER, registerCodexProvider } from "../src/pi-adapter/cli-models/codex.ts";
 import { createPiSession, defineTool, disposeSession, lastAssistantText, PiModels, promptSession, sessionFileOf, Type } from "../src/pi-adapter/index.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { boundedCompaction, compactSession } from "../src/pi-adapter/compaction-fallback.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-codex.mjs");
 const dataDir = mkdtempSync(join(tmpdir(), "pia-cx-session-"));
@@ -32,6 +33,30 @@ after(() => {
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("当前 Codex 命令行通过无工具临时线程生成真实摘要，再在原 Pi 对话续聊", { timeout: 60_000 }, async () => {
+	setScenario("text");
+	const cwd = join(config.workspaceRoot, "codex-current-summary"); mkdirSync(cwd, { recursive: true });
+	const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
+		model: { provider: CODEX_PROVIDER, id: "gpt-6.1-sol" }, systemPromptAppend: [], tools: ["read"], minimalExtensions: true,
+		extensions: [{ name: "current-summary", factory: boundedCompaction({ confirm: async () => true }) }],
+	});
+	try {
+		const id = session.sessionId;
+		for (let i = 0; i < 5; i++) await promptSession(session, `保留待验收事项${i}：` + "a".repeat(18_000));
+		setScenario("summary");
+		const result = await compactSession(session);
+		assert.match(result.summary, /当前 Codex 的摘要/);
+		assert.equal(session.sessionId, id);
+		setScenario("meta");
+		await promptSession(session, "继续验收");
+		const next = JSON.parse(lastAssistantText(session)) as { input: string; tools: string[]; ephemeral: boolean };
+		assert.match(next.input, /当前 Codex 的摘要/);
+		assert.match(next.input, /继续验收/);
+		assert.deepEqual(next.tools, ["read"]);
+		assert.equal(next.ephemeral, false);
+	} finally { await disposeSession(session); setScenario("one-tool"); }
+});
 
 test("渠道注册后：模型来自 model/list，能看图与否、思考档位按模型", () => {
 	const list = models.listModels(CODEX_PROVIDER);

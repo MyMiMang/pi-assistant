@@ -42,7 +42,7 @@ import { releaseNativeSessionContext } from "./cli-models/session-context.ts";
 import { isCliQuotaError } from "./cli-models/provider.ts";
 import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, runWithContextRecovery, syncContextOwnership } from "./context-ownership.ts";
 import { attachContextSendBudget } from "./context-send-budget.ts";
-export { subscribeContextSession as subscribeSession, contextUsage, sessionStats, setContextRecoveryFallback } from "./context-ownership.ts";
+export { subscribeContextSession as subscribeSession, contextUsage, sessionStats } from "./context-ownership.ts";
 export type { AgentEvent, NativeToolEvent } from "./session-events.ts";
 export { recallQueuedSteer } from "./queue-recall.ts";
 export { activateNewExtensionTools, loadedResources } from "./session-tools.ts";
@@ -790,7 +790,7 @@ export function clearQueued(s: AgentSession) {
 }
 export const isSessionBusy = (s: AgentSession) => s.isStreaming;
 /** 手动“整理上下文”：让 Pi 把较早的对话压缩成摘要（Pi 原生 compaction）。 */
-export { compactSessionWithFallback as compactSession } from "./compaction-fallback.ts";
+export { compactSession } from "./compaction-fallback.ts";
 
 /** 本次要用的技能（canonical id + 库存里解析出的名字 / SKILL.md 路径）。服务端已按分配表校验。 */
 export interface SkillInvocationInput {

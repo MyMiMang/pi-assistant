@@ -54,7 +54,7 @@ test("Google 最终编码 config 纳入预算，Vertex 同形；超限零发送"
 	} finally { globalThis.fetch = original; }
 });
 
-test("Responses 只接受编码后真的带输出上限的摘要线路", async () => {
+test("Responses 兼容无输出上限的登录形状，发送前仍检查输入预算", async () => {
 	const base = { ...model, api: "openai-responses", baseUrl: "https://api.openai.com/v1" } as const;
 	for (const mode of ["standard", "compat-disabled", "login-shape"] as const) {
 		const target: Model<"openai-responses"> = { ...base, compat: { supportsMaxOutputTokens: mode !== "compat-disabled" } };
@@ -62,9 +62,9 @@ test("Responses 只接受编码后真的带输出上限的摘要线路", async (
 		const m = await streamSimple(target, { messages: [{ role: "user", content: "synthetic", timestamp: 1 }] }, {
 			apiKey: mode === "login-shape" ? "synthetic-login-shape" : "sk-offline-fixture", maxTokens: 1000, maxRetries: 0,
 			onPayload: p => { requireSummaryOutputCap(target, p, 1000); return p; },
-			fetch: async (_url, init) => { sends++; assert.equal(JSON.parse(String(init?.body)).max_output_tokens, 1000); return new Response("fixture", { status: 400 }); },
+			fetch: async (_url, init) => { sends++; assert.equal(JSON.parse(String(init?.body)).max_output_tokens, mode === "standard" ? 1000 : undefined); return new Response("fixture", { status: 400 }); },
 		}).result();
-		assert.equal(sends, mode === "standard" ? 1 : 0, mode);
-		if (mode !== "standard") assert.match(m.errorMessage ?? "", /未提供可验证的摘要输出上限/);
+		assert.equal(sends, 1, mode);
+		assert.doesNotMatch(m.errorMessage ?? "", /未提供可验证的摘要输出上限/);
 	}
 });

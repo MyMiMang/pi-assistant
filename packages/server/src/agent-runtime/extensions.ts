@@ -283,17 +283,11 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 			}),
 		},
 	];
-	exts.push({ name: "pia-compaction-fallback", factory: boundedCompaction({
-		choose: async (candidates, signal, operationId) => {
-			const names = providerNames();
-			const labels = candidates.map(m => `${names.get(m.provider) ?? m.provider} / ${m.name} (${m.provider}/${m.id})`);
-			const { answer } = await requests.question(agentId, taskId, "当前模型不能安全整理。请选择本次整理模型，选定后还需确认才会发送原聊天内容。", [...labels, "取消"], false, conversationId, operationId && !taskId && !opts.subagentId ? { purpose: "manual-compaction", operationId } : {}, signal);
-			return candidates[labels.indexOf(answer ?? "")];
-		},
-		selection: usesBackup => compactionModelSignal(agentId, conversationId, usesBackup),
+	exts.push({ name: "pia-compaction", factory: boundedCompaction({
+		selection: () => compactionModelSignal(agentId, conversationId, false),
 		...compactionEffects(agentId, conversationId, taskId, opts.subagentId),
 		confirm: async (batches, targets, signal, operationId) => !signal.aborted && (await requests.question(agentId, taskId,
-			`原聊天内容将交给 ${targets.map(m => `${providerNames().get(m.provider) ?? m.provider}/${m.id}`).join("、")} 整理，最多 ${batches} 次摘要请求，可能产生费用。继续吗？`,
+			`当前模型 ${targets.map(m => `${providerNames().get(m.provider) ?? m.provider}/${m.id}`).join("、")} 将分 ${batches} 段整理这次的长对话。继续吗？`,
 			["继续整理", "取消"], false, conversationId, operationId && !taskId && !opts.subagentId ? { purpose: "manual-compaction", operationId } : {}, signal)).answer === "继续整理",
 	}) });
 	if (roomHooks) exts.push(...(roomHooks.extensions(agentId, conversationId, taskId) as never[]));

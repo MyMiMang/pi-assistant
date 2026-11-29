@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { boundedCompaction, explicitContextOverflow } from "../src/pi-adapter/compaction-fallback.ts";
-import { MAX_SUMMARY_CALLS, requestSize, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
+import { requestSize, runSummaryPlan, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
 
 const model = (provider: string, api = "openai-completions", contextWindow = 32_000) => ({ provider, id: "summary", api, contextWindow, maxTokens: 1000, baseUrl: `mock://${provider}` }) as Model<string>;
 const user = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
@@ -22,13 +22,15 @@ test("只识别明确上下文溢出；不借内容拒绝、认证、网络或�
 		assert.equal(explicitContextOverflow({ stopReason: "error", errorMessage: text }), false, text);
 });
 
-test("UTF-8 分批保留旧摘要和长消息，图片按模态而非 base64，超总额在发前拒绝", () => {
+test("UTF-8 分批保留旧摘要和长消息，图片按模态而非 base64，超过八段仍按历史生成有限计划", () => {
 	const text = '中文😀\\"\n'.repeat(5_000);
 	const plan = summaryPlan(model("primary"), [user(text)], "停止部署；保留文件 a.ts", "保留待办");
-	assert.ok(plan.parts.length > 1 && plan.parts.length <= MAX_SUMMARY_CALLS);
+	assert.ok(plan.parts.length > 1);
 	assert.ok(plan.parts.join("").includes(text));
 	assert.ok(plan.parts.join("").includes("停止部署；保留文件 a.ts"));
-	assert.throws(() => summaryPlan(model("primary"), [user(text.repeat(20))], "", ""), /批上限/);
+	const long = summaryPlan(model("primary"), [user(text.repeat(20))], "", "");
+	assert.ok(long.parts.length > 8);
+	assert.ok(long.parts.join("").includes(text.repeat(20)), "不能丢掉超八段的旧历史");
 	assert.ok(requestSize({ messages: [{ role: "user", timestamp: 1, content: [{ type: "image", mimeType: "image/png", data: "A".repeat(500_000) }] }] }) < 2000);
 });
 
@@ -86,47 +88,54 @@ test("连续整理继承结构化文件追踪，并兼容旧 SDK 与首轮候选
 	}
 });
 
-test("单一 hook：备用真实换目标并重新约束，拒绝/取消/原生无目标不发额外请求，已发生用量仍入账", async () => {
-	const primary = model("primary");
-	const backup = model("backup", "openai-completions", 27_000);
-	const native = model("native-fixture", "native-fixture-acp-native");
-	for (const mode of ["fallback", "refusal", "decline", "cancel", "native", "native-no-backup", "length"] as const) {
-		const calls: string[] = [], usage: string[] = [], confirmations: number[] = [];
-		const ctl = new AbortController();
+test("当前模型独立整理：API、登录 Codex 和 CLI；失败/不支持均不换渠道", async () => {
+	for (const mode of ["api", "codex-login", "codex-cli", "agy", "native", "refusal", "overflow", "length"] as const) {
+		const api = ({ "codex-login": "openai-codex-responses", "codex-cli": "codex-app-server", agy: "antigravity-cli", native: "native-fixture-acp-native" } as Record<string, string>)[mode] ?? "openai-completions";
+		const primary = model(mode === "native" ? "native-fixture" : mode, api);
+		const calls: string[] = [], usage: string[] = [];
 		let aborts = 0;
-		const h = getHook(boundedCompaction({
-			fallback: () => mode === "native-no-backup" ? null : backup,
-			confirm: async (max, targets) => {
-				confirmations.push(max);
-				assert.deepEqual(targets.map(t => t.provider), mode === "native" ? ["backup"] : ["primary", "backup"]);
-				if (mode === "cancel") ctl.abort();
-				return mode !== "decline";
-			}, usage: m => usage.push(m.provider),
-		}));
-		const result = await h({ reason: "overflow", signal: ctl.signal, customInstructions: "不要重放动作", preparation: {
-			messagesToSummarize: [user("已执行动作；不要重放；还需验收")], turnPrefixMessages: [user("轮次中止：停止部署")],
+		const h = getHook(boundedCompaction({ usage: m => usage.push(m.provider) }));
+		const result = await h({ reason: "overflow", signal: new AbortController().signal, customInstructions: "不要重放动作", preparation: {
+			messagesToSummarize: [user("已执行动作；还需验收")], turnPrefixMessages: [user("停止部署")],
 			previousSummary: "旧摘要", firstKeptEntryId: "tail", tokensBefore: 500, fileOps: { read: new Set(), written: new Set(["src/a.ts"]), edited: new Set() },
 		} }, {
-			model: mode.startsWith("native") ? native : primary,
-			getSystemPrompt: () => "系统规则",
+			model: primary, getSystemPrompt: () => "系统规则",
 			sessionManager: { getSessionId: () => mode, buildSessionProjection: () => ({ entries: [{ sourceEntry: { id: "tail" }, messages: [user("近期内容")] }] }) },
 			modelRegistry: {
-				find: () => backup, hasConfiguredAuth: () => true,
-				streamSimple: (m: Model<string>, ctx: Parameters<typeof requestSize>[0]) => {
+				find: () => primary, hasConfiguredAuth: () => true,
+				getAvailable: () => { assert.fail("不能寻找其他模型"); },
+				streamSimple: (m: Model<string>, ctx: Parameters<typeof requestSize>[0], options: { piaContextSummary: boolean; onPayload: (p: unknown, m: Model<string>) => unknown }) => {
 					assert.equal(ctx.tools, undefined);
-					assert.ok(requestSize(ctx) < m.contextWindow);
+					assert.equal(options.piaContextSummary, true);
+					options.onPayload({ input: JSON.stringify(ctx.messages) }, m);
 					assert.match(JSON.stringify(ctx.messages), /不要重放动作.*旧摘要.*停止部署/);
 					calls.push(m.provider);
-					const response = m === backup ? reply("已执行动作；停止部署；待验收") : mode === "length" ? { ...reply("未完成"), stopReason: "length" } : reply("", mode === "refusal" ? "400 内容审计" : "400 prompt too long: 100001 > 100000");
+					const response = mode === "length" ? { ...reply("未完成"), stopReason: "length" } : mode === "refusal" || mode === "overflow" ? reply("", mode === "refusal" ? "400 内容审计" : "context window exceeded") : reply("已执行动作；停止部署；待验收");
 					return { result: async () => response };
 				},
 			}, abort: () => { aborts++; },
 		}) as { cancel?: boolean; compaction?: { summary: string } };
-		const expected = mode === "fallback" ? ["primary", "backup"] : mode === "native" ? ["backup"] : mode === "refusal" || mode === "length" ? ["primary"] : [];
-		assert.deepEqual(calls, expected, mode);
-		assert.deepEqual(usage, expected, mode);
-		assert.deepEqual(confirmations, mode === "native-no-backup" ? [] : mode === "native" ? [1] : [2], mode);
-		if (mode === "fallback" || mode === "native") assert.match(result.compaction?.summary ?? "", /已执行动作.*停止部署.*待验收[\s\S]*src\/a\.ts/);
+		assert.deepEqual(calls, mode === "native" ? [] : [mode], mode);
+		assert.deepEqual(usage, calls, mode);
+		if (["api", "codex-login", "codex-cli", "agy"].includes(mode)) assert.match(result.compaction?.summary ?? "", /停止部署.*待验收[\s\S]*src\/a\.ts/);
 		else { assert.deepEqual(result, { cancel: true }); assert.equal(aborts, 1); }
 	}
+});
+
+test("每段摘要独立超时；前段用时和等待确认不会消耗后段时间", async (t) => {
+	const deadlines: AbortController[] = [];
+	t.mock.method(AbortSignal, "timeout", (ms: number) => {
+		assert.equal(ms, 5 * 60_000);
+		const controller = new AbortController(); deadlines.push(controller); return controller.signal;
+	});
+	const plan = summaryPlan(model("timeout"), [user("中".repeat(16_000))], "", "");
+	assert.ok(plan.parts.length > 1);
+	let calls = 0;
+	const result = await runSummaryPlan(plan, new AbortController().signal, async (_ctx, _output, signal) => {
+		if (calls++) deadlines[calls - 2].abort();
+		assert.equal(signal.aborted, false, "上一段过期不能停止这一段");
+		return reply("已有摘要与新增待办");
+	});
+	assert.equal(calls, plan.parts.length);
+	assert.equal(result.summary, "已有摘要与新增待办");
 });

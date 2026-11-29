@@ -9,6 +9,7 @@
 3. **上下文大小写死 200K**：`agy models` 只给名字，接入时全部填 200K；Gemini 4 Hydrogen 实际 1M（Pi 目录：1,048,576）。
 
 ## 原则
+- 2026-11-29 修订（[0034](../decisions/0034-current-model-compaction.md)）：手动整理与切换后的超限恢复只使用当前模型，不换摘要渠道；Codex 登录协议与命令行接法分别验证。每段摘要独立超时，继续复用 Pi 公开整理钩子与本地完整会话。
 - Pi 的会话记录是**唯一完整版本**；每个编程工具（反重力 / Claude Code / Codex / 原生 ACP 渠道共用 `channel-core`）里的对话只是副本。
 - 用编程工具时，上下文由工具自己管；我们每轮只发它**没看过的**内容。
 
@@ -28,6 +29,10 @@
 ## 不做
 - 不改 Pi / agy 本体；不给普通 API 模型改记忆注入位置（中转站提示缓存也受影响，另行评估）。
 - 不做后台自动对齐（只在下一轮发消息时补）。
+
+## Paseo 参考（2026-11-29）
+- 阅读 getpaseo/paseo 的 `8b7cb47ef20f8dfd8985efe29f671ba6f5ab0a16`：`packages/server/src/server/agent/providers/codex-app-server-agent.ts` 的 `executeCompactCommand` 将 `/compact` 转成当前线程的 `thread/compact/start`，没有让其他模型代为摘要。
+- 这适用于它已经持有的 Codex 线程；Pi 的 `openai-codex-responses` 是另一种登录请求协议，且跨模型历史以 Pi 会话为准。因此复用 Pi 的公开摘要提交与各渠道无工具单次请求，把原历史分段交给当前模型，不能把线程命令当作登录接口或跨工具历史导入接口。只参考行为，未引入 Paseo 代码或依赖。
 
 ## 验收
 - 单测：记忆块拆分；增量补发的各分支（只有用户消息、含别的模型回答和工具、最后一条被整理进摘要、补发超限转新开、换模型 / 工具转新开）；编程工具模型不触发阈值整理、切回普通模型恢复；上下文大小查表。

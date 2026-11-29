@@ -62,7 +62,11 @@ if (!rawWorkspace || !isTrustedTemp(rawWorkspace) || !isWithin(canonical(rawWork
 }
 
 let storeCalls = 0;
-const base = (await import("./in-memory-credentials.ts")).memoryCredentialStore();
+// Only this isolated launcher accepts the local Codex protocol fixture; production
+// never imports it. Its synthetic OAuth token and loopback URL cannot reach upstream.
+const codexUrl = process.env.PIA_TEST_CODEX_URL;
+const codexFixture = codexUrl ? await import("./fixtures/mock-codex-responses.ts") : undefined;
+const base = (await import("./in-memory-credentials.ts")).memoryCredentialStore(codexFixture?.codexFixtureCredentials());
 const countingStore = new Proxy(base, {
 	get(target, prop, receiver) {
 		const v = Reflect.get(target, prop, receiver) as unknown;
@@ -78,6 +82,7 @@ const { initModels } = await import("../src/models.ts");
 await initModels(countingStore);
 // 动态导入 main.ts：它内部的无参 initModels() 复用上面注入的内存后端，不碰 OS 钥匙串。
 const { httpServer } = await import("../src/main.ts");
+if (codexUrl && codexFixture) await codexFixture.registerMockCodex((await import("../src/models.ts")).models, codexUrl);
 
 if (statusFile) {
 	if (!httpServer.listening) await once(httpServer, "listening");

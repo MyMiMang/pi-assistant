@@ -1,13 +1,10 @@
 /** 编程工具拥有上下文；Pi 只在明确溢出时整理一次，并继续已有输入。 */
 import { calculateContextTokens, estimateTokens, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { CLI_PROVIDER_IDS } from "./cli-models/provider.ts";
-import { compactSessionWithFallback, explicitContextOverflow } from "./compaction-fallback.ts";
+import { compactSession, explicitContextOverflow } from "./compaction-fallback.ts";
 import { subscribeSession, type AgentEvent } from "./session-events.ts";
 
 type ContextModel = { provider: string; id: string; api?: string; contextWindow?: number };
-let recoveryFallback: () => { provider: string; id: string } | null = () => null;
-/** 宿主注入与手动入口相同的实时默认模型读取，避免反向依赖 models.ts。 */
-export function setContextRecoveryFallback(read: typeof recoveryFallback) { recoveryFallback = read; }
 /** native 注册允许宿主提供动态 provider；只认注册入口的精确协议，不按名字猜。 */
 export const cliOwnsContext = (m: ContextModel | undefined): boolean => !!m && (CLI_PROVIDER_IDS.includes(m.provider) || m.api === `${m.provider}-acp-native`);
 export function syncContextOwnership(s: Pick<AgentSession, "model" | "settingsManager">) {
@@ -63,7 +60,7 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		if (run.cancelled || run.settled?.aborted || !cliOwnsContext(s.model) || s.model !== model || last?.role !== "assistant" || last.provider !== model?.provider || last.model !== model.id || last.stopReason !== "error" || !explicitContextOverflow(last)) return;
 		// 明确溢出的请求没有正文或工具调用才可安全重试。已发生的步骤保留，不重放。
 		if (last.content.some((b) => b.type === "toolCall" || (b.type === "text" && b.text.trim()) || (b.type === "thinking" && b.thinking.trim()))) return;
-		await compactSessionWithFallback(s, undefined, recoveryFallback() ?? undefined);
+		await compactSession(s);
 		if (run.cancelled || s.model !== model) return;
 		run.recovering = true;
 		await s.sendCustomMessage({

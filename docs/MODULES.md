@@ -126,10 +126,11 @@
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
-| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的摘要 hook：校验无工具能力、确认额外调用、按实际目标分批、失败关闭；仅明确溢出才使用已确认的备用 |
+| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；已删除备用模型选择与重试，兼容 Codex 登录协议 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
 | `agent-runtime/compaction-effects.ts` | 把整理终止与摘要请求用量写入对应对话/帮手，复用消息与用量账本 |
 | `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 容量估算、按线路观察输入上限、有界滚动摘要和普通渠道发送前保护；CLI 恢复检查位于 `cli-models/channel-core.ts` |
+| `test/codex-login-compaction.test.ts`、`test/fixtures/mock-codex-responses.ts`、`e2e/current-model-compaction-ui.mjs` | 真实 Codex 登录编码器 + 合成 OAuth / 本地 SSE：长历史切换、分段、原会话续聊和失败保留；Responses 流格式与 e2e/mock-openai 共用 |
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |

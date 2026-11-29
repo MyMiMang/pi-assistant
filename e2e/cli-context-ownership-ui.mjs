@@ -65,11 +65,11 @@ try {
 	await wait(async () => (await j("/api/models")).some(m => m.provider === "antigravity" && m.id === "claude-sonnet-5-5"), "假 agy 注册");
 	const provider = await j("/api/models/custom", "POST", {
 		name: "上下文验收 Mock 中转", api: "openai-completions", baseUrl: relay.url,
-		apiKey: "sk-relay-test", models: [{ id: "relay-chat", contextWindow: 65536, maxTokens: 4096 }],
+		apiKey: "sk-relay-test", models: [{ id: "relay-chat", reasoning: false, contextWindow: 65536, maxTokens: 4096 }],
 	});
 	const relayModel = { provider: provider.id, id: "relay-chat" };
 	const agyModel = { provider: "antigravity", id: "claude-sonnet-5-5" };
-	const agent = await j("/api/agents", "POST", { name: "上下文切换验收", model: relayModel, thinking: "off" });
+	const agent = await j("/api/agents", "POST", { name: "上下文切换验收", model: relayModel });
 	const agentNow = async () => (await j("/api/agents")).find(a => a.id === agent.id);
 	const messages = () => j(`/api/agents/${agent.id}/messages`);
 	browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true, env: browserEnv(run) });
