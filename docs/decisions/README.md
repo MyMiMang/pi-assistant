@@ -45,3 +45,7 @@
 | [0033](0033-unified-right-rail.md) | 标题栏保留一个工作区入口，助理详情和模型设置同页 |
 | [0034](0034-current-model-compaction.md) | 切换后由当前模型分段整理并在原对话续聊，去掉备用摘要模型 |
 | [0035](0035-resumable-compaction.md) | 超长整理保存断点、优化分段并展示进度，全部完成后一次提交 |
+| [0036](0036-portable-working-context.md) | 保留原始记录，结算边界建可移植工作视图并支持只读回查 |
+| [0037](0037-prompt-cache-memory-tool-packs.md) | 分离稳定前缀与瞬态回合提示，精准记忆注入与低频工具按需声明 |
+| [0038](0038-session-lifecycle-and-stability.md) | 项目归档、空闲内存释放、每日 SQLite 热备与群会话轻量减负 |
+| [0039](0039-claude-warm-fullscreen-and-agy-quota.md) | 默认暖纸日夜双模式、全屏双栏设置工作台与反重力多账号隔离实时额度 |

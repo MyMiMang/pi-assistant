@@ -4,7 +4,7 @@
 		"apps/web/src/components/ModelPicker.tsx": 882,
 		"apps/web/src/components/ModelServices.tsx": 666,
 		"apps/web/src/components/RoomChat.tsx": 690,
-		"apps/web/src/components/Settings.tsx": 748,
+		"apps/web/src/components/Settings.tsx": 711,
 		"apps/web/src/store.ts": 633,
 		"apps/web/src/voice-input.ts": 991,
 		"apps/web/src/voice-stream.ts": 928,
