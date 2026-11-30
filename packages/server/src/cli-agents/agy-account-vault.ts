@@ -8,6 +8,8 @@ import { agyAccountGate } from "./agy-account-gate.ts";
 import { activeAgyRtAccount, agyRtHomeDir, setActiveAgyRtAccount } from "./agy-account-journal.ts";
 import { buildAgyEnv } from "./agy-launch.ts";
 import { listAgyModels } from "./detect.ts";
+import { managedCliHome } from "./managed-env.ts";
+import { AGY_QUOTA_DEFAULT, AgyQuotaFailure } from "./agy-quota.ts";
 import {
 	AGY_SEED_ACCESS_MARKER,
 	agyTokenFilePath,
@@ -40,6 +42,7 @@ export interface AgyAccountVaultOptions {
 	onAccountChanged?: () => Promise<unknown>;
 	environment?: Partial<Pick<NodeJS.ProcessEnv, "PIA_AGY_OAUTH_CLIENT_ID" | "PIA_AGY_OAUTH_CLIENT_SECRET">>;
 	transport?: typeof fetch;
+	onQuotaTargetChanged?: (key: string) => void;
 	/** 测试可注入假 CLI 探测，生产默认调用受管 `agy models` */
 	probeCli?: (home: string, signal: AbortSignal) => Promise<void>;
 	/** 测试可注入假 Google 终端登录，生产默认在隔离目录运行受管 `agy acp --login` */
@@ -59,6 +62,7 @@ export function createAgyAccountVault({
 	onAccountChanged,
 	environment = {},
 	transport = fetch,
+	onQuotaTargetChanged,
 	probeCli,
 	loginCli,
 }: AgyAccountVaultOptions) {
@@ -117,10 +121,14 @@ export function createAgyAccountVault({
 		return account;
 	}
 
-	async function probeInStage(refreshToken: string, existingHome: string | null, signal: AbortSignal, source: AgyAccountSource = "rt") {
+	async function makeStage(prefix: string) {
 		const root = join(dataDir(), "cli-agents", "antigravity", "staging");
 		mkdirSync(root, { recursive: true, mode: 0o700 });
-		const stageDir = await mkdtemp(join(root, "stage-"));
+		return mkdtemp(join(root, prefix));
+	}
+
+	async function probeInStage(refreshToken: string, existingHome: string | null, signal: AbortSignal, source: AgyAccountSource = "rt") {
+		const stageDir = await makeStage("stage-");
 		try {
 			const existing = existingHome ? readAgyTokenFile(existingHome) : null;
 			const expiryMs = existing?.parsed.expiry ? Date.parse(existing.parsed.expiry) : Number.NaN;
@@ -150,7 +158,62 @@ export function createAgyAccountVault({
 	let busy = false;
 	let googleLogin: AgyGoogleLoginStatus | null = null;
 	let googleLoginController: AbortController | null = null;
+	let quotaRefreshing = 0;
+	const defaultHome = () => managedCliHome(dataDir(), "antigravity");
+	const freshAccess = (file: ReturnType<typeof readAgyTokenFile>) => {
+		const value = file?.parsed;
+		return value?.accessToken && value.accessToken !== AGY_SEED_ACCESS_MARKER && value.accessToken !== "expired"
+			&& Date.parse(value.expiry ?? "") > Date.now() + 60_000 ? value.accessToken : null;
+	};
 	return {
+		async quotaTargets() {
+			const s = vault();
+			const keys = s ? load(s).map(row => row.account.subject) : [];
+			if (readAgyTokenFile(defaultHome())) keys.push(AGY_QUOTA_DEFAULT);
+			const active = activeAgyRtAccount()?.subject ?? AGY_QUOTA_DEFAULT;
+			return { keys, activeKey: keys.includes(active) ? active : null };
+		},
+		async quotaToken(key: string, refresh: boolean, signal: AbortSignal): Promise<string | null> {
+			signal.throwIfAborted();
+			const s = vault();
+			const isDefault = key === AGY_QUOTA_DEFAULT;
+			const row = !isDefault && s ? load(s).find(x => x.account.subject === key) : undefined;
+			if (!isDefault && !row) return null;
+			const home = isDefault ? defaultHome() : agyRtHomeDir(dataDir(), key);
+			const before = readAgyTokenFile(home);
+			const access = freshAccess(before);
+			if (access || !refresh) return access;
+			const material = before?.parsed.refreshToken?.trim() || row?.material;
+			if (!material) return null;
+			if (busy || googleLoginController) throw new AgyQuotaFailure("busy");
+			if (!probeCli && !resolveCliCommand()) throw new AgyQuotaFailure("cli_not_installed");
+			quotaRefreshing++;
+			let stageDir: string | undefined;
+			try {
+				stageDir = await makeStage("quota-");
+				if (isDefault && before) writeAgyTokenFileAtomic(agyTokenFilePath(stageDir), before.raw);
+				else writeAgySeedTokenFile(stageDir, material);
+				signal.throwIfAborted();
+				await verifyStageCli(stageDir, signal);
+				signal.throwIfAborted();
+				const after = readAgyTokenFile(stageDir);
+				const token = freshAccess(after);
+				if (!after || !token) return null;
+				// Do not overwrite a token rotated by an existing CLI session during the probe.
+				const current = readAgyTokenFile(home);
+				if (current?.raw !== before?.raw) return freshAccess(current);
+				writeAgyTokenFileAtomic(agyTokenFilePath(home), after.raw);
+				const rotated = after.parsed.refreshToken;
+				if (s && row && rotated && rotated !== row.material) save(s, load(s).map(x => x.account.subject === key ? { ...x, material: rotated } : x));
+				return token;
+			} catch (err) {
+				if (err instanceof AgyRtError && err.code === "invalid_account") return null;
+				throw err;
+			} finally {
+				if (stageDir) await rm(stageDir, { recursive: true, force: true }).catch(() => {});
+				quotaRefreshing--;
+			}
+		},
 		async status() {
 			const s = vault();
 			const hasCli = !!probeCli || !!resolveCliCommand();
@@ -171,7 +234,7 @@ export function createAgyAccountVault({
 			const s = vault();
 			if (!s) throw new AgyRtError("import_unavailable");
 			if ((!loginCli && !resolveCliCommand()) || (!probeCli && !resolveCliCommand())) throw new AgyRtError("import_unavailable");
-			if (busy || googleLoginController) throw new AgyRtError("occupied");
+			if (busy || googleLoginController || quotaRefreshing) throw new AgyRtError("occupied");
 			const controller = new AbortController();
 			googleLoginController = controller;
 			googleLogin = { state: "running" };
@@ -212,6 +275,7 @@ export function createAgyAccountVault({
 					writeAgyTokenFileAtomic(agyTokenFilePath(homeDir), after.raw);
 					const rows = load(sNow).filter(x => x.account.subject !== account.subject);
 					save(sNow, [...rows, { account, material: latestRefreshToken, state: "ready", source: "google" }]);
+					onQuotaTargetChanged?.(account.subject);
 					if (activeAgyRtAccount()?.subject === account.subject) {
 						setActiveAgyRtAccount(account);
 						if (onAccountChanged) await onAccountChanged().catch(() => {});
@@ -238,7 +302,7 @@ export function createAgyAccountVault({
 		async mutate(op: "add" | "switch" | "switch-google" | "remove", input: unknown, signal: AbortSignal) {
 			const s = vault();
 			if (!s) throw new AgyRtError("import_unavailable");
-			if (busy || googleLoginController) throw new AgyRtError("occupied");
+			if (busy || googleLoginController || quotaRefreshing) throw new AgyRtError("occupied");
 			busy = true;
 			if (googleLogin?.state !== "running") googleLogin = null;
 			let release: (() => void) | undefined;
@@ -254,6 +318,7 @@ export function createAgyAccountVault({
 					const next = rows.filter(x => x.account.subject !== subject);
 					if (next.length !== rows.length) {
 						save(s, next);
+						onQuotaTargetChanged?.(subject);
 						await rm(agyRtHomeDir(dataDir(), subject), { recursive: true, force: true }).catch(() => {});
 					}
 					return { ok: true };
@@ -263,6 +328,7 @@ export function createAgyAccountVault({
 					release = await agyAccountGate.manage() ?? undefined;
 					if (!release) throw new AgyRtError("occupied");
 					setActiveAgyRtAccount(null);
+					onQuotaTargetChanged?.(AGY_QUOTA_DEFAULT);
 					notifyChanged = true;
 					return { ok: true };
 				}
@@ -276,6 +342,7 @@ export function createAgyAccountVault({
 					writeAgyTokenFileAtomic(agyTokenFilePath(homeDir), verified.rawContent);
 					const rows = load(s).filter(x => x.account.subject !== verified.account.subject);
 					save(s, [...rows, { account: verified.account, material: verified.latestRefreshToken, state: "ready", source: "rt" }]);
+					onQuotaTargetChanged?.(verified.account.subject);
 					return { email: verified.account.email, subject: verified.account.subject };
 				}
 
@@ -294,6 +361,7 @@ export function createAgyAccountVault({
 				} catch (err) {
 					if (err instanceof AgyRtError && err.code === "invalid_account") {
 						save(s, rows.map(x => x.account.subject === subject ? { ...x, state: "invalid" } : x));
+						onQuotaTargetChanged?.(subject);
 					}
 					throw err;
 				}
@@ -302,6 +370,7 @@ export function createAgyAccountVault({
 				const committed: AgyAccount = { subject: target.account.subject, email: nextEmail };
 				save(s, rows.map(x => x.account.subject === subject ? { account: committed, material: verified.latestRefreshToken, state: "ready", source: x.source ?? "rt" } : x));
 				setActiveAgyRtAccount(committed);
+				onQuotaTargetChanged?.(committed.subject);
 				notifyChanged = true;
 				return { email: committed.email, subject: committed.subject };
 			} catch (err) {

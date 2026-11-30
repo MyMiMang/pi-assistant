@@ -44,6 +44,7 @@ import { mountModelRoutes } from "./routes/models.ts";
 import { credentialStore } from "./models.ts";
 import { antigravityRtRuntime } from "./cli-services.ts";
 import { createAgyAccountVault } from "./cli-agents/agy-account-vault.ts";
+import { createAgyQuotaService } from "./cli-agents/agy-quota.ts";
 import { mountAgyRtImport } from "./routes/agy-rt-import.ts";
 import { mountWorkItemRoutes } from "./routes/work-items.ts";
 import { mountDesktopRoutes, deskChanged } from "./routes/desktop.ts";
@@ -120,17 +121,20 @@ app.use("/api/*", async (c, next) => {
 mountSystemRoutes(app);
 mountModelRoutes(app);
 const agyRt = antigravityRtRuntime();
-mountAgyRtImport(app, undefined, createAgyAccountVault({
+const agyVault = createAgyAccountVault({
 	storage: () => credentialStore,
 	dataDir: () => config.dataDir,
 	command: agyRt.command,
 	commandArgs: agyRt.commandArgs,
 	onAccountChanged: agyRt.refresh,
+	onQuotaTargetChanged: key => agyQuota.invalidate(key),
 	environment: {
 		PIA_AGY_OAUTH_CLIENT_ID: process.env.PIA_AGY_OAUTH_CLIENT_ID,
 		PIA_AGY_OAUTH_CLIENT_SECRET: process.env.PIA_AGY_OAUTH_CLIENT_SECRET,
 	},
-}));
+});
+const agyQuota = createAgyQuotaService({ targets: agyVault.quotaTargets, token: agyVault.quotaToken });
+mountAgyRtImport(app, undefined, agyVault, agyQuota);
 // 图片生成模型（image-gen/routes.ts）
 mountImageRoutes(app, localOnly);
 mountPetRoutes(app, localOnly);
