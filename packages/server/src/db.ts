@@ -3,7 +3,9 @@ import { config } from "./config.ts";
 
 export const db = new DatabaseSync(config.dbPath);
 db.exec(`
+PRAGMA busy_timeout = 10000;
 PRAGMA journal_mode = WAL;
+PRAGMA wal_autocheckpoint = 1000;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

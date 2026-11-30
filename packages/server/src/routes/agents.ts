@@ -174,7 +174,8 @@ export function mountAgentRoutes(app: Hono<Env>) {
 	app.post("/api/agents/:id/messages", async (c) => {
 		const id = c.req.param("id");
 		if (!getAgent(id)) return c.json({ error: "not_found" }, 404);
-		const b = await c.req.json<{ text: string; attachments?: string[]; conversationId?: string; replyToId?: string; clientId?: string; skills?: unknown }>();
+		const b = await c.req.json<{ text: string; attachments?: string[]; conversationId?: string; replyToId?: string; clientId?: string; skills?: unknown; delegated?: boolean }>();
+		if (b.delegated !== undefined && typeof b.delegated !== "boolean") return c.json({ error: "invalid_delegated" }, 400);
 		const conv = b.conversationId && getConversation(b.conversationId)?.agent_id === id ? b.conversationId : currentConversation(id);
 		// 幂等：同 clientId 重复投递直接返回已存在的那条，不再唤醒（也不再校验技能，重试幂等优先）
 		if (b.clientId) {
@@ -211,7 +212,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		// 正在工作时：停止词立即停；其他消息插进正在进行的任务（delivery: queued → delivered）
 		const r = runtime(id, conv);
 		const busy = r.busy;
-		void r.send(text, files.map((f) => attachmentInputFor(id, f)), { messageId: msg.id, quote: snapshot ? formatQuotedContext(snapshot) : undefined, skills: selectedSkills.length ? selectedSkills : undefined });
+		void r.send(text, files.map((f) => attachmentInputFor(id, f)), { messageId: msg.id, quote: snapshot ? formatQuotedContext(snapshot) : undefined, skills: selectedSkills.length ? selectedSkills : undefined, delegated: b.delegated ?? /^【[^】]*(?:总管|派单|审查|整改)[^】]*】/.test(text.trimStart()) });
 		return c.json(busy ? { ...msg, meta: { ...msg.meta, delivery: isStopCommand(text) && !files.length ? "stop" : "queued" } } : msg);
 	});
 	app.post("/api/agents/:id/abort", async (c) => {

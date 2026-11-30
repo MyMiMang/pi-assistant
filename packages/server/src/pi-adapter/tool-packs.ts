@@ -6,7 +6,7 @@ const packNames = ["browser", "hostpc", "computer", "automation", "skills", "ema
 type Pack = typeof packNames[number];
 const guides: Record<Pack, string> = {
  browser: "助理浏览器：先读页面结构再操作；页面变化后重读元素编号。提交、上传、付款等照常审批，登录与验证码交用户。",
- hostpc: "用户电脑：先用列表核对窗口，再读目标结构，只在结构不可用时看截图。网页优先用已授权的浏览器接口。一个任务用同一会话，结束释放。系统授权和登录交用户，不改安全设置，不通过命令绕过暂停或审批。",
+ hostpc: `用户电脑：操作已授权的窗口或浏览器，不绕过审批。\n先用 list_apps / list_windows 找到准确的 pid 和 window_id，再用 get_window_state(query) 定向读结构；结构不足或必须用坐标时才加截图。同一窗口复读用 since:\"latest\"，element_token 使用当前快照的 <snapshot_id>:N，不猜、不复用旧令牌。\n已知的窗口动作交给 run_steps 成批执行，默认后台送达，不抢前台；遇到拒绝先看原因。只有确需前台且获用户同意时才升级。连续网页/应用操作优先用 hostpc_quick_open / hostpc_quick_steps。\n本机 Chrome / Edge 先用 get_browser_state 绑定窗口；仅在返回需连接或同意时调用 browser_prepare，再重新绑定。binding_quality=exact 且 mutation_allowed=true 才能操作。页面变化后重读 refs；驱动明确建议合成输入时才用 input_route:\"dom_event\"。上传和下载用 browser_set_input_files / browser_download，受原文件范围及审批约束。\n全程用同一 session，完成时 end_session；系统授权弹窗、登录、验证码交用户处理。用户拒绝、暂停或降权后立即停下，不换路径重试。`,
  computer: "助理电脑：未开机先用 computer_open。先读窗口结构再操作；缺少可读结构时再截图核对。提交、上传、付款等照常审批，登录交用户。",
  automation: "按约定的时间安排跟进；重复执行用定时任务。有结果的持久等待用 task_wait，不要用循环轮询。",
  skills: "先查重。仅在用户同意后新增、替换或删除技能，遵守现有确认。",

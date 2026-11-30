@@ -4,10 +4,15 @@
  *  - 整理：群空闲、没有别的进行中 / 待确认项目时，把成员的群会话用 Pi 自带的整理上下文各整理一次（原始记录留在会话文件里）。
  *    整理期间群里的下一轮先等它做完（scheduler 调 tidyingOf），不和整理同时跑。
  */
+import { channelCapabilities, channelCapacity } from "../pi-adapter/channel-capabilities.ts";
+import { reportedContextTokens } from "../pi-adapter/context-ownership.ts";
+import { archiveIdleWorkingContext } from "../pi-adapter/working-context-extension.ts";
+import { HISTORY_TOOL, workingContextPlan } from "../pi-adapter/working-context.ts";
 import { db } from "../db.ts";
+import { getConversation } from "../conversations.ts";
 import { lastContextTokens } from "../messages.ts";
 import { memory } from "../memory/index.ts";
-import { runtime } from "../runtime.ts";
+import { runtime, runtimes } from "../agent-runtime/agent-runtime.ts";
 import { deliveryMemory, TIDY_MIN_TOKENS, tidyInstructions } from "./logic.ts";
 import { projectsOf } from "./projects.ts";
 import { setTidying } from "./queue.ts";
@@ -21,9 +26,19 @@ const memberTidying = new Map<string, Promise<void>>();
 const failedTokens = new Map<string, number>();
 const TIDY_RETRY_GROWTH = 20_000;
 
-function canTidy(key: string, tokens: number) {
+function canTidy(key: string, tokens: number, threshold = TIDY_MIN_TOKENS()) {
 	const failed = failedTokens.get(key);
-	return tokens >= TIDY_MIN_TOKENS() && (failed === undefined || tokens >= failed + TIDY_RETRY_GROWTH);
+	return tokens >= threshold && (failed === undefined || tokens >= failed + TIDY_RETRY_GROWTH);
+}
+
+function roomTidyUsage(s: NonNullable<ReturnType<typeof runtime>["session"]>, dbTokens: number, projectedTokens: () => number) {
+	if (!s.model) return;
+	const caps = channelCapabilities(s.model);
+	if (!caps.supportsSummary) return { tokens: 0, threshold: Infinity };
+	const budget = channelCapacity(s.model).tokenBudget;
+	const tokens = caps.ownsContext ? reportedContextTokens(s) ?? (dbTokens > 0 ? dbTokens : projectedTokens()) : projectedTokens();
+	const threshold = process.env.PIA_TIDY_MIN_TOKENS ? TIDY_MIN_TOKENS() : caps.ownsContext ? Math.floor(budget * 0.85) : Math.min(TIDY_MIN_TOKENS(), Math.floor(budget * 0.7));
+	return { tokens, threshold };
 }
 
 /** 交付成功后调：写记忆（不阻塞交付），并记下这个群待整理 */
@@ -56,24 +71,25 @@ function instructionsFor(roomId: string, mode: "delivered" | "size") {
  */
 export function maybeTidyMember(roomId: string, agentId: string, conversationId: string) {
 	const key = `${roomId}:${agentId}`;
-	if (memberTidying.has(key) || tidying.has(roomId) || !canTidy(key, lastContextTokens(conversationId))) return;
+	if (memberTidying.has(key) || tidying.has(roomId)) return;
+	const rt = runtimes.get(conversationId);
+	const s = rt?.session;
+	if (rt?.busy || s?.isCompacting) return;
+	const dbTokens = lastContextTokens(conversationId);
+	if (!s) {
+		if (!canTidy(key, dbTokens) || !getConversation(conversationId)?.session_file) return;
+	} else {
+		if (!s.model) return;
+		const contextWindow = s.model.contextWindow;
+		const archives = s.getActiveToolNames().includes(HISTORY_TOOL) && workingContextPlan(s.sessionManager.buildSessionProjection().entries, contextWindow).triggered;
+		if (!archives) {
+			// The same synchronous projection has no edits, so the shared estimator does not write or refresh anything here.
+			const usage = roomTidyUsage(s, dbTokens, () => archiveIdleWorkingContext(s, contextWindow));
+			if (!usage || !canTidy(key, usage.tokens, usage.threshold)) return;
+		}
+	}
 	const job = new Promise<void>((r) => setTimeout(r, 0))
-		.then(async () => {
-			const rt = runtime(agentId, conversationId);
-			if (rt.busy) return;
-			const tokens = lastContextTokens(conversationId);
-			if (!canTidy(key, tokens)) return;
-			setTidying(roomId, agentId, true);
-			try {
-				await rt.compact(instructionsFor(roomId, "size"));
-				failedTokens.delete(key);
-			} catch (e) {
-				failedTokens.set(key, tokens);
-				console.warn(`[room] 按大小整理 ${agentId} 的群会话失败：${e instanceof Error ? e.message : e}`);
-			} finally {
-				setTidying(roomId, agentId, false);
-			}
-		})
+		.then(() => tidyMember(roomId, agentId, conversationId, () => instructionsFor(roomId, "size")))
 		.finally(() => memberTidying.delete(key));
 	memberTidying.set(key, job);
 }
@@ -83,21 +99,34 @@ async function tidyRoom(roomId: string) {
 	for (const m of membersOf(roomId)) {
 		if (!m.conversation_id) continue;
 		const key = `${roomId}:${m.agent_id}`;
-		const tokens = lastContextTokens(m.conversation_id);
-		if (!canTidy(key, tokens)) continue;
-		if (memberTidying.has(key)) continue; // 这位已经在按大小整理了
-		const rt = runtime(m.agent_id, m.conversation_id);
-		if (rt.busy) continue;
-		setTidying(roomId, m.agent_id, true);
-		try {
-			await rt.compact(instructions);
-			failedTokens.delete(key);
-		} catch (e) {
-			failedTokens.set(key, tokens);
-			console.warn(`[room] 交付后整理 ${m.agent_id} 的群会话失败：${e instanceof Error ? e.message : e}`);
-		} finally {
-			setTidying(roomId, m.agent_id, false);
-		}
+		if (memberTidying.has(key)) continue;
+		await tidyMember(roomId, m.agent_id, m.conversation_id, () => instructions);
+	}
+}
+
+async function tidyMember(roomId: string, agentId: string, conversationId: string, instructions: () => string) {
+	const rt = runtime(agentId, conversationId);
+	if (rt.busy || rt.session?.isCompacting) return;
+	const key = `${roomId}:${agentId}`;
+	let tokens = lastContextTokens(conversationId);
+	let marked = false;
+	try {
+		if (!rt.session && canTidy(key, tokens) && getConversation(conversationId)?.session_file) await rt.ensure();
+		if (rt.busy || rt.session?.isCompacting) return;
+		const s = rt.session;
+		const projectedTokens = s?.model ? archiveIdleWorkingContext(s, s.model.contextWindow) : 0;
+		const projected = s ? roomTidyUsage(s, tokens, () => projectedTokens) : undefined;
+		tokens = projected?.tokens ?? tokens;
+		if (!canTidy(key, tokens, projected?.threshold)) return;
+		setTidying(roomId, agentId, true);
+		marked = true;
+		await rt.compact(instructions());
+		failedTokens.delete(key);
+	} catch (e) {
+		failedTokens.set(key, tokens);
+		console.warn(`[room] 整理 ${agentId} 的群会话失败：${e instanceof Error ? e.message : e}`);
+	} finally {
+		if (marked) setTidying(roomId, agentId, false);
 	}
 }
 

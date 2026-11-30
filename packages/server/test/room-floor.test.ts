@@ -10,6 +10,7 @@ const { shouldDetach, interjectsCurrent, tidyInstructions } = await import("../s
 const { maybeTidyMember, tidyingOf } = await import("../src/rooms/after-delivery.ts");
 const { memberConversation } = await import("../src/rooms/store.ts");
 const { insertMessage } = await import("../src/messages.ts");
+const { setConversationSession } = await import("../src/conversations.ts");
 
 // 假的模型回合（不起模型、不付费）：每个成员的 turn 挂着，直到测试放行；工具步骤由测试触发
 type Res = { ok: boolean; aborted: boolean; error?: string; text: string; tokens: number };
@@ -17,6 +18,7 @@ const live = new Map<string, { finish: (r?: Partial<Res>) => void; step: (n: num
 const steered: { agentId: string; text: string }[] = [];
 const compacted: string[] = [];
 const proto = Object.getPrototypeOf(R.runtime("fm", "conv_probe")) as Record<string, unknown>;
+proto.ensure = async () => null; // 调度夹具仅模拟冷会话恢复，不打开模型。
 proto.turn = function (this: { id: string }, _p: string, _f: unknown, opts: { onToolStep?: (n: number) => void } = {}) {
 	return new Promise<Res>((resolve) => {
 		live.set(this.id, { finish: (r = {}) => (live.delete(this.id), resolve({ ok: true, aborted: false, text: "", tokens: 0, ...r })), step: (n) => opts.onToolStep?.(n) });
@@ -145,6 +147,7 @@ test("按大小整理：成员回合结束后只整理这一位（超过阈值�
 	process.env.PIA_TIDY_MIN_TOKENS = "1000";
 	const room = rooms.createRoom({ name: "整理群", memberIds: ["fm", "fa", "fb"], managerId: "fm" });
 	const usage = (input: number) => ({ usage: { input, output: 10, cacheRead: 0, cacheWrite: 0 } });
+	for (const id of ["fa", "fb"]) setConversationSession(memberConversation(room.id, id), `${id}-floor-fixture.jsonl`);
 	insertMessage({ agentId: "fa", conversationId: memberConversation(room.id, "fa"), roomId: room.id, role: "assistant", content: "好的", status: "done", meta: usage(5000) });
 	insertMessage({ agentId: "fb", conversationId: memberConversation(room.id, "fb"), roomId: room.id, role: "assistant", content: "好的", status: "done", meta: usage(200) });
 	compacted.length = 0;

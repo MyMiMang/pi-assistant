@@ -230,7 +230,9 @@
 | `setup-code.ts` | 服务器版首次设置码 |
 | `login-flows.ts` | Pi 登录交互桥接到网页 |
 | `onboarding.ts` | 首次向导状态 |
-| `housekeeping.ts` | 日志与记录定期清理 |
+| `housekeeping.ts`、`subagent-retention.ts` | 定期清理日志、过期终态帮手和孤立会话目录，不删除聊天或交付文件 |
+| `db-backup.ts` | SQLite 热备、完整性校验及每日轮转 |
+| `agent-runtime/idle-reaper.ts` | 定期释放空闲对话运行时，保留磁盘记录与持久工作 |
 | `cli-agents/agy-update-version.ts` | Antigravity 官方显示版本与完整数字构建身份校验、比较，阻止重复提示和降级 |
 | `cli-agents/agy-usage.ts` | Antigravity 按会话累计快照和本轮单步来源计算尾段兜底用量，由 `AgyProcess` 持有；单测 `test/agy-usage.test.ts`，假 CLI 落账回归见 `test/cli-models-agy-session.test.ts` |
 | `usage/` | 用量、价格、费用 |

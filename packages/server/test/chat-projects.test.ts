@@ -28,9 +28,9 @@ db.prepare("INSERT INTO agents(id, name, avatar, color, created_at) VALUES(?,?,?
 db.prepare("INSERT INTO agents(id, name, avatar, color, created_at) VALUES(?,?,?,?,?)").run("cb", "小乙", "B", "#222", now());
 
 type Def = { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: { text: string }[] }> };
-const toolsOf = (agentId: string, conv: string) => {
+const toolsOf = (agentId: string, conv: string, opts?: Parameters<typeof chatProjectTools>[2]) => {
 	const defs = new Map<string, Def>();
-	chatProjectTools(agentId, conv)({ registerTool: (d: unknown) => defs.set((d as { name: string }).name, d as Def) });
+	chatProjectTools(agentId, conv, opts)({ registerTool: (d: unknown) => defs.set((d as { name: string }).name, d as Def) });
 	return defs;
 };
 const call = (agentId: string, conv: string, name: string, p: Record<string, unknown>) => toolsOf(agentId, conv).get(name)!.execute("t", p).then((r) => r.content[0].text);
@@ -100,6 +100,26 @@ test("chat_plan：发方案卡（沿用 room-plan 卡 + conversationId）、校�
 	const other = createConversation("ca", "另一个对话", { makeCurrent: false }).id;
 	assert.match(await call("ca", other, "chat_plan", plan({ projectId: pid })), /not_found|项目不存在/);
 	assert.equal(store.chatProjectsOf(other).length, 0);
+});
+
+test("chat_plan：派单时在校验和写入前拒绝新建及修改；下一轮直接用户消息仍可发卡", async () => {
+	const conv = createConversation("ca", "派单门槛", { makeCurrent: false }).id;
+	let delegated = false;
+	const tool = toolsOf("ca", conv, { isDelegatedTurn: () => delegated }).get("chat_plan")!;
+	const execute = async (p: Record<string, unknown>) => (await tool.execute("t", p)).content[0].text;
+	const pid = (await execute(plan())).match(/(cp_[a-z0-9]+)/)![1];
+	const before = store.chatProjectsOf(conv, true);
+	const beforeCards = cards(conv);
+	const beforeNotices = sysTexts(conv);
+	delegated = true;
+	for (const params of [plan(), plan({ goal: "" }), plan({ projectId: pid, goal: "不应改方案" })]) {
+		assert.equal(await execute(params), "这是来自其他助理或总管的执行派单，方案与规格已确认；不要发方案卡停等，请直接按规格执行并回报。");
+	}
+	assert.deepEqual(store.chatProjectsOf(conv, true), before);
+	assert.deepEqual(cards(conv), beforeCards);
+	assert.deepEqual(sysTexts(conv), beforeNotices);
+	delegated = false;
+	assert.match(await execute(plan({ projectId: pid })), /方案卡已发给用户/);
 });
 
 test("chat_project_start：用户没回复这张方案卡不能替用户确认；用户说话之后可以；已确认的不能再确认", async () => {
@@ -178,9 +198,48 @@ test("chat_project_done：文件找不到不结束项目；交付卡 meta 和群
 	assert.ok(!JSON.stringify(delivery).includes("花费"), "交付卡不谈花费");
 });
 
+test("chat_project_close：归档待确认和进行中的项目，保留进度；只在成功停下进行中项目后触发回调", async () => {
+	const conv = createConversation("ca", "归档工具", { makeCurrent: false }).id;
+	const propose = () => store.proposeChatPlan({ agentId: "ca", conversationId: conv, title: "整理小结", plan: normalizePlan(plan()) }).project;
+	const proposed = propose();
+	const active = propose();
+	const done = propose();
+	store.confirmChatProject(conv, done.id);
+	store.finishChatProject(conv, done.id, "已交付", { files: [], howToUse: "", notDone: "" });
+	store.confirmChatProject(conv, active.id);
+	store.markStageDone(conv, active.id, 0, "");
+	store.proposeChatPlan({ agentId: "ca", conversationId: conv, projectId: active.id, title: active.title, plan: normalizePlan(plan({ goal: "未确认的改案" })) });
+	const tool = toolsOf("ca", conv).get("chat_project_close")!;
+	const close = async (projectId: string, reason?: string) => (await tool.execute("t", { projectId, reason })).content[0].text;
+
+	assert.match(await close(proposed.id, "  "), /已归档/);
+	const dismissed = store.getChatProject(proposed.id)!;
+	assert.equal(dismissed.status, "dismissed");
+	assert.ok(dismissed.ended_at && dismissed.summary);
+	assert.equal(cards(conv).find((c) => c.projectId === proposed.id)?.status, "dismissed");
+	assert.match(sysTexts(conv).at(-1)!, /先不做/);
+
+	const other = createConversation("ca", "非项目所属对话", { makeCurrent: false }).id;
+	assert.match(await call("ca", other, "chat_project_close", { projectId: active.id }), /项目不存在/);
+	assert.match(await close(active.id, " 优先级调整 "), /已归档/);
+	const stopped = store.chatProjectJson(store.getChatProject(active.id)!);
+	assert.equal(stopped.status, "stopped");
+	assert.equal(stopped.summary, "优先级调整");
+	assert.ok(stopped.endedAt);
+	assert.equal(stopped.draft, null);
+	assert.equal(stopped.plan.goal, "整理一份小结");
+	assert.equal(stopped.progress.done, 1);
+	assert.deepEqual(cards(conv).filter((c) => c.projectId === active.id).map((c) => c.status), ["confirmed", "superseded"]);
+	assert.match(sysTexts(conv).at(-1)!, /已停下，进度保留/);
+	assert.equal(chatProjectContext(conv), "");
+	const before = sysTexts(conv);
+	for (const p of [proposed, active, done]) assert.match(await close(p.id), /已经结束/);
+	assert.deepEqual(sysTexts(conv), before);
+});
+
 test("工具只挂在用户可见的单聊上：群成员的群内对话、隐藏对话都没有", async () => {
 	const visible = createConversation("ca", "可见", { makeCurrent: false }).id;
-	assert.deepEqual([...toolsOf("ca", visible).keys()].sort(), ["chat_plan", "chat_project_done", "chat_project_start", "chat_stage_done"]);
+	assert.deepEqual([...toolsOf("ca", visible).keys()].sort(), ["chat_plan", "chat_project_close", "chat_project_done", "chat_project_start", "chat_stage_done"]);
 	const hidden = createConversation("ca", "隐藏", { makeCurrent: false }).id;
 	db.prepare("UPDATE conversations SET hidden = 1 WHERE id = ?").run(hidden);
 	assert.equal(toolsOf("ca", hidden).size, 0);
@@ -252,6 +311,53 @@ test("HTTP：列项目（?all=1 含已结束）、确认（叫醒助理）、先
 	list = (await (await app.request(`/api/conversations/${conv}/projects?all=1`)).json()) as typeof list;
 	assert.deepEqual(list.projects.map((p) => p.status).sort(), ["dismissed", "stopped"]);
 	assert.equal((await (await app.request(`/api/conversations/${conv}/projects`)).json() as { projects: unknown[] }).projects.length, 0);
+});
+
+test("HTTP /close：待确认归档不中止，进行中归档后等待 conversation 中止；校验请求及项目归属", async (t) => {
+	const proto = Object.getPrototypeOf(R.runtime("ca", "conv_probe")) as Pick<ReturnType<typeof R.runtime>, "abort">;
+	const aborts: unknown[] = [];
+	let signalAbort!: () => void;
+	let finishAbort!: () => void;
+	const abortStarted = new Promise<void>((resolve) => { signalAbort = resolve; });
+	const abortDone = new Promise<void>((resolve) => { finishAbort = resolve; });
+	t.mock.method(proto, "abort", async (opts: unknown) => {
+		aborts.push(opts);
+		signalAbort();
+		await abortDone;
+	});
+	const app = new Hono();
+	mountChatProjectRoutes(app as never);
+	const conv = createConversation("ca", "归档接口", { makeCurrent: false }).id;
+	const propose = () => store.proposeChatPlan({ agentId: "ca", conversationId: conv, title: "归档测试", plan: normalizePlan(plan()) }).project;
+	const proposed = propose();
+	const active = propose();
+	store.confirmChatProject(conv, active.id);
+	const post = (pid: string, body?: string, cid = conv) => app.request(`/api/conversations/${cid}/projects/${pid}/close`, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+	assert.equal((await post(proposed.id, "{broken")).status, 400);
+	assert.equal((await post(proposed.id, '{"reason":42}')).status, 400);
+	assert.equal((await post(proposed.id, undefined, "other")).status, 404);
+	assert.equal(store.getChatProject(proposed.id)?.status, "proposed");
+	const dismissed = await post(proposed.id);
+	assert.equal(dismissed.status, 200);
+	assert.equal((await dismissed.json()).project.status, "dismissed");
+	assert.equal((await post(proposed.id)).status, 409);
+	assert.deepEqual(aborts, []);
+
+	let returned = false;
+	const closing = Promise.resolve(post(active.id, '{"reason":"用户要求归档"}')).then((response) => { returned = true; return response; });
+	try {
+		await Promise.race([abortStarted, closing]);
+		assert.equal(returned, false, "归档请求必须等中止完成才返回");
+		assert.deepEqual(aborts, [{ scope: "conversation" }]);
+		assert.equal(store.getChatProject(active.id)?.status, "stopped", "先归档，再中止");
+	} finally {
+		finishAbort();
+	}
+	const response = await closing;
+	assert.equal(response.status, 200);
+	const result = await response.json();
+	assert.equal(result.project.status, "stopped");
+	assert.equal(result.project.summary, "用户要求归档");
 });
 
 test("删对话：这个对话的单聊项目一并删掉，不留孤儿行", () => {

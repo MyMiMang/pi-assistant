@@ -45,6 +45,12 @@ export class AgentRuntime {
 	private modelKey = "";
 	private unsub: (() => void) | null = null;
 	private creating: Promise<AgentSession | null> | null = null;
+	private ensuring = 0;
+	private preparing = 0;
+	private delegated = false;
+	lastActiveAt = Date.now();
+	isDelegatedTurn() { return this.delegated; }
+	private touch() { this.lastActiveAt = Date.now(); }
 	/** 只有宿主发起的技能用途推断允许无输出结束，普通请求与真实错误照常可见。 */
 	private allowEmptyNudge = false;
 	constructor(
@@ -138,10 +144,17 @@ export class AgentRuntime {
 
 	/** 取（必要时重建）会话；服务重启中断的后台命令在助理下次开口前告诉它一次 */
 	async ensure(): Promise<AgentSession | null> {
-		const s = await this.ensureSession();
-		const note = s ? takeInterruptedNote(this.conversationId) : null;
-		if (s && note) await injectContext(s, BG_NOTE_TYPE, note).catch(() => {});
-		return s;
+		this.touch();
+		this.ensuring++;
+		try {
+			const s = await this.ensureSession();
+			const note = s ? takeInterruptedNote(this.conversationId) : null;
+			if (s && note) await injectContext(s, BG_NOTE_TYPE, note).catch(() => {});
+			return s;
+		} finally {
+			this.ensuring--;
+			this.touch();
+		}
 	}
 
 	/** 后台命令结束了：这一轮还在跑 → 插话（steer）；已空闲 → 开新一轮接着处理（Pi sendCustomMessage 公开接口） */
@@ -217,6 +230,8 @@ export class AgentRuntime {
 			});
 			const unBind = bindSession(session, this.id, this.conversationId, null, (aborted) => {
 				if (isSessionBusy(session)) return;
+				this.touch();
+				this.delegated = false;
 				intent.settled();
 				this.dropSteering(aborted ? "stopped" : "delivered");
 				settleAgent(this.id);
@@ -238,6 +253,12 @@ export class AgentRuntime {
 
 	/** 把附件整理成模型输入（看图模型收到图片本身；文档附上文字摘录） */
 	private async withAttachments(s: AgentSession, text: string, files?: AttachmentInput[], onUnsent?: () => void) {
+		this.preparing++;
+		try { return await this.prepareInput(s, text, files, onUnsent); }
+		finally { this.preparing--; this.touch(); }
+	}
+
+	private async prepareInput(s: AgentSession, text: string, files?: AttachmentInput[], onUnsent?: () => void) {
 		const model = s.model;
 		const intent = sendIntentOf(s);
 		intent?.validate(model);
@@ -274,7 +295,8 @@ export class AgentRuntime {
 	 * 正在工作：整条是停止词 → 立刻全部停下；否则作为插话在下一个工具边界送达（Pi steer），
 	 * 消息上标 delivery = queued → delivered，界面显示“已送达正在进行的任务”。
 	 */
-	async send(text: string, files?: AttachmentInput[], opts: { messageId?: string; quote?: string; skills?: SkillInvocationInput[] } = {}): Promise<"started" | "steered" | "stopped" | "none"> {
+	async send(text: string, files?: AttachmentInput[], opts: { messageId?: string; quote?: string; skills?: SkillInvocationInput[]; delegated?: boolean } = {}): Promise<"started" | "steered" | "stopped" | "none"> {
+		this.touch();
 		if ((this.busy || listSubagents(this.id).some((r) => isLiveSubagent(r.status))) && !files?.length && isStopCommand(text)) {
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "stop" } });
 			await this.abort();
@@ -341,6 +363,9 @@ export class AgentRuntime {
 		}
 		// 记入待映射队列：Pi 落盘时按同一顺序回填 meta.piEntryId（插话要等到工具边界才落盘）
 		if (opts.messageId) this.pendingUserEntries.push(opts.messageId);
+		// A delegated steer also locks the enclosing turn. A normal steer cannot unlock it.
+		if (!queued) this.delegated = !!opts.delegated;
+		else if (opts.delegated) this.delegated = true;
 		promptSession(s, input.text, input.images, skillCmd, input.once).catch((e: unknown) => {
 			if ("cancel" in input) input.cancel?.();
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "failed" } });
@@ -351,7 +376,7 @@ export class AgentRuntime {
 			}
 			const error = modelErrorMessage(e);
 			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error } });
-			if (!isSessionBusy(s)) settleAgent(this.id);
+			if (!isSessionBusy(s)) { this.delegated = false; this.touch(); settleAgent(this.id); }
 		});
 		return queued ? "steered" : "started";
 	}
@@ -394,6 +419,7 @@ export class AgentRuntime {
 	 * 返回是否被中止、出错信息、本轮最后的回复文字、用掉的 token。
 	 */
 	async turn(text: string, files?: AttachmentInput[], opts: { onToolStep?: (done: number) => void } = {}): Promise<{ ok: boolean; aborted: boolean; error?: string; text: string; tokens: number }> {
+		this.touch();
 		const selectionError = this.selectionGuard(files);
 		const blocked = this.exactAgyError() ?? selectionError() ?? this.outdatedThinkingError();
 		const s = blocked ? null : await this.ensure();
@@ -453,11 +479,24 @@ export class AgentRuntime {
 		killConversationJobs(this.conversationId); // 这个对话里转到后台的命令一起结束
 		if (this.session) await abortSession(this.session);
 		this.dropSteering("stopped");
+		this.delegated = false;
+		this.touch();
 		settleAgent(this.id);
 	}
 
 	get busy() {
 		return !!this.session && isSessionBusy(this.session);
+	}
+
+	/** Eviction is not a user stop: no queue, helper, job or disk state is changed. */
+	releaseIfIdle(cutoff: number): boolean {
+		if (this.lastActiveAt > cutoff || this.busy || this.creating || this.ensuring || this.preparing || this.session?.isCompacting || this.steering.length || this.hasPendingCards()) return false;
+		const s = this.session;
+		this.unsub?.();
+		this.unsub = null;
+		this.session = null;
+		if (s) void disposeSession(s).catch(e => console.warn("[idle-session] dispose failed", e));
+		return true;
 	}
 
 	/** 手动整理上下文（Pi compaction）。instructions 可选，只影响摘要请求（希望保留什么）；空 = 原行为，不改变主会话 / 安全策略。 */
@@ -466,7 +505,8 @@ export class AgentRuntime {
 		if (!s) throw new Error("还没有可用的模型");
 		if (isSessionBusy(s)) throw new Error("助理正在工作，等这一轮结束再整理");
 		const focus = typeof instructions === "string" ? instructions.trim() : "";
-		return compactSession(s, focus || undefined, operationId);
+		try { return await compactSession(s, focus || undefined, operationId); }
+		finally { this.touch(); }
 	}
 
 	/** 让助理在后台接着做一轮（指令对模型可见，聊天里不显示）。返回 false 表示这一轮没能触发（无会话/模型或 Pi 报错）——
@@ -480,6 +520,7 @@ export class AgentRuntime {
 			await triggerHidden(s, NUDGE_TYPE, text);
 			return true;
 		} catch {
+			this.touch();
 			settleAgent(this.id);
 			return false;
 		} finally {

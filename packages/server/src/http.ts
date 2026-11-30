@@ -27,6 +27,7 @@ import { entryDomain } from "./tunnel.ts";
 import { runRoutine, verifyWebhook } from "./routines.ts";
 import { signedPath, verifySigned } from "./channels/media.ts";
 import { startHousekeeping } from "./housekeeping.ts";
+import { startIdleSessionReaper } from "./agent-runtime/idle-reaper.ts";
 import { wecomCallback } from "./channels/index.ts";
 import { mountImageRoutes } from "./image-gen/routes.ts";
 import { mountPetRoutes } from "./pet/routes.ts";
@@ -211,6 +212,7 @@ mountDesktopRoutes(app);
 mountBrowserRoutes(app);
 startIdleWatcher({ busy: agentBusy, changed: deskChanged });
 startHousekeeping();
+startIdleSessionReaper();
 mountRemoteRoutes(app);
 // ---------------------------------------------------------------- PWA 静态文件
 if (existsSync(config.webDist)) {

@@ -1,5 +1,5 @@
 /**
- * 单聊助理的项目工具（docs/design/group-team.md §13）：出方案卡、用户说可以时确认开始、标阶段完成、交付。
+ * 单聊助理的项目工具（docs/design/group-team.md §13）：出方案卡、用户说可以时确认开始、标阶段完成、交付或归档。
  * 只挂在用户可见的单聊会话上（群会话 / 帮手 / 后台任务没有）；按钮确认 / 先不做 / 停下走 HTTP（routes/chat-projects.ts）。
  * 和群聊 room_plan / room_project_start / room_project_done 同一套方案和交付卡，只是执行者是助理自己和它的帮手。
  */
@@ -9,7 +9,7 @@ import { hostFileAccess } from "../host-control.ts";
 import { resolveFileRefs } from "../rooms/file-refs.ts";
 import { checkPlan, normalizePlan } from "../rooms/plan.ts";
 import { PLAN_FIELDS } from "../rooms/plan-schema.ts";
-import { chatProjectView, confirmChatProject, finishChatProject, getChatProject, markStageDone, proposeChatPlan, userRepliedToCard } from "./store.ts";
+import { chatProjectView, closeChatProject, confirmChatProject, finishChatProject, getChatProject, markStageDone, proposeChatPlan, userRepliedToCard } from "./store.ts";
 import { findStage } from "./progress.ts";
 import { CHAT_PLAN_GATE, isChatConversation } from "./rules.ts";
 
@@ -17,7 +17,7 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], de
 type Pi = { registerTool: (t: unknown) => void };
 const errText = (e: unknown) => (e instanceof Error ? (e.message === "not_found" ? "项目不存在。" : e.message) : String(e));
 
-export function chatProjectTools(agentId: string, conversationId: string | null) {
+export function chatProjectTools(agentId: string, conversationId: string | null, opts?: { isDelegatedTurn?: () => boolean }) {
 	return (pi: Pi) => {
 		if (!conversationId || !isChatConversation(conversationId)) return;
 		const mine = (projectId: string) => {
@@ -35,6 +35,7 @@ export function chatProjectTools(agentId: string, conversationId: string | null)
 				roles: Type.Optional(Type.Array(Type.Object({ member: Type.String({ description: "「我」或「帮手」" }), does: Type.String({ description: "负责什么" }) }), { description: "分工：你和你的帮手各做什么；可以不写" })),
 			}),
 			async execute(_id: string, p: { title: string; projectId?: string } & Record<string, unknown>) {
+				if (opts?.isDelegatedTurn?.()) return text("这是来自其他助理或总管的执行派单，方案与规格已确认；不要发方案卡停等，请直接按规格执行并回报。");
 				const checked = checkPlan(normalizePlan(p), [], { solo: true });
 				if (checked.error || !checked.plan) return text(checked.error ?? "方案校验失败。");
 				try {
@@ -84,6 +85,23 @@ export function chatProjectTools(agentId: string, conversationId: string | null)
 					const next = r.progress.currentStage;
 					if (r.already) return text("这个阶段之前已经标过完成了。");
 					return text(next === null ? "所有阶段都做完了：对照完成标准逐条核对，再用 chat_project_done 交付。" : `已记录（${r.progress.done}/${r.progress.total}）。下一个阶段：${r.progress.stages[next].name}。`);
+				} catch (e) {
+					return text(errText(e));
+				}
+			},
+		});
+		pi.registerTool({
+			name: "chat_project_close",
+			label: "归档项目",
+			description: "仅当用户明确要求取消、停下或归档某个项目时调用。待确认的方案标为先不做，进行中的项目标为已停下，保留已有进度。已完成并要交付时用 chat_project_done。",
+			parameters: Type.Object({
+				projectId: Type.String({ description: "要归档的项目编号" }),
+				reason: Type.Optional(Type.String({ description: "归档原因（可选）" })),
+			}),
+			async execute(_id: string, p: { projectId: string; reason?: string }) {
+				try {
+					const project = closeChatProject(conversationId, p.projectId, p.reason);
+					return text(`项目「${project.title}」已归档。`);
 				} catch (e) {
 					return text(errText(e));
 				}

@@ -8,11 +8,13 @@ const rooms = await import("../src/rooms/index.ts");
 const AD = await import("../src/rooms/after-delivery.ts");
 const { memberConversation } = await import("../src/rooms/store.ts");
 const { insertMessage } = await import("../src/messages.ts");
+const { setConversationSession } = await import("../src/conversations.ts");
 
 // 与 room-floor 相同：仅替换运行时，不起真实模型，数据由 setup 隔离。
 const calls: string[] = [];
 const failing = new Set<string>();
 const proto = Object.getPrototypeOf(R.runtime("retry-a", "conv_probe"));
+proto.ensure = async () => null; // 冷会话恢复由夹具模拟，不打开文件或模型。
 proto.compact = async function (this: { id: string }) {
 	calls.push(this.id);
 	if (failing.has(this.id)) throw new Error("测试整理失败");
@@ -21,10 +23,13 @@ Object.defineProperty(proto, "busy", { get() { return false; } });
 for (const id of ["retry-a", "retry-b"]) {
 	db.prepare("INSERT INTO agents(id, name, avatar, color, created_at) VALUES(?,?,?,?,?)").run(id, id, "A", "#111", now());
 }
-const usage = (roomId: string, agentId: string, tokens: number) => insertMessage({
-	agentId, conversationId: memberConversation(roomId, agentId), role: "assistant", content: "好的",
-	meta: { usage: { input: 1000, cacheRead: tokens - 1000, cacheWrite: 0 } },
-});
+const usage = (roomId: string, agentId: string, tokens: number) => {
+	const conversationId = memberConversation(roomId, agentId);
+	setConversationSession(conversationId, "retry-fixture.jsonl");
+	insertMessage({ agentId, conversationId, role: "assistant", content: "好的",
+		meta: { usage: { input: 1000, cacheRead: tokens - 1000, cacheWrite: 0 } },
+	});
+};
 async function size(roomId: string, agentId = "retry-a") {
 	AD.maybeTidyMember(roomId, agentId, memberConversation(roomId, agentId));
 	await AD.tidyingOf(roomId, agentId);

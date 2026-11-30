@@ -1,6 +1,17 @@
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { registerHistoryTool } from "@pi-assistant/ext-delivery";
 import { HISTORY_TOOL, readHistoryRecord, workingContextPlan, workingMessages } from "./working-context.ts";
+
+/** Measure effective LLM context after persisting recoverable archival edits. */
+export function archiveIdleWorkingContext(session: AgentSession, contextWindow: number): number {
+	const manager = session.sessionManager;
+	if (session.getActiveToolNames().includes(HISTORY_TOOL)) {
+		const { edits } = workingContextPlan(manager.buildSessionProjection().entries, contextWindow);
+		for (const edit of edits) manager.appendContextEdit(edit.targetId, edit.replacement);
+		if (edits.length) session.refreshContext();
+	}
+	return manager.buildSessionProjection().messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+}
 
 /** All sessions/channels share one projection and one public boundary persistence path. */
 export const workingContextExtension: ExtensionFactory = pi => {

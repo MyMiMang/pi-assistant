@@ -150,11 +150,11 @@ export function confirmChatProject(conversationId: string, projectId: string) {
 }
 
 /** 用户点「先不做」：proposed → dismissed；进行中有 draft → 丢掉 draft，按原方案继续。 */
-export function dismissChatProject(conversationId: string, projectId: string) {
+export function dismissChatProject(conversationId: string, projectId: string, reason = "这份方案先不做了。") {
 	const p = requireProject(conversationId, projectId);
 	const t = now();
 	if (p.status === "proposed") {
-		db.prepare("UPDATE chat_projects SET status = 'dismissed', ended_at = ?, updated_at = ? WHERE id = ?").run(t, t, p.id);
+		db.prepare("UPDATE chat_projects SET status = 'dismissed', summary = ?, ended_at = ?, updated_at = ? WHERE id = ?").run(reason, t, t, p.id);
 		settleCard(p, "dismissed");
 		notice(p, "这份方案先不做了。", "dismissed");
 	} else if (p.status === "active" && p.draft) {
@@ -166,14 +166,23 @@ export function dismissChatProject(conversationId: string, projectId: string) {
 }
 
 /** 用户在项目面板停下项目：active → stopped（进度保留）。调用方负责让助理停下手上的活。 */
-export function stopChatProject(conversationId: string, projectId: string) {
+export function stopChatProject(conversationId: string, projectId: string, reason = "用户停下了这个项目，进度保留") {
 	const p = requireProject(conversationId, projectId);
 	if (p.status !== "active") throw new ProjectError(p.status === "proposed" ? "这个项目还没开始，不用停；不想做就在方案卡上点「先不做」" : "这个项目已经结束了");
 	const t = now();
-	db.prepare("UPDATE chat_projects SET status = 'stopped', draft = NULL, summary = ?, ended_at = ?, updated_at = ? WHERE id = ?").run("用户停下了这个项目，进度保留", t, t, p.id);
+	db.prepare("UPDATE chat_projects SET status = 'stopped', draft = NULL, summary = ?, ended_at = ?, updated_at = ? WHERE id = ?").run(reason, t, t, p.id);
 	settleCard(p, "superseded");
 	notice(p, `项目「${p.title}」已停下，进度保留。`, "stopped");
 	return getChatProject(p.id)!;
+}
+
+/** 归档未结束的项目：待确认方案先不做，进行中的项目停下并保留进度。 */
+export function closeChatProject(conversationId: string, projectId: string, reason?: string) {
+	const p = requireProject(conversationId, projectId);
+	const summary = reason?.trim().slice(0, 2000) || undefined;
+	if (p.status === "proposed") return dismissChatProject(conversationId, projectId, summary);
+	if (p.status === "active") return stopChatProject(conversationId, projectId, summary);
+	throw new ProjectError("这个项目已经结束了");
 }
 
 /** 助理标一个阶段完成（chat_stage_done）：每个阶段只记一次；聊天里发一条简短进度。 */

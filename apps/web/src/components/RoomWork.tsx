@@ -107,12 +107,11 @@ export function ProjectsPanel({ base, projects, refresh, solo }: { base: string;
 			setErr((e as Error).message);
 		}
 	};
-	const stop = async (p: PanelProject) => {
-		if (!(await ask({ title: `停下项目「${p.title}」？`, body: solo ? "我手上正在做的活会停下，进度保留。" : "这个项目下正在做的任务会暂停，进度保留；想继续就在群里跟管理者说。", ok: "停下", danger: true }))) return;
+	const updateProject = async (p: PanelProject, action: "stop" | "resume" | "dismiss") => {
 		setBusy(true);
 		setErr("");
 		try {
-			await api(`${base}/projects/${p.id}/stop`, { method: "POST" });
+			await api(`${base}/projects/${p.id}/${action}`, { method: "POST" });
 			await refresh();
 			if (ended) void loadEnded();
 		} catch (e) {
@@ -121,18 +120,8 @@ export function ProjectsPanel({ base, projects, refresh, solo }: { base: string;
 			setBusy(false);
 		}
 	};
-	const resume = async (p: PanelProject) => {
-		setBusy(true);
-		setErr("");
-		try {
-			await api(`${base}/projects/${p.id}/resume`, { method: "POST" });
-			await refresh();
-			if (ended) void loadEnded();
-		} catch (e) {
-			setErr((e as Error).message);
-		} finally {
-			setBusy(false);
-		}
+	const stop = async (p: PanelProject) => {
+		if (await ask({ title: `停下项目「${p.title}」？`, body: solo ? "我手上正在做的活会停下，进度保留。" : "这个项目下正在做的任务会暂停，进度保留；想继续就在群里跟管理者说。", ok: "停下", danger: true })) await updateProject(p, "stop");
 	};
 	return (
 		<>
@@ -170,6 +159,11 @@ export function ProjectsPanel({ base, projects, refresh, solo }: { base: string;
 									<button className="pa-btn sm" disabled={busy} onClick={() => void stop(p)} data-testid="room-project-stop">停下这个项目</button>
 								</div>
 							)}
+							{solo && p.status === "proposed" && (
+								<div className="flex justify-end">
+									<button className="pa-btn sm" disabled={busy} onClick={() => void updateProject(p, "dismiss")} data-testid="room-project-dismiss">先不做</button>
+								</div>
+							)}
 						</div>
 					))}
 					{err ? <p className="pa-work-error" role="alert">{err}</p> : null}
@@ -184,7 +178,7 @@ export function ProjectsPanel({ base, projects, refresh, solo }: { base: string;
 									<div key={p.id} className="pa-project-ended" data-testid="room-project-ended-item" data-status={p.status}>
 										<div className="flex items-start justify-between gap-2">
 											<b>{p.title}<small className="ml-1.5 font-normal">{PROJECT_STATUS[p.status]}{p.endedAt ? ` · ${fmtTime(p.endedAt)}` : ""}</small></b>
-											{p.status === "stopped" && !solo ? <button className="pa-btn sm ghost shrink-0" disabled={busy} onClick={() => void resume(p)} data-testid="room-project-resume">接着做</button> : null}
+											{p.status === "stopped" && !solo ? <button className="pa-btn sm ghost shrink-0" disabled={busy} onClick={() => void updateProject(p, "resume")} data-testid="room-project-resume">接着做</button> : null}
 										</div>
 										{p.summary && <span className="text-mut">{p.summary}</span>}
 										{p.status === "stopped" && p.progress ? <ProjectProgressView progress={p.progress} noTasks={solo} /> : null}
