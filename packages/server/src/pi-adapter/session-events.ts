@@ -2,7 +2,8 @@
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { subscribeNativeTools, type NativeToolEvent } from "./cli-models/session-context.ts";
 // 仅在事件回调里调用这两个函数；index 转出本模块时不会读取尚未初始化的绑定。
-import { messageText, modelErrorMessage } from "./index.ts";
+import { messageText } from "./session-fork.ts";
+import { modelErrorMessage } from "./models-registry.ts";
 import { isAbortedMessage } from "./run-result.ts";
 export type { NativeToolEvent } from "./cli-models/session-context.ts";
 

@@ -25,6 +25,10 @@ import { bus } from "./bus.ts";
 import { db, now, uid } from "./db.ts";
 import { parseWhen } from "./proactive.ts";
 import { subagentEventGuidance } from "./subagent-supervision.ts";
+import { isSafeRepo, runGithubRun, type GithubRunRef, type ProviderState, type WaitProviderRunner } from "./task-wait-github.ts";
+import { claimSubagentWake, generationFromWakeKey, markSubagentWakeDelivered, releaseSubagentWake, subagentWakeGeneration, wakeClaimKey } from "./task-wait-wake-claims.ts";
+export { isSafeRepo, runGithubRun, type GithubRunRef, type ProviderState, type WaitProviderRunner } from "./task-wait-github.ts";
+export { claimSubagentWake, markSubagentWakeDelivered, releaseSubagentWake, subagentWakeGeneration, wakeClaimKey, WAKE_CLAIM_TTL_MS, type WakeOwner, type WakeClaimResult } from "./task-wait-wake-claims.ts";
 
 export type WaitTargetKind = "task" | "subagent" | "github_run" | "due";
 export type WaitStatus = "waiting" | "fired" | "cancelled";
@@ -117,78 +121,6 @@ CREATE INDEX IF NOT EXISTS task_waits_due ON task_waits(status, next_check_at);
 // 索引依赖新增列，必须在旧表补列后创建。
 db.exec("CREATE INDEX IF NOT EXISTS task_waits_delivery ON task_waits(status, delivery_status, next_delivery_at)");
 
-// 子代理终态唤醒的单 owner claim：notify 与 task_wait 两条路径共抢一个持久 owner，
-// 抢到的人投递，另一条路径让位；投递失败释放，另一条路径补位。
-db.exec(`CREATE TABLE IF NOT EXISTS subagent_wake_claims (
- wake_key TEXT PRIMARY KEY, subagent_id TEXT NOT NULL, agent_id TEXT NOT NULL, conversation_id TEXT,
- generation INTEGER NOT NULL, owner TEXT NOT NULL, owner_ref TEXT, status TEXT NOT NULL,
- instance TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS subagent_wake_claims_sub ON subagent_wake_claims(subagent_id, agent_id, status);
-`);
-
-// ---------------------------------------------------------------- provider（固定、安全的外部检查）
-export interface GithubRunRef { repo: string; runId?: number; branch?: string }
-export interface ProviderState {
-	state: "pending" | "completed" | "unknown";
-	conclusion?: string | null;
-	title?: string;
-	url?: string;
-	detail?: string;
-}
-export type WaitProviderRunner = (ref: GithubRunRef) => Promise<ProviderState>;
-
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-export const isSafeRepo = (s: string) => REPO_RE.test(s);
-const isSafeRunId = (n: unknown): n is number => Number.isInteger(n) && (n as number) > 0 && (n as number) < 1e15;
-const isSafeBranch = (s: string) => /^[A-Za-z0-9_.\/-]{1,120}$/.test(s);
-
-function ghHeaders(): Record<string, string> {
-	const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-	return { Accept: "application/vnd.github+json", "User-Agent": "pi-assistant", "X-GitHub-Api-Version": "2022-11-28", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-}
-interface GhRun { status?: string; conclusion?: string | null; display_title?: string; html_url?: string; head_branch?: string }
-const mapRun = (r: GhRun): ProviderState => ({ state: r.status === "completed" ? "completed" : "pending", conclusion: r.conclusion ?? null, title: r.display_title, url: r.html_url, detail: r.head_branch ? `分支 ${r.head_branch}` : undefined });
-
-const bodyMessage = (s: string): string => {
-	try {
-		const m = (JSON.parse(s) as { message?: string }).message;
-		if (m) return m.slice(0, 200);
-	} catch {
-		// 不是 JSON 就当纯文本
-	}
-	return s ? s.slice(0, 200) : "";
-};
-/** 把 GitHub 的限流 / 认证失败翻译成用户能看懂的提示；绝不回显 token。 */
-function githubError(status: number, remaining: string | null, reset: string | null, body: string): Error {
-	const hint = bodyMessage(body);
-	const resetAt = reset && /^\d+$/.test(reset) ? new Date(Number(reset) * 1000).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : null;
-	if (status === 401) return new Error(`GitHub 认证失败（token 无效或已过期）${hint ? `：${hint}` : ""}。请检查 GITHUB_TOKEN/GH_TOKEN。`);
-	if (status === 429 || (status === 403 && remaining === "0")) return new Error(`GitHub 接口限流（${remaining === "0" ? "配额已用完" : "请求过多"}${resetAt ? `，约 ${resetAt} 重置` : ""}）；匿名访问公开仓库只有每小时 60 次，配 GITHUB_TOKEN/GH_TOKEN 可提高限额。`);
-	if (status === 403) return new Error(`GitHub 拒绝访问（403）${hint ? `：${hint}` : ""}；私有仓库需要有效 token，或该 token 没有 actions:read 权限。`);
-	return new Error(`GitHub API ${status}${hint ? `：${hint}` : ""}`);
-}
-
-/**
- * 内置的 GitHub Actions run 检查：只请求**固定**的 api.github.com 端点，owner/repo、run id、分支先校验；
- * 不执行任何用户提供的命令 / eval 回调。公开仓库免登录；私有仓库用**进程已有的** GITHUB_TOKEN / GH_TOKEN（只读）。
- * 不读取凭据文件、不打印 token；限流 / 认证失败会给出明确提示，交由等待的 `last_error` 记录，不会静默。
- */
-export async function runGithubRun(ref: GithubRunRef): Promise<ProviderState> {
-	if (!isSafeRepo(ref.repo)) throw new Error("仓库格式应为 owner/repo");
-	if (ref.runId !== undefined && !isSafeRunId(ref.runId)) throw new Error("run_id 应为正整数");
-	if (ref.branch !== undefined && !isSafeBranch(ref.branch)) throw new Error("分支名包含不允许的字符");
-	const url = ref.runId !== undefined
-		? `https://api.github.com/repos/${ref.repo}/actions/runs/${ref.runId}`
-		: `https://api.github.com/repos/${ref.repo}/actions/runs?per_page=1${ref.branch ? `&branch=${encodeURIComponent(ref.branch)}` : ""}`;
-	const res = await fetch(url, { headers: ghHeaders(), signal: AbortSignal.timeout(15_000) });
-	if (!res.ok) throw githubError(res.status, res.headers.get("x-ratelimit-remaining"), res.headers.get("x-ratelimit-reset"), await res.text().catch(() => ""));
-	const data = (await res.json()) as GhRun & { workflow_runs?: GhRun[] };
-	const r = ref.runId !== undefined ? data : data.workflow_runs?.[0];
-	if (!r) return { state: "unknown", detail: "没有找到对应的 workflow run" };
-	return mapRun(r);
-}
-
 let providerRunner: WaitProviderRunner = runGithubRun;
 export function setWaitProviderRunner(fn: WaitProviderRunner) { providerRunner = fn; }
 export function resetWaitProviderRunner() { providerRunner = runGithubRun; }
@@ -249,70 +181,6 @@ export function subagentWakeOwner(subagentId: string, agentId: string, conversat
 	return pending ? "pending" : "none";
 }
 
-// ---------------------------------------------------------------- 终态唤醒单 owner claim
-/**
- * subagent notify（`deliverSubagentEvents`）与 task_wait 终态唤醒是两条独立路径，过去各自只做一次
- * check-then-act：notify 判定「没有等待」后就异步投递，等待随后才登记/触发，于是同一次子代理终态会被
- * 唤醒两次（多花一次模型回合）。这里用一条**持久**的 claim 做单一 owner：
- *  - key 维度 = 子代理 + 助理 + 对话 + 终态代际（`subagents.finished_at`），跨对话 / 跨代际互不干扰；
- *  - 谁先原子抢到谁负责投递，另一条路径让位；
- *  - 投递成功记 `delivered`（这一代终态只唤醒一次）；投递失败 `release`，另一条路径补位（终态不丢）；
- *  - 进程重启后 instance 变化，旧 instance 的 claim 视为过期可接管；另有 TTL 兜底。
- * 不承诺崩溃窗口内的 exactly-once（崩溃前可能已经投递过一次），但正常并发下只唤醒一次模型。
- */
-export const WAKE_CLAIM_TTL_MS = 30 * 60_000;
-const INSTANCE = uid("inst");
-export type WakeOwner = "notify" | "wait";
-export type WakeClaimResult = "won" | "owned" | "delivered" | "yield";
-interface WakeClaimRow { wake_key: string; owner: string; owner_ref: string | null; status: string; instance: string; updated_at: number }
-
-export const wakeClaimKey = (subagentId: string, agentId: string, conversationId: string | null, generation: number) => `${subagentId}|${agentId}|${conversationId ?? ""}|${generation}`;
-/** 从 claim key 取回代际（id 里不含 `|`）；用于补投时沿用登记当时的代际，不因后来续聊而错位。 */
-const generationFromWakeKey = (key: string): number => {
-	const i = key.lastIndexOf("|");
-	return i < 0 ? 0 : Number(key.slice(i + 1)) || 0;
-};
-const getWakeClaim = (key: string) => db.prepare("SELECT * FROM subagent_wake_claims WHERE wake_key = ?").get(key) as WakeClaimRow | undefined;
-
-/** 当前子代理的终态代际：每次结束（含续聊后再次结束）都是新的一代；未结束为 0。 */
-export function subagentWakeGeneration(subagentId: string): number {
-	const r = db.prepare("SELECT finished_at FROM subagents WHERE id = ?").get(subagentId) as { finished_at: number | null } | undefined;
-	return r?.finished_at ?? 0;
-}
-
-/**
- * 原子抢 / 续 claim。`won` / `owned` = 由你投递；`delivered` = 已由（任一机制）投递过，别重复唤醒；
- * `yield` = 另一机制持有，先让位（它失败会 release，下一 tick 再抢）。
- */
-export function claimSubagentWake(subagentId: string, agentId: string, conversationId: string | null, generation: number, owner: WakeOwner, ownerRef: string, t = now()): WakeClaimResult {
-	const key = wakeClaimKey(subagentId, agentId, conversationId, generation);
-	const inserted = db.prepare("INSERT OR IGNORE INTO subagent_wake_claims(wake_key, subagent_id, agent_id, conversation_id, generation, owner, owner_ref, status, instance, created_at, updated_at) VALUES(?,?,?,?,?,?,?,'claimed',?,?,?)").run(key, subagentId, agentId, conversationId, generation, owner, ownerRef, INSTANCE, t, t).changes;
-	const row = getWakeClaim(key);
-	if (!row) return "yield";
-	if (row.status === "delivered") return "delivered";
-	if (inserted) return "won";
-	if (row.owner === owner) {
-		db.prepare("UPDATE subagent_wake_claims SET owner_ref = ?, instance = ?, updated_at = ? WHERE wake_key = ?").run(ownerRef, INSTANCE, t, key);
-		return "owned";
-	}
-	// 别的 owner：跨 instance（崩溃重启）或超时未落地 → 接管；同 instance 的并发 → 让位
-	if (row.instance !== INSTANCE || t - row.updated_at > WAKE_CLAIM_TTL_MS) {
-		const n = db.prepare("UPDATE subagent_wake_claims SET owner = ?, owner_ref = ?, status = 'claimed', instance = ?, updated_at = ? WHERE wake_key = ? AND status = 'claimed' AND instance = ? AND updated_at = ?").run(owner, ownerRef, INSTANCE, t, key, row.instance, row.updated_at).changes;
-		if (n) return "won";
-		const again = getWakeClaim(key);
-		if (again?.status === "delivered") return "delivered";
-		if (again?.owner === owner) return "owned";
-	}
-	return "yield";
-}
-export function markSubagentWakeDelivered(key: string, owner: WakeOwner, t = now()) {
-	db.prepare("UPDATE subagent_wake_claims SET status = 'delivered', updated_at = ? WHERE wake_key = ? AND owner = ?").run(t, key, owner);
-}
-export function releaseSubagentWake(key: string, owner: WakeOwner) {
-	db.prepare("DELETE FROM subagent_wake_claims WHERE wake_key = ? AND owner = ? AND status = 'claimed'").run(key, owner);
-}
-
-/** 登记一次等待（同一个会话对同一个目标只留一条 waiting，避免重复等待重复唤醒）。 */
 export function registerWait(agentId: string, conversationId: string | null, input: RegisterWaitInput): TaskWait {
 	const reason = (input.reason ?? "").trim();
 	if (!reason) throw new Error("请说明在等什么、唤醒后要做什么");

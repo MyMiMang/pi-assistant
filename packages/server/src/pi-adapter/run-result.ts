@@ -1,4 +1,8 @@
-import { INTERJECTION_PREFIX, messageText, modelErrorMessage, type AgentSession } from "./index.ts";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { messageText } from "./session-fork.ts";
+import { modelErrorMessage } from "./models-registry.ts";
+
+export const INTERJECTION_PREFIX = "（你工作时用户发来的新消息）";
 
 /** 一条 assistant 消息的内容里有没有用户看得见的东西（正文 / 思考 / 工具调用）。 */
 function hasVisibleContent(content: unknown): boolean {

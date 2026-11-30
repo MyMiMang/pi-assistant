@@ -39,7 +39,7 @@ test("真实 SDK 十轮保前缀；跨水位只在结算持久化，原档和续
     if (e.message.role !== "assistant" || e.message.stopReason !== "stop" || !workingContextPlan(e.context.contextEntries, m.contextWindow).edits.length) return;
     const wire = e.context.llmMessages;
     const reply = wire.findLast(v=>v.role==="assistant");
-    if (reply) sync=makeSyncEntry("synthetic-native","same",wire,reply);
+    if (reply) sync ??= makeSyncEntry("synthetic-native","same",wire,reply);
    });
   }},
  ]});
@@ -66,15 +66,26 @@ test("真实 SDK 十轮保前缀；跨水位只在结算持久化，原档和续
  // Each completion protects its own tool group. Subsequent settlements archive older groups in batches.
  payload="合".repeat(6_000);
  for(let i=10;i<34 && !sync;i++) await run(i);
+ assert.ok(sync,"归档前的回复已作为锚点捕获");
+ const firstArchive=convertToLlm(session.sessionManager.buildSessionProjection().messages);
+ assert.equal(planTurn(sync,"same",[...firstArchive,{role:"user",content:"下一轮",timestamp:1}]).mode,"resume");
+ for(let i=captured.length;i<34;i++) await run(i);
  const branch=session.sessionManager.getBranch(), projected=session.sessionManager.buildSessionProjection();
  assert.equal(editsAtTurnEnd,0);assert.ok(branch.some(e=>e.type==="context_edit"));
  for(const e of branch) if(before.has(e.id)) {assert.equal(JSON.stringify(e),before.get(e.id));before.delete(e.id);}
  assert.equal(before.size,0);
  const disk=readFileSync(session.sessionFile!,"utf8");assert.match(disk,/"type":"context_edit"/);assert.ok(disk.includes(payload));
- const wire=convertToLlm(projected.messages);
- assert.ok(sync,"归档前的回复已作为锚点捕获");
- const next=planTurn(sync,"same",[...wire,{role:"user",content:"下一轮",timestamp:1}]);
- assert.equal(next.mode,"resume");
+ const longResults=branch.filter(e=>e.type==="message" && e.message.role==="toolResult" && e.message.content.some(b=>b.type==="text" && b.text===payload));
+ assert.equal(longResults.length,24);
+ for(const e of longResults) {
+  assert.equal(e.type,"message");
+  const block=readHistoryRecord(branch,{entry_id:e.id,limit:8000}).content[0];
+  assert.equal(block.type,"text");
+  assert.equal(JSON.parse(block.text).record,JSON.stringify(e.message));
+ }
+ const originalBytes=Buffer.byteLength(JSON.stringify(branch.flatMap(e=>e.type==="message"?[e.message]:[])));
+ const projectedBytes=Buffer.byteLength(JSON.stringify(projected.messages));
+ assert.ok(projectedBytes<originalBytes);
  const archived = branch.find(e=>e.type==="context_edit" && e.replacement===null);
  assert.ok(archived?.type==="context_edit");
  const expected=readHistoryRecord(branch,{entry_id:archived.targetId,offset:0,limit:8000});
@@ -88,10 +99,10 @@ test("真实 SDK 十轮保前缀；跨水位只在结算持久化，原档和续
  await promptSession(session,"尝试两种写入路径");
  assert.deepEqual(approvals.sort(),["bash","write"]);
  assert.ok(session.sessionManager.getBranch().filter(e=>e.type==="message" && e.message.role==="toolResult" && ["bash","write"].includes(e.message.toolName) && e.message.isError).length===2);
- dynamic="<active_projects>第一轮合成状态</active_projects>";
+ dynamic="<active_projects>第一轮合成状态</active_projects><memory>本轮合成记忆甲</memory>";
  const capture=(ctx:{messages:unknown[]})=>sends.push(JSON.stringify(ctx.messages));
  const system=session.systemPrompt;
- faux.setResponses([ctx=>{capture(ctx); dynamic="<active_projects>下一轮合成状态</active_projects>";return fauxAssistantMessage([fauxToolCall("fixture_read",{})]);},ctx=>{capture(ctx);return fauxAssistantMessage("完成");}]);
+ faux.setResponses([ctx=>{capture(ctx); dynamic="<active_projects>下一轮合成状态</active_projects><memory>本轮合成记忆乙</memory>";return fauxAssistantMessage([fauxToolCall("fixture_read",{})]);},ctx=>{capture(ctx);return fauxAssistantMessage("完成");}]);
  await promptSession(session,"转录原文一");
  faux.setResponses([ctx=>{capture(ctx);return fauxAssistantMessage("完成");}]);
  await promptSession(session,"转录原文二");
@@ -103,5 +114,9 @@ test("真实 SDK 十轮保前缀；跨水位只在结算持久化，原档和续
  assert.match(sends[2],/<turn_context>.*下一轮合成状态.*转录原文二/);
  assert.doesNotMatch(sends[2],/第一轮合成状态/);
  assert.equal(session.systemPrompt,system);
+ assert.match(sends[0],/本轮合成记忆甲/);
+ assert.match(sends[2],/本轮合成记忆乙/);
+ assert.doesNotMatch(system,/合成记忆|合成状态/);
+ if(process.env.PIA_CORE_ARCH_BENCHMARK) console.log(`STAGE4_CONTEXT ${JSON.stringify({systemBytes:Buffer.byteLength(system),byteMatchPercent:100,dynamicRequests:sends.length,largeTurns:longResults.length,originalBytes,projectedBytes,historyMatches:longResults.length})}`);
  assert.doesNotMatch(readFileSync(session.sessionFile!,"utf8"),/<turn_context>|合成状态/);
 });

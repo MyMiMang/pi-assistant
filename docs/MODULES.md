@@ -124,6 +124,8 @@
 | `guard.ts` | 硬性保护路径上下文 |
 | `pi-adapter/` | Pi SDK 唯一入口：index（会话/模型）、bg-shell（同名 bash：跑满 5 秒转后台；job_output / job_stop；结果 steer 进这一轮或开新一轮）、queue-recall（撤回排队中的插话：同一同步块里 peek → clearQueue → 原对象按原顺序排回）、session-tools（续接对话时补新扩展工具、已加载资源）、custom-providers（自定义中转）、relay-protocols（按模型识别协议与路径）、model-limits、fast-mode、mock-provider + mock-room-provider（群聊部分）、mcp-protocol（pi-mcp 协议类型 / 常量转出，给 cli-agents/tool-bridge 用）、compat.json（兼容基线）、`cli-models/`（把本机编程命令行当模型渠道，**四家（claude / codex / antigravity / opencode）共用一套骨架**：`channel-core.ts` 的 `createCliChannel(backend, store)` 管 `streamSimple` 入口 / 事件队列 / SegmentBuilder 收尾 / abort / 工具交回 Pi 后同一轮续接 / 对照表续用 / 对不上或续用失败就重开 / 单次请求 / 三个钩子；每家只实现 `CliBackend`：`label`、`composite`（续用指纹）、`launch`（启动并发首条输入，失败抛中文错误）、`resume`（交插话 + 回填工具结果）、`abort`、`step`（原生事件 → `Step`：content / usage / responded / tool_use / finish / fail）、`isResumeFailure`、可选 `release` / `dispose`；`provider.ts` 的 `registerCliProvider`（注册样板，cost 恒 0）、`thinkingMapOf`（思考档位 → Pi 的 thinkingLevelMap，codex / claude 共用）、`describeCliError`（报错中文说明）、`CLI_PROVIDER_IDS`（用量不按名字猜价）；`claude-code.ts` / `codex.ts` / `antigravity.ts` 各是一份 `CliBackend` + 注册入口（antigravity：每个 Pi 会话一个长驻 agy 进程池、模型家族 + 思考强度拼完整 id、插话附在工具结果后面，实验性）；`acp.ts` 是**通用 ACP 后端**（`createAcpChannel(AcpChannelConfig, deps)`：每个 Pi 会话一个长驻 ACP 命令行进程、系统提示 / 工具集变了弃用旧进程再 `session/resume`、模型和思考强度会话级切换、插话附在工具结果后面、用量只有最后一次调用的；每家命令行只给一份配置，不再手写 `CliBackend`），`opencode.ts` 是 OpenCode 的那份配置（Pi 渠道 id 叫 `opencode-cli`，因为 Pi 自带同名的 Zen 密钥渠道）+ 模型注册（名字标明 Zen 免费 / 按量、Go 套餐、其他 provider）；`process-pool.ts`（antigravity 和 ACP 共用：`ProcessPool` 每会话一个长驻进程的池、`resolveToolResults` 回填工具结果并把插话附在最后一个结果后、`releaseProc` 收尾）；convert 纯逻辑：`compactToolResult` 历史工具结果头尾压缩、`renderTranscript` 历史技能正文省略、`renderFreshInput` 可选字符预算从最早历史淘汰且保留当前输入（Antigravity backend 为 60000，planTurn 重开与失败重试共用）；Pi 内容 ↔ claude / codex / agy 输入 / 历史渲染 / 思考强度映射 / 同一轮续接判断 / `toolsPromptComposite`（codex 和 agy 共用的续用指纹）/ `blocksToPlainText` / `blocksToAcpPrompt`（统一内容块 → ACP 的 text / image）；sync-map 跨轮续用对照表 + 最后已见消息的时间戳/内容锚点 + 小 JSON 文件；segment 把事件拼成 Pi 的助理消息和事件流；event-queue 事件队列）；方案 docs/design/cli-models.md） |
 | `pi-packages.ts` | Pi 扩展包（npm/git/本地） |
+| `pi-adapter/models-registry.ts`、`pi-adapter/session-fork.ts` | 模型 / 凭据 / 登录 / 分类器，与会话分支 / 消息读取；均由 `pi-adapter/index.ts` 保持原入口 |
+| `scripts/core-arch-benchmark.sh`、`test/core-arch-benchmark.test.ts` | 复用隔离 Mock、假 CLI 和工作视图专项测试，汇总四阶段回归证据 |
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
@@ -173,12 +175,12 @@
 | `subagent-models.ts` | 帮手的模型候选池、思考强度与 Fast 设置读写（从 subagents.ts 拆出） |
 | `helper-scope.ts` | 群里的帮手：角色范围说明（代表谁、职责、不归它管的角色，下一层继承）、别的成员列帮手只给概况、点名查才给完整过程、群里人人能看的帮手概况、上一层收下一层结果 |
 | `subagent-resume-info.ts` | 帮手行 + 能否续跑的摘要（subagent_list / 接口用，从 subagents.ts 拆出） |
-| `task-waits.ts` | 任务等待调度 |
+| `task-waits.ts`、`task-wait-github.ts`、`task-wait-wake-claims.ts` | 等待调度、GitHub Actions 状态与错误翻译、帮手终态唤醒认领；原接口由 `task-waits.ts` 转发 |
 | `work-items.ts` | 长期任务入口（只做 re-export） |
 | `work-items/` | 长期任务：store（表/摘要/看板分组/boardDigest）、guard（看板分组、重复指纹等纯逻辑）、deps（任务依赖：解析 after/编号或名字、防环 wouldCycle、哪些下游可以自动开始 readyDependents、取消时标受阻的下游）、ports（RoomPort：群聊和任务之间唯一接口）、exec（在负责人自己的会话里执行、提交、重复卡点检测、交接单+文件拼进下游执行提示）、watch（停滞检测、上报管理者/用户、等你决定）、actions（新建/编辑（含 after/stage）/改派/暂停/全部暂停等动作、reopenWorkItem 负责人被点名时可重开自己的任务）、launch（launch 开始一次执行、retryLimitReached、前置核验通过后下游自动开始 advanceDependents / 放行暂缓的 startReleased）、verify（核验：通过 / 退回 / 这条路走不通）、lifecycle（成员移出 / 删群时任务的衔接 onRoomWorkEvent）、rework（resumeWithNote 带着回答接着做、reworkByOwner 负责人重做自己的成果）、upstream（上游重新通过核验后把新版本交给下游：在跑的插话、已完成的叫醒管理者）、correction（群里纠正任务的上下文）、tools（管理者/成员/执行会话的 work_* 工具） |
 | `bg-jobs.ts` | 长命令转后台的纯逻辑：5 秒门槛、作业缓冲（末尾 128KB）、30 分钟上限、按所有者整批结束、withBackground 包 BashOperations |
 | `recall.ts` | 撤回还没送达的消息的统一入口（单聊走 pi-adapter/queue-recall.ts，群走 rooms/recall.ts），撤回后消息改 system + meta.recalled；e2e `e2e/bg-recall-ui.mjs`（长命令转后台 + 撤回，独立脚本 `node e2e/bg-recall-ui.mjs`，不在 run.mjs 的步骤里） |
-| `proactive.ts` | 主动性引擎（配置、巡检调度、situation、提醒卡片、跟进） |
+| `proactive.ts`、`proactive-policy.ts` | 主动巡检、群跟进及稳定入口；策略模块负责等级、时间窗口、预算和提醒投递 |
 | `proactive-rules.ts` | 主动做事的纯逻辑：模式 auto / trial / off、「可以放心做的事」规则清单、研判校验 judgeRules、放行 gate（明确交代 / 已有事情里能帮上 helpful / 命中规则）、提示词里「做事 vs 打扰」advanceRules（决策 0025） |
 | `proactive-judge.ts` | proactive_advance 的研判入口：模式、规则校验、放行或转提醒、记判断；试运行卡片「就这么做」confirmTrial /「这类以后别做」vetoTrial |
 | `proactive-advance.ts` | 主动推进：单聊 advanceConversation（队列、持久记录、停止、恢复）、群里 advanceRoom |
