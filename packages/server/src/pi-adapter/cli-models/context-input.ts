@@ -28,19 +28,15 @@ export function summaryMessageOf(messages: readonly Message[]): { text: string; 
 
 /** 用户原始输入保留图片；期间其他模型的回答和工具按共用转录规则渲染。 */
 export function renderDelta(messages: readonly Message[], summarized = false): ClaudeBlock[] {
-	const blocks: ClaudeBlock[] = [];
-	if (summarized) blocks.push({ type: "text", text: "期间的摘要及后续对话：" });
-	let history: Message[] = [];
-	const flush = () => {
-		if (history.length) blocks.push({ type: "text", text: `你不在时的对话：\n\n${renderTranscript(history)}` });
-		history = [];
-	};
-	for (const m of messages) {
-		if (m.role === "user") { flush(); blocks.push(...userContentToClaude(m.content)); }
-		else if (m.role !== "system") history.push(m);
-	}
-	flush();
-	return blocks;
+	const conversation = messages.filter(m => m.role !== "system");
+	const lastHistory = conversation.findLastIndex(m => m.role !== "user");
+	const split = Math.max(lastHistory + 1, summarized ? 1 : 0);
+	const history = conversation.slice(0, split);
+	const current = conversation.slice(split).flatMap(m => m.role === "user" ? userContentToClaude(m.content) : []);
+	if (!history.length) return current;
+	const heading = summarized ? "期间的摘要及后续对话：\n\n" : "";
+	const boundary = current.length ? "\n\n以下是用户的新消息：" : "";
+	return [{ type: "text", text: `${heading}以下是你不在时由其他模型/引擎完成的对话记录（已执行完成，请承接上下文、不要重复执行已完成的步骤）：\n\n${renderTranscript(history)}${boundary}` }, ...current];
 }
 
 export const inputChars = (blocks: readonly ClaudeBlock[]): number => blocks.reduce((n, b) => n + (b.type === "text" ? String(b.text).length : "[图片]".length), 0);

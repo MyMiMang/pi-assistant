@@ -28,9 +28,21 @@ test("锚点保留时不要求前缀一致，补发别的模型的回答、工�
  const plan = planTurn(entry, "stable", [user("前缀已变"), reply, ...delta]);
  assert.equal(plan.mode, "resume");
  const text = JSON.stringify(plan.input);
- assert.match(text, /你不在时的对话/);
+ assert.match(text, /其他模型\/引擎完成的对话记录.*不要重复执行/);
+ assert.match(text, /用户：中转问题.*参数.*结果.*以下是用户的新消息.*切回/);
  assert.match(text, /参数/); assert.match(text, /结果/); assert.match(text, /切回/);
  assert.doesNotMatch(text, /工具原来的回答|前缀已变|旧问题/);
+});
+
+test("跨引擎转录保留回查索引，当前消息保留图片；普通续用不加前缀", () => {
+ const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
+ const current: Message = { role: "user", timestamp: 8, content: [{ type: "text", text: "最新消息" }, image] };
+ const ordinary = planTurn(entry, "stable", [reply, current]);
+ const archived = { ...reply, timestamp: 7, content: [{ type: "text", text: "归档请用 history_read #abc123" }] } as Message;
+ const switched = planTurn(entry, "stable", [reply, user("期间用户要求", 6), archived, current]);
+ assert.deepEqual(ordinary.input.map(b => b.type), ["text", "image"]);
+ assert.match(JSON.stringify(switched.input[0]), /期间用户要求.*history_read #abc123.*以下是用户的新消息/);
+ assert.deepEqual(switched.input.slice(1), ordinary.input);
 });
 
 test("锚点被整理进摘要后续用原对话，补摘要和摘要后的消息", () => {

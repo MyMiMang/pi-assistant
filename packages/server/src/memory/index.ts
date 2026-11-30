@@ -15,6 +15,7 @@
 import { config } from "../config.ts";
 import { db, getSetting } from "../db.ts";
 import { basicMemory } from "./basic.ts";
+import { DEFAULT_MEMORY_BUDGET, HELPER_MEMORY_BUDGET, extractRecallTerms, selectContextMemory } from "./context-select.ts";
 import { hindsightMemory } from "./hindsight/provider.ts";
 import type { MemoryExport, MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
 
@@ -317,52 +318,24 @@ export const memory = {
 	},
 
 	/** 本轮注入给模型的记忆块 */
-	async context(agentId: string, conversationId: string | null, prompt: string, budgetChars = 6000, opts?: { taskId?: string | null; parent?: boolean }): Promise<string> {
+	async context(agentId: string, conversationId: string | null, prompt: string, budgetChars?: number, opts?: { taskId?: string | null; parent?: boolean }): Promise<string> {
 		const p = providerFor(agentId);
-		const ctx = readCtx(conversationId, opts);
-		const all = await memory.list(agentId, conversationId, undefined, opts);
-		const vis = all.filter((i) => memoryVisible(i, ctx));
-		// 明确记下的事实按作用域筛选（别的对话/任务的记忆不会混进来）；草稿单独标注，不混进长期事实
-		const facts = vis.filter((i) => i.kind === "fact" && i.status !== "draft");
-		const drafts = vis.filter((i) => i.status === "draft");
-		const insights: string[] = [];
-		if (p.capabilities.mentalModels && p.bootContext)
-			for (const bank of [USER_BANK, agentBank(agentId)]) {
-				await ready(p, bank, agentId);
-				const b = (await p.bootContext(bank).catch(() => "")).trim();
-				if (b) insights.push(...b.split("\n"));
-			}
-		const notes = vis.filter((i) => i.kind === "note" && i.status !== "draft");
-		const logs = vis.filter((i) => i.kind === "experience" && i.status !== "draft" && Date.now() - Date.parse(i.createdAt) < 3 * DAY).slice(0, 15);
-		const seen = new Set([...facts, ...drafts, ...notes, ...logs].map((x) => x.id));
+		const { parent, taskId } = readCtx(conversationId, opts);
 		const q = recallQuery(prompt);
-		const related = q ? (await memory.recall(agentId, conversationId, q, 5, opts)).filter((i) => !seen.has(i.id)) : [];
-		const day = (t: string | number) => new Date(t).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
-		const line = (i: ScopedItem) => `- [${i.id}] (${i.scope}${i.status === "draft" ? "/草稿待核验" : ""}) ${i.text}`;
-		const parts: string[] = [];
-		let used = 0;
-		const add = (title: string, lines: string[]) => {
-			const keep: string[] = [];
-			for (const l of lines) {
-				if (used + l.length > budgetChars) break;
-				used += l.length;
-				keep.push(l);
-			}
-			if (keep.length) parts.push(`## ${title}\n${keep.join("\n")}`);
-		};
-		add("关于用户与长期事实", facts.map(line));
-		add("自动整理出的认识", insights);
-		// 父视角只给草稿入口/计数，不把草稿全文塞进每轮 prompt；子代理视角可读自己的任务草稿
-		if (ctx.parent) {
-			const pending = drafts.length;
-			if (pending) add("待核验的任务草稿", [`- 有 ${pending} 条帮手/后台草稿待核验（用 memory_review 查看并晋升，不要直接当成事实）`]);
-		} else {
-			add("本任务草稿（未核验）", drafts.map(line));
-		}
-		add("短期便签", notes.map((i) => `${line(i)}${i.expiresAt ? `（${day(i.expiresAt)} 到期）` : ""}`));
-		add("最近几天的日志", logs.map((i) => `- [${i.id}] ${day(i.createdAt)} ${i.text}`));
-		add("可能相关的较早记忆", related.map(line));
-		return parts.join("\n\n");
+		const terms = extractRecallTerms(q);
+		const boot = p.capabilities.mentalModels && p.bootContext?.bind(p);
+		const [visible, related, insights] = await Promise.all([
+			memory.list(agentId, conversationId, undefined, opts),
+			terms.length ? memory.recall(agentId, conversationId, q, 20, opts) : [],
+			boot ? Promise.all([agentBank(agentId), USER_BANK].map(async bank => {
+				await ready(p, bank, agentId);
+				return boot(bank).catch(() => "");
+			})) : [],
+		]);
+		return selectContextMemory({ visible, related: related.filter(i => terms.some(term => i.text.toLowerCase().includes(term))),
+			insights: insights.flatMap(text => text.trim().split("\n").filter(Boolean)),
+			budget: budgetChars ?? (taskId ? HELPER_MEMORY_BUDGET : DEFAULT_MEMORY_BUDGET), parent, helper: !!taskId, taskId,
+		});
 	},
 
 	async forget(agentId: string, id: string, ctx: WriteContext = {}) {

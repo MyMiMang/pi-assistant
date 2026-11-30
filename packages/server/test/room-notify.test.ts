@@ -245,7 +245,7 @@ test("交付之后（决策 0022）：用户本人在项目期间的原话 + 交
 		assert.match(compacted[0].instructions!, /不要写成进行中或待确认[\s\S]*「写报告」：已交付[\s\S]*答应过用户但还没做的事/, "整理时交代每个项目的真实状态");
 		assert.match(compacted[0].instructions!, /用户在群里说过的话[\s\S]*- 口味清淡一点，不要辣/, "整理时附上用户原话，偏好不靠模型自己去翻");
 		assert.ok(!compacted[0].instructions!.includes("多放辣"), "其他助理的话不算");
-		assert.match(rooms.roomRules(room.id, "nm").join("\n"), /已交付的项目（以这里为准[^）]*）：「写报告」/, "群规则写明已交付的项目，旧总结过时以这里为准");
+		assert.match(rooms.roomProjectContext(room.id, "nm"), /已交付的项目（以这里为准[^）]*）：「写报告」/, "群规则写明已交付的项目，旧总结过时以这里为准");
 		// 整理期间群里来新消息：下一轮等整理做完再开始
 		const n = prompts.length;
 		rooms.postUserMessage(room.id, "再问一句");

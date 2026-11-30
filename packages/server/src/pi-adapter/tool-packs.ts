@@ -1,0 +1,83 @@
+import { createToolSearchExtension, type ExtensionAPI, type ExtensionFactory, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { setTimeout as delay } from "node:timers/promises";
+
+const packNames = ["browser", "hostpc", "computer", "automation", "skills", "email", "wechat", "image_gen"] as const;
+type Pack = typeof packNames[number];
+const guides: Record<Pack, string> = {
+ browser: "助理浏览器：先读页面结构再操作；页面变化后重读元素编号。提交、上传、付款等照常审批，登录与验证码交用户。",
+ hostpc: "用户电脑：先用列表核对窗口，再读目标结构，只在结构不可用时看截图。网页优先用已授权的浏览器接口。一个任务用同一会话，结束释放。系统授权和登录交用户，不改安全设置，不通过命令绕过暂停或审批。",
+ computer: "助理电脑：未开机先用 computer_open。先读窗口结构再操作；缺少可读结构时再截图核对。提交、上传、付款等照常审批，登录交用户。",
+ automation: "按约定的时间安排跟进；重复执行用定时任务。有结果的持久等待用 task_wait，不要用循环轮询。",
+ skills: "先查重。仅在用户同意后新增、替换或删除技能，遵守现有确认。",
+ email: "发送前先写草稿，核对收件人和附件，经审批再发送。",
+ wechat: "只打开用户授权的个人微信操作入口，登录交用户处理。",
+ image_gen: "仅按用户要求生成或修改图片；不要在只问文字问题时调用。",
+};
+export function toolPackOf(name: string): Pack | undefined {
+ if (/^browser_/.test(name)) return "browser";
+ if (/^(hostpc_|mcp__hostpc__)/.test(name)) return "hostpc";
+ if (/^(computer_|mcp__computer__|request_handoff$)/.test(name)) return "computer";
+ if (/^(routine_|followup_|task_wait)/.test(name)) return "automation";
+ if (/^skill_(search|save|propose|delete)$/.test(name)) return "skills";
+ if (/^email_/.test(name)) return "email";
+ if (name === "wechat_open") return "wechat";
+ if (name === "generate_image") return "image_gen";
+}
+
+/** Change declaration, not implementation or authorization. Only wrap host-owned factories. */
+export function deferPackTools(factory: ExtensionFactory, helper = false): ExtensionFactory {
+ return pi => factory(new Proxy(pi, {
+  get(target, key) {
+   if (key === "registerTool") return (tool: ToolDefinition) => {
+    const pack = toolPackOf(tool.name);
+    if (helper && (pack === "automation" || /^(skill_propose|skill_delete|memory_review)$/.test(tool.name))) return;
+    target.registerTool(tool.exposure === undefined && pack && tool.name !== "computer_open" ? { ...tool, exposure: "deferred", defaultActive: false } : tool);
+   };
+   if (key === "registerMcpServer") return ((name, config) => target.registerMcpServer(name, name === "hostpc" || name === "computer" ? { ...config, exposure: "deferred" } : config)) satisfies ExtensionAPI["registerMcpServer"];
+   const value = Reflect.get(target,key,target);
+   return typeof value === "function" ? value.bind(target) : value;
+  },
+ }));
+}
+
+export function toolPacksExtension(packs: readonly Pack[] = [], needs: readonly string[] = []): ExtensionFactory {
+ return async pi => {
+  // Capture the public SDK search definition so query uses its BM25 implementation.
+  let search: ToolDefinition | undefined;
+  await createToolSearchExtension()(new Proxy(pi,{ get(target,key) { return key === "registerTool" ? (tool: ToolDefinition) => {search = tool;} : Reflect.get(target,key,target); } }));
+  const select = (requested: readonly Pack[], available = pi.getAllTools()) => {
+   const active = new Set(pi.getActiveTools());
+   for (const tool of available) {
+    const pack = toolPackOf(tool.name);
+    if (tool.exposure === "deferred" && pack && requested.includes(pack)) active.add(tool.name);
+   }
+   pi.setActiveTools([...active]);
+  };
+  const initial = packs.filter(p => needs.includes(p));
+  if (initial.length) pi.on("before_agent_start", () => select(initial));
+  pi.registerTool({
+   name:"activate_tools", label:"启用能力", exposure:"model-only", reachesTools:()=>"all",
+   description:`按需启用能力。可用能力包：${packs.length ? packs.map(p=>`${p}（${guides[p].split("。")[0]}）`).join("；") : "无"}。用 query 搜索其他已配置的延迟工具；启用不代表操作已获批准。`,
+   parameters:Type.Object({packs:Type.Optional(Type.Array(Type.String(),{maxItems:8})),query:Type.Optional(Type.String({maxLength:500}))}),
+   async execute(id, params, signal, update, ctx) {
+    const requested = [...new Set(params.packs ?? [])].filter((p): p is Pack => packs.includes(p as Pack));
+    const deadline = Date.now() + 8000;
+    let available = pi.getAllTools();
+    while (requested.some(p => (p === "hostpc" || p === "computer") && !available.some(t => t.exposure === "deferred" && t.name.startsWith(`mcp__${p}__`))) && Date.now() < deadline) {
+     if (requested.includes("computer") && available.some(t=>t.name==="computer_open") && !requested.includes("hostpc")) break;
+     await delay(100, undefined, {signal});
+     available = pi.getAllTools();
+    }
+    if (requested.length) select(requested, available);
+    const found = params.query?.trim() && search ? await search.execute(id,{query:params.query},signal,update,ctx) : undefined;
+    const text = requested.map(p => {
+     const enabled = pi.getActiveTools().filter(name=>toolPackOf(name)===p);
+     return enabled.length ? `${p}：${enabled.join("、")}\n${guides[p]}` : `${p} 暂不可用或未连接。`;
+    });
+    if (found) for (const item of found.content) if (item.type === "text") text.push(item.text);
+    return {content:[{type:"text",text:text.join("\n\n") || "未找到已配置的能力。"}], details:undefined};
+   },
+  });
+ };
+}

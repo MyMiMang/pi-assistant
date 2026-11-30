@@ -10,6 +10,7 @@ import { config } from "../src/config.ts";
 import { createPiSession, disposeSession, PiModels, promptSession, Type, type AgentSession } from "../src/pi-adapter/index.ts";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import { readHistoryRecord, workingContextPlan } from "../src/pi-adapter/working-context.ts";
+import { turnContextExtension } from "../src/pi-adapter/turn-context.ts";
 import { workingContextExtension } from "../src/pi-adapter/working-context-extension.ts";
 import { makeSyncEntry, planTurn } from "../src/pi-adapter/cli-models/sync-map.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
@@ -25,8 +26,11 @@ test("真实 SDK 十轮保前缀；跨水位只在结算持久化，原档和续
  const cwd=join(config.workspaceRoot,"working-context-session");mkdirSync(cwd,{recursive:true});
  const captured:string[][]=[]; let payload="短结果", editsAtTurnEnd=0, sync: ReturnType<typeof makeSyncEntry> | undefined;
  const approvals: string[] = [];
+ let dynamic = "";
+ const sends: string[] = [];
  const open = (history = true, sessionFile?: string, tools?: string[]) => createPiSession({models,cwd,agentDir:join(cwd,"agent"),sessionDir:join(cwd,"sessions"),sessionFile,model:{provider,id},systemPromptAppend:[],tools,minimalExtensions:true,extensions:[
   ...(history ? [{name:"working-context",factory:workingContextExtension}] : []),
+  {name:"turn-context",factory:turnContextExtension([()=>dynamic])},
   {name:"approval",factory:approvalExtension({workspace:cwd,trusted:name=>name==="fixture_read",request:async r=>{approvals.push(r.toolName);return {approved:false};}})},
   {name:"test-tools",factory:pi=>{
    pi.registerTool({name:"fixture_read",label:"test",description:"local synthetic result",parameters:Type.Object({}),execute:async()=>({content:[{type:"text",text:payload}],details:undefined})});
@@ -84,4 +88,20 @@ test("真实 SDK 十轮保前缀；跨水位只在结算持久化，原档和续
  await promptSession(session,"尝试两种写入路径");
  assert.deepEqual(approvals.sort(),["bash","write"]);
  assert.ok(session.sessionManager.getBranch().filter(e=>e.type==="message" && e.message.role==="toolResult" && ["bash","write"].includes(e.message.toolName) && e.message.isError).length===2);
+ dynamic="<active_projects>第一轮合成状态</active_projects>";
+ const capture=(ctx:{messages:unknown[]})=>sends.push(JSON.stringify(ctx.messages));
+ const system=session.systemPrompt;
+ faux.setResponses([ctx=>{capture(ctx); dynamic="<active_projects>下一轮合成状态</active_projects>";return fauxAssistantMessage([fauxToolCall("fixture_read",{})]);},ctx=>{capture(ctx);return fauxAssistantMessage("完成");}]);
+ await promptSession(session,"转录原文一");
+ faux.setResponses([ctx=>{capture(ctx);return fauxAssistantMessage("完成");}]);
+ await promptSession(session,"转录原文二");
+ assert.equal(sends.length,3);
+ for(const input of sends.slice(0,2)) {
+  assert.match(input,/<turn_context>.*第一轮合成状态.*转录原文一/);
+  assert.doesNotMatch(input,/下一轮合成状态/);
+ }
+ assert.match(sends[2],/<turn_context>.*下一轮合成状态.*转录原文二/);
+ assert.doesNotMatch(sends[2],/第一轮合成状态/);
+ assert.equal(session.systemPrompt,system);
+ assert.doesNotMatch(readFileSync(session.sessionFile!,"utf8"),/<turn_context>|合成状态/);
 });

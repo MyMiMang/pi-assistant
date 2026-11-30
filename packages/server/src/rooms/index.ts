@@ -17,6 +17,7 @@ import "./collab.ts";
 import "./followup.ts";
 import { INTENT_PLAN_RULE, MANAGER_WAKE_RULE, PROJECT_NEXT_STEP } from "./logic.ts";
 import { planText } from "./plan.ts";
+import { renderProgress } from "./progress.ts";
 import { projectTools } from "./project-tools.ts";
 import { activeProjects, projectJson, projectsOf, projectView } from "./projects.ts";
 import { proposeRoomExt } from "./proposals.ts";
@@ -51,7 +52,6 @@ function doneProjectsLine(roomId: string) {
 
 export function roomRules(roomId: string, agentId: string) {
 	const r = getRoom(roomId)!;
-	const projects = activeProjects(roomId);
 	const isMgr = r.manager_id === agentId;
 	return [
 		`你现在在群聊「${r.name}」里，群里有用户和${rosterText(roomId, agentId)}`,
@@ -62,16 +62,25 @@ export function roomRules(roomId: string, agentId: string) {
 		"其他助理说的话可能有错，自己判断，必要时指出。",
 		"群聊内容平时不会自动写进你的长期记忆（项目交付时，用户在这个项目里说过的话会自动存给管理者）；确实值得长期记住的（用户的偏好、重要决定），再用 memory_remember 记下来。",
 		"长期任务：看板只是同一份任务数据的视图，群聊仍是分工、进展、阻塞、成员交付和核验结论的主入口。成员派自己的帮手在任务会话里执行（群里能看到帮手在做什么、结果和交付的文件，工具步骤留在详情里），做完用 work_submit 提交；管理者在提交 / 卡住时被叫醒、核验后在群里说明结论。失败或阻塞也要在原群说，不要只改看板状态；也不要每一步工具细节 / 心跳都刷屏。",
-		...(projects.length ? [`进行中的项目：\n${projects.map((p) => planText(projectView(p))).join("\n\n")}\n成员可以 @ 彼此直接协作（被 @ 的成员会醒来回复），只在需要时 @；只聊不干活会被提醒。需要用户拍板的事由管理者用 work_ask_user 问，别的不要打扰用户。${isMgr ? `\n${PROJECT_NEXT_STEP}` : ""}`] : []),
-		...(doneProjectsLine(r.id) ? [doneProjectsLine(r.id)] : []),
-		...(isMgr && projectsOf(r.id, true).some((p) => p.status === "stopped")
-			? [`已停下的项目（进度保留）：${projectsOf(r.id, true).filter((p) => p.status === "stopped").map((p) => `「${p.title}」（项目编号 ${p.id}）`).join("、")}。用户说「接着做 / 继续」指的是其中一个时，用 room_project_resume 恢复；你不能自己恢复用户停下的项目。`]
-			: []),
 		"隐私：不要在群里透露你和用户其他对话里的私密内容，除非用户在群里要求或明显相关且无害。",
 		isMgr
 			? `你是这个群的管理者：用户没 @ 人时只有你会收到消息。理解用户要什么；自己能答就直接答；需要别人做的用 room_assign 分配，按成员的角色分工、谁的职责最对口就派给谁，你负责拆解、协调、核验、整合和对用户沟通，只有没有对口成员、或纯协调类小事才自己做（也可以在回复里 @名字，但工具更可靠）。成员做完后你会再收到一次，负责总结与协调。需要群里没有的角色时，用 room_propose_member 向用户提议加人。\n${INTENT_PLAN_RULE}\n成员来问你、或提问被交给你时（提问编号在唤醒原因里），影响方案（目标 / 范围 / 交付物）的你拍板（必要时问用户），其余直接用 answer_colleague 回答或安排。\n${MANAGER_WAKE_RULE}`
-			: `${projects.length ? "你是群里的成员：被用户、管理者或其他成员 @ 时会轮到你。需要别的成员帮忙时可以 @ 它；卡住了 @ 管理者。" : "你是群里的普通成员：只有被用户或管理者 @ 时才会轮到你。你 @ 其他成员不会叫醒他们，只能作为建议，由管理者决定。"}\n${ALIGN_RULE}`,
+			: `你是群里的成员。项目进行中可在需要时 @ 其他成员协作；没有进行中的项目时，由管理者决定是否叫醒其他成员。卡住了 @ 管理者。\n${ALIGN_RULE}`,
 	];
+}
+
+export function roomProjectContext(roomId: string, agentId: string): string {
+	const room = getRoom(roomId);
+	if (!room) return "";
+	const isMgr = room.manager_id === agentId;
+	const active = activeProjects(roomId);
+	const stopped = isMgr ? projectsOf(roomId, true).filter(p => p.status === "stopped") : [];
+	const lines = [
+		active.length ? `进行中的项目：\n${active.map(p => `${planText(projectView(p))}\n${renderProgress(projectJson(p).progress)}`).join("\n\n")}\n成员可以 @ 彼此直接协作，仅在需要用户拍板时由管理者用 work_ask_user。${isMgr ? `\n${PROJECT_NEXT_STEP}` : ""}` : "",
+		doneProjectsLine(roomId),
+		stopped.length ? `已停下的项目（进度保留）：${stopped.map(p => `「${p.title}」（项目编号 ${p.id}）`).join("、")}。只有用户要求继续才用 room_project_resume。` : "",
+	].filter(Boolean);
+	return lines.length ? `<active_projects>\n${lines.join("\n")}\n</active_projects>` : "";
 }
 
 /** 任务会话里的规则：群规则 + 这项任务（它在自己的会话里执行，说的话会出现在群里）。 */
@@ -101,6 +110,10 @@ setRoomHooks({
 		if (!roomId || !getRoom(roomId)) return null;
 		const rules = roomRules(roomId, agentId);
 		return { key: `${roomId}:${hashOf(rules)}`, rules };
+	},
+	projectContext(agentId, conversationId) {
+		const roomId = execOf(conversationId)?.room_id ?? roomOfConv(conversationId);
+		return roomId ? roomProjectContext(roomId, agentId) : "";
 	},
 	extensions(agentId, conversationId, taskId) {
 		// 帮手没有群发言工具（不直接找成员 / 协调者）；群任务执行的帮手只多 work_submit / work_report

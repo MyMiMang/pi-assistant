@@ -130,6 +130,8 @@
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；已删除备用模型选择与重试，兼容 Codex 登录协议 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生执行能力、字符容量和已观察的线路 token 限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算边界批量归档、超大旧历史临时投影、当前分支按 ID 回查原文 |
+| `pi-adapter/tool-packs.ts` | 按组延迟声明宿主工具、复用 SDK 搜索、沿用注册权限并在激活后提示使用守则 |
+| `pi-adapter/turn-context.ts` | 将动态提供者的回合快照附到起始消息的发送视图，不改系统提示和原始记录 |
 | `pi-adapter/compaction-tail.ts` | 整理前后按持久化尾部核验，AGY 按实际文字和图片占位核验；保护最终用户入口和完整工具组，只从原始分支附加已成功配对的文件事实 |
 | `pi-adapter/compaction-checkpoint.ts`、`test/compaction-checkpoint.test.ts` | Pi 公开 custom entry 保存逐段摘要；线路/重点/历史前缀校验、重开续跑、取消与失败不提交半成品 |
 | `test/compaction-fallback.test.ts`、`test/bind-session-compaction.test.ts` | 五种 API 共用整理 hook 的失败续跑、切换失效与通知故障保护；持久进度卡更新及操作/对话隔离 |
@@ -154,7 +156,7 @@
 | `managed-weights/` | 模型权重校验 |
 | `local-asr/` | 本地语音识别（可选模块，用户显式安装）：目录、下载、运行、流式 |
 | `voice/` | 语音识别来源与接口 |
-| `memory/` | 记忆：basic（SQLite + FTS）、index（选择后端）、types、`hindsight/`（sidecar 安装启动、provider 账本与同步队列、settings 三模型） |
+| `memory/` | 记忆：basic（SQLite + FTS）、context-select（中文分词与分层回合配额）、index（选择后端）、types、`hindsight/`（sidecar 安装启动、provider 账本与同步队列、settings 三模型） |
 | `skills.ts` | 技能库（Pi Agent Skills）；内置技能在 `packages/server/skills/<名字>/SKILL.md`（只读，要在助理上显式启用；`team-onboarding` 是「全能培训师」模板用的组建团队与入职强化） |
 | `skill-assignments.ts` | 每个助理启用哪些技能（唯一事实来源） |
 | `skill-scope.ts` | 技能有效选集（唯一实现） |

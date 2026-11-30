@@ -23,6 +23,7 @@ import { memoryExtension, type MemoryHost } from "@pi-assistant/ext-memory";
 import { skillsExtension, type SkillsHost } from "@pi-assistant/ext-skills";
 import { config } from "../src/config.ts";
 import { abortSession, createPiSession, disposeSession, injectContext, PiModels, promptSession, subscribeSession, triggerHidden, Type, type AgentEvent, type ExtensionAPI } from "../src/pi-adapter/index.ts";
+import { turnContextExtension } from "../src/pi-adapter/turn-context.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
 const PROVIDER = "faux-boot";
@@ -79,7 +80,6 @@ async function newSession(name: string, opts: { waiterMs?: number } = {}) {
 	const ws = join(config.workspaceRoot, name);
 	mkdirSync(ws, { recursive: true });
 	const memory: MemoryHost = {
-		context: async (q) => (hosts.queries.push(q), `## 关于用户与长期事实\n- [m1] (user/fact) ${MARKER}`),
 		remember: async () => ({ id: "m1" }),
 		recall: async () => [],
 		forget: async () => true,
@@ -106,6 +106,7 @@ async function newSession(name: string, opts: { waiterMs?: number } = {}) {
 		systemPromptAppend: ["你是测试助理。"],
 		extensions: [
 			{ name: "memory", factory: memoryExtension(memory) },
+			{ name: "turn-context", factory: turnContextExtension([q => (hosts.queries.push(q), `<memory>${MARKER}</memory>`)]) },
 			{ name: "skills", factory: skillsExtension(skills) },
 			...(opts.waiterMs ? [{ name: "waiter", factory: waiterExtension(opts.waiterMs) }] : []),
 		],
@@ -117,18 +118,18 @@ const settle = async (session: { isStreaming: boolean }) => {
 	for (let i = 0; i < 400 && session.isStreaming; i++) await sleep(25);
 };
 
-test("triggerHidden 唤醒回合：bootContext 注入到模型系统提示，但 context 收到空 query（不做本轮召回）", async () => {
+test("triggerHidden 唤醒回合：bootContext 注入到本轮消息，但 context 收到空 query（不做本轮召回）", async () => {
 	steps.length = 0;
 	const { session, hosts } = await newSession("boot-hidden");
 	await promptSession(session, "你好呀");
 	await settle(session);
 	assert.deepEqual(hosts.queries, ["你好呀"], "用户回合用原话召回");
-	assert.ok(steps.at(-1)!.systemPrompt.includes(MARKER), "用户回合也注入了记忆块");
+	assert.ok(steps.at(-1)!.transcript.includes(MARKER), "用户回合也注入了记忆块");
 
 	await triggerHidden(session, "proactive", "到点提醒：该喝水了");
 	await settle(session);
 	assert.equal(hosts.queries.at(-1), "", "唤醒回合传空 query（没有用户原话，不做本轮召回）");
-	assert.ok(steps.at(-1)!.systemPrompt.includes(MARKER), "唤醒回合模型照样收到 bootContext / 已记事实");
+	assert.ok(steps.at(-1)!.transcript.includes(MARKER), "唤醒回合模型照样收到 bootContext / 已记事实");
 	assert.match(steps.at(-1)!.transcript, /到点提醒：该喝水了/, "唤醒内容确实进了上下文");
 	await disposeSession(session);
 });
@@ -142,7 +143,7 @@ test("一轮内工具调用后的下一步 systemPrompt 不变；context 一轮�
 	const turnSteps = steps.slice();
 	assert.ok(turnSteps.length >= 2, `期望至少两步（工具前 / 工具后），实际 ${turnSteps.length}`);
 	assert.equal(turnSteps[0].systemPrompt, turnSteps[1].systemPrompt, "工具调用后的 systemPrompt 与首步一致");
-	assert.ok(turnSteps.every((s) => s.systemPrompt.includes(MARKER)), "每步都带着记忆块");
+	assert.ok(turnSteps.every(s => s.transcript.includes(MARKER) && !s.systemPrompt.includes(MARKER)), "每步带回合记忆，不污染系统提示");
 	await disposeSession(session);
 });
 

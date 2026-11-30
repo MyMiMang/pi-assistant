@@ -175,7 +175,7 @@ test("管理者规则文字：永远带来意判断规则（立项 / 确认 / �
 	assert.ok(rooms.roomRules(room.id, "cm").join("\n").includes(logic.INTENT_PLAN_RULE), "管理者永远带来意判断规则");
 	assert.ok(!rooms.roomRules(room.id, "ca").join("\n").includes(logic.INTENT_PLAN_RULE), "成员没有");
 	openProject(room.id, "写报告", "三节齐全", "manager");
-	assert.ok(rooms.roomRules(room.id, "cm").join("\n").includes(logic.PROJECT_NEXT_STEP), "项目进行中管理者带接着推进规则");
+	assert.ok(rooms.roomProjectContext(room.id, "cm").includes(logic.PROJECT_NEXT_STEP), "项目进行中管理者带接着推进规则");
 	await rooms.deleteRoom(room.id);
 });
 

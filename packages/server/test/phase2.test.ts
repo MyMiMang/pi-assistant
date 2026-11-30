@@ -40,7 +40,9 @@ test("记忆：作用域（共享用户 / 助理 / 对话）与中文检索", as
 	// 对话级只在该对话可见
 	const other = createConversation("a1").id;
 	assert.ok(!(await memory.context("a1", other, "")).includes("秋天的诗"));
-	assert.ok((await memory.context("a1", conv, "")).includes("秋天的诗"));
+	assert.ok(!(await memory.context("a1", conv, "")).includes("秋天的诗"));
+	assert.ok((await memory.context("a1", conv, "秋天")).includes("秋天的诗"));
+	assert.ok(!(await memory.context("a1", other, "秋天")).includes("秋天的诗"));
 	// 中文子串检索（trigram）+ 短词 LIKE 回退
 	assert.ok((await memory.recall("a2", null, "住在上海")).some((m) => m.text.includes("邓邓")));
 	assert.ok((await memory.recall("a1", conv, "周报")).some((m) => m.scope === "agent"));

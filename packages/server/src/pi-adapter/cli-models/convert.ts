@@ -76,12 +76,12 @@ function compactToolResult(text: string): string {
 }
 
 /** 历史渲染成文字，给新开 CLI 会话当前输入之前的前文。 */
-export function renderTranscript(messages: readonly Message[]): string {
+export function renderTranscript(messages: readonly Message[], preserveToolResults = false): string {
 	const lines: string[] = [];
 	for (const m of messages) {
 		if (m.role === "user") lines.push(`用户：${textOf(m.content).replace(/(<skill\b[^>]*>)[\s\S]*?<\/skill>/g, "$1（技能正文已省略，需要时读 location 里的文件）</skill>")}`);
 		else if (m.role === "assistant") lines.push(`助理：${assistantText(m)}`);
-		else if (m.role === "toolResult") lines.push(`[工具 ${m.toolName} 的结果${m.isError ? "（出错）" : ""}：${compactToolResult(textOf(m.content))}]`);
+		else if (m.role === "toolResult") lines.push(`[工具 ${m.toolName} 的结果${m.isError ? "（出错）" : ""}：${preserveToolResults ? textOf(m.content) : compactToolResult(textOf(m.content))}]`);
 	}
 	return lines.join("\n\n");
 }
@@ -90,7 +90,7 @@ export function renderTranscript(messages: readonly Message[]): string {
  * 新开会话时送给 claude 的第一条消息：最后一个助理 / 工具结果之后的用户消息是「这次的输入」（保留文字和图片原样），
  * 在它前面的全部历史渲染成文字。上下文以工具结果结尾（没有活着的进程可以续接）时，补一句让它接着做。
  */
-export function renderFreshInput(messages: readonly Message[], maxChars?: number): ClaudeBlock[] {
+export function renderFreshInput(messages: readonly Message[], maxChars?: number, preserveToolResults = false): ClaudeBlock[] {
 	const conv = conversationOf(messages);
 	let tail = conv.length;
 	while (tail > 0 && conv[tail - 1].role === "user") tail--;
@@ -99,7 +99,7 @@ export function renderFreshInput(messages: readonly Message[], maxChars?: number
 	const blocks = current.flatMap((m) => userContentToClaude(m.content));
 	if (!history.length) return blocks.length ? blocks : [{ type: "text", text: "（空）" }];
 	const resume = current.length ? "以下是用户的新消息：" : "（上面的工具已经执行完，请根据结果接着完成任务。）";
-	const lines = history.map((m) => renderTranscript([m]));
+	const lines = history.map((m) => renderTranscript([m], preserveToolResults));
 	const currentChars = blocks.reduce((n, b) => n + (b.type === "text" ? String(b.text).length : "[图片]".length), 0);
 	let omitted = 0;
 	let remainingChars = lines.reduce((n, line) => n + line.length, 0);

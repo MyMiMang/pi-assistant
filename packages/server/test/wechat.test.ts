@@ -20,7 +20,7 @@ test("个人微信开关与风险确认", async () => {
 	await assert.rejects(wx.ensurePackage("mips"), /不支持这个架构/);
 });
 
-test("wechat 扩展：系统提示 + 打开工具", async () => {
+test("wechat 扩展：打开工具返回指南，不改系统提示", async () => {
 	let hook: ((e: { systemPrompt: string }) => Promise<{ systemPrompt: string }>) | null = null;
 	let tool: { execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> } | null = null;
 	const progress: string[] = [];
@@ -28,9 +28,9 @@ test("wechat 扩展：系统提示 + 打开工具", async () => {
 		on: (_n: string, h: never) => (hook = h),
 		registerTool: (t: never) => (tool = t),
 	} as never);
-	const r = await hook!({ systemPrompt: "基础" });
-	assert.match(r.systemPrompt, /^基础[\s\S]*你自己的微信号[\s\S]*request_handoff[\s\S]*先征得用户同意/);
+	assert.equal(hook, null);
 	const out = await tool!.execute("x", {}, undefined, (u: { content: { text: string }[] }) => progress.push(u.content[0].text));
 	assert.match(out.content[0].text, /已打开.*request_handoff/);
+	assert.match(out.content[0].text, /你自己的微信号[\s\S]*request_handoff[\s\S]*先征得用户同意/);
 	assert.deepEqual(progress, ["正在下载微信…"]);
 });

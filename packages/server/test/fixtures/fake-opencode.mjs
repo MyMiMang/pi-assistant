@@ -182,10 +182,10 @@ async function prompt(sessionId, blocks) {
 		return finish(sessionId, cancelled ? "cancelled" : "end_turn");
 	}
 	const client = s.mcp;
-	if (scenario === "one-tool" || scenario === "bash-approval") {
+	if (["one-tool", "bash-approval", "stage2-pack"].includes(scenario)) {
 		update(sessionId, { sessionUpdate: "agent_thought_chunk", messageId: "m0", content: { type: "text", text: "需要调用工具" } });
 		await say(sessionId, "我来查一下。");
-		const [name, args] = scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
+		const [name, args] = scenario === "stage2-pack" ? (await import("./pack-step.mjs")).packStep(text, s.tools) : scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
 		announce(sessionId, name, 0);
 		const r = await client.call(name, args);
 		await say(sessionId, `got:${textOfResult(r)}`);

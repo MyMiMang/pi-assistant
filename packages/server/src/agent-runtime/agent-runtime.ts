@@ -3,7 +3,7 @@ import { createAgentSession } from "./agent-session.ts";
 import { listSubagents, stopAgentSubagents, stopConversationSubagents, isLiveSubagent, agentFast } from "../subagents.ts";
 import { cancelWaitsForConversation } from "../task-waits.ts";
 import { imageKey } from "../image-gen/index.ts";
-import { tierOf, hostAllowedFor, hostNeedsApps, hostPaused, hostSettings, hostStatus } from "../host-control.ts";
+import { tierOf, hostAllowedFor, hostNeedsApps, hostSettings } from "../host-control.ts";
 import { wechatAllowed } from "../wechat.ts";
 import { accountsFor } from "../email.ts";
 import { cancelAdvances, drainAdvances, listAdvances } from "../proactive-advance.ts";
@@ -32,13 +32,13 @@ import { computerFor, desktopStatus } from "../desktop.ts";
 import { type AgentRow, getAgent, setAgentStatus } from "./rows.ts";
 import { roomHooks } from "./room-hooks.ts";
 import { bindSession } from "./bind-session.ts";
-import { chatPlanRules } from "../chat-projects/rules.ts";
+import { CHAT_PLAN_RULE, isChatConversation } from "../chat-projects/rules.ts";
 import { BG_NOTE_TYPE, killConversationJobs, takeInterruptedNote } from "./bg-wiring.ts";
 import { sendBgResult } from "../pi-adapter/bg-shell.ts";
 
-/** 会话缓存键里的“本机操作”部分：开关、清单、档位、暂停、守护进程状态变化都会重建会话（权限本身仍每次调用动态求值） */
+/** 仅配置变化重建会话；暂停和驱动状态由工具调用时重新检查。 */
 const hostKey = (agentId: string) =>
-	hostAllowedFor(agentId) ? `${hostSettings().approvedHash}:${tierOf(agentId)}:${hostPaused() ? "paused" : hostStatus().daemon.state === "off" || hostStatus().daemon.state === "error" ? "down" : "up"}` : hostNeedsApps(agentId) ? "needs-apps" : "off";
+	hostAllowedFor(agentId) ? `${hostSettings().approvedHash}:${tierOf(agentId)}` : hostNeedsApps(agentId) ? "needs-apps" : "off";
 
 export class AgentRuntime {
 	session: AgentSession | null = null;
@@ -169,9 +169,8 @@ export class AgentRuntime {
 		const thinking = this.thinkingFor(a);
 		// 模型 / 思考强度不在 key 里：用 session.setModel / setThinkingLevel 原地切换，不重建会话
 		const room = roomHooks?.info(this.id, this.conversationId) ?? null;
-		// 单聊：大事走方案的规则 + 这个对话里的项目方案 / 进度（群聊对话没有这一段）
-		const chat = room ? null : chatPlanRules(this.conversationId);
-		const key = `${a.name}|${a.persona}|room:${room?.key ?? "-"}|plan:${chat?.key ?? "-"}|desk:${desk}|pc:${computerFor(this.id)}|skills:${skillsVersion()}|assign:${assignmentsVersion()}|mcp:${mcpVersion()}|pkg:${packagesVersion()}|host:${hostKey(this.id)}|mail:${accountsFor(this.id).map((a) => a.id).join(",")}|wx:${wechatAllowed(this.id)}|img:${imageKey(this.id)}`;
+		const chatRules = !room && isChatConversation(this.conversationId) ? CHAT_PLAN_RULE : undefined;
+		const key = `${a.name}|${a.persona}|room:${room?.key ?? "-"}|desk:${desk}|pc:${computerFor(this.id)}|skills:${skillsVersion()}|assign:${assignmentsVersion()}|mcp:${mcpVersion()}|pkg:${packagesVersion()}|host:${hostKey(this.id)}|mail:${accountsFor(this.id).map((a) => a.id).join(",")}|wx:${wechatAllowed(this.id)}|img:${imageKey(this.id)}`;
 		if (this.session && this.modelKey === key) {
 			if (!isSessionBusy(this.session)) {
 				const s = this.session;
@@ -191,7 +190,7 @@ export class AgentRuntime {
 				parentSession: conversationForkParent(this.conversationId),
 				model,
 				thinking,
-				rules: room?.rules ?? chat?.rules,
+				rules: room?.rules ?? chatRules,
 				conversationId: this.conversationId,
 				taskId: null,
 				ext: { allowSpawn: true, actor: room ? "group" : this.conversationId === hiddenConversation(this.id) ? "background" : "main" },

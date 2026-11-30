@@ -11,7 +11,7 @@ import { checkPlan, normalizePlan } from "../rooms/plan.ts";
 import { PLAN_FIELDS } from "../rooms/plan-schema.ts";
 import { chatProjectView, confirmChatProject, finishChatProject, getChatProject, markStageDone, proposeChatPlan, userRepliedToCard } from "./store.ts";
 import { findStage } from "./progress.ts";
-import { isChatConversation } from "./rules.ts";
+import { CHAT_PLAN_GATE, isChatConversation } from "./rules.ts";
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: undefined });
 type Pi = { registerTool: (t: unknown) => void };
@@ -27,7 +27,7 @@ export function chatProjectTools(agentId: string, conversationId: string | null)
 		pi.registerTool({
 			name: "chat_plan",
 			label: "出方案卡",
-			description: "遇到真正多步骤的大事（要做较久、有明确交付物、要分几步）时，把想清楚的方案发给用户确认：不带 projectId 是新立项；带 projectId 且这个项目还在等确认是改方案（重新发卡）；带 projectId 且项目已在进行中是「进行中改方案」（写进草稿，用户重新确认后才生效）。小事和闲聊不要用。发出后这一轮就停下等用户，确认前不要开工。",
+			description: `${CHAT_PLAN_GATE} 不带 projectId 是新立项；带 projectId 仅用于用户要求重出已发方案，或确有超出原授权的方案变更需要确认。发卡后等用户确认。`,
 			parameters: Type.Object({
 				title: Type.String({ description: "项目名，不超过 40 字" }),
 				projectId: Type.Optional(Type.String({ description: "改已有项目的方案时填" })),

@@ -113,16 +113,17 @@ async function runTurn(threadId, turnId, input) {
 		tokenUsage(threadId, turnId);
 		return end(threadId, turnId);
 	}
-	if (["one-tool", "hang", "steer", "image-tool", "e2e-bash", "recovery-tool", "recovery-pending"].includes(sc)) {
+	if (["one-tool", "hang", "steer", "image-tool", "e2e-bash", "recovery-tool", "recovery-pending", "stage2-pack", "stage2-archive"].includes(sc)) {
 		await say(threadId, turnId, "msg_0", "我来调工具。");
 		const name = ["e2e-bash", "recovery-tool", "recovery-pending"].includes(sc) ? "bash" : (tools.find((x) => x.name === "echo") ? "echo" : tools[0]?.name ?? "echo");
 		const args = sc === "recovery-pending" ? { command: `i=0; while [ ! -f ${JSON.stringify(process.env.FAKE_CODEX_RELEASE)} ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; test "$i" -lt 100 && printf 'codex-late-%s-result\\n' synthetic` } : sc === "recovery-tool" ? { command: "printf 'codex-new-%s-result\\n' synthetic" } : sc === "e2e-bash" ? { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" } : { text: "hi" };
-		const res = await callTool(threadId, turnId, name, args, `call_${turnId}_1`);
+		const [tool, params] = sc === "stage2-pack" ? (await import("./pack-step.mjs")).packStep(user, tools) : [name, args];
+		const res = await callTool(threadId, turnId, tool, params, `call_${turnId}_1`);
 		if (sc === "recovery-pending") log({ method: "fixture/toolResult", threadId, turnId, receivedLateBody: resultText(res).includes("codex-late-synthetic-result"), success: res?.success });
 		tokenUsage(threadId, turnId);
 		if (interrupted()) return end(threadId, turnId, "interrupted");
 		const extra = steers.length ? ` steered:${steers.map((s) => textOfInput(s)).join("|")}` : "";
-		await say(threadId, turnId, "msg_1", `got:${resultText(res)}${extra}`);
+		await say(threadId, turnId, "msg_1", `got:${sc === "stage2-archive" ? "fixture payload stored" : resultText(res)}${extra}`);
 		tokenUsage(threadId, turnId);
 		return end(threadId, turnId);
 	}

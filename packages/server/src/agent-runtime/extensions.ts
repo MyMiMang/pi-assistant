@@ -54,6 +54,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { BRAND } from "@pi-assistant/shared";
 import { getAgent } from "./rows.ts";
 import { chatProjectTools } from "../chat-projects/tools.ts";
+import { chatProjectContext } from "../chat-projects/rules.ts";
+import { turnContextExtension } from "../pi-adapter/turn-context.ts";
+import { deferPackTools, toolPacksExtension } from "../pi-adapter/tool-packs.ts";
 import { roomHooks } from "./room-hooks.ts";
 import { pendingUpdates, maybeSuggest } from "./skill-suggest.ts";
 import { runtime } from "./agent-runtime.ts";
@@ -68,7 +71,7 @@ export function compactionModelSignal(agentId: string, conversationId: string | 
 	return compactionSelectionSignal(agentId, usesBackup || (!!a && runtime(agentId, conversationId).modelSelectionFor(a).usesDefault));
 }
 
-export async function extensionsFor(agentId: string, conversationId: string | null, taskId: string | null, opts: { allowSpawn: boolean; subagentId?: string; actor?: MemoryActor }) {
+export async function extensionsFor(agentId: string, conversationId: string | null, taskId: string | null, opts: { allowSpawn: boolean; subagentId?: string; actor?: MemoryActor; needs?: string[] }) {
 	// 记忆写入者身份：服务端按会话上下文注入，工具参数伪造不了（子代理→subagent、后台任务→background、主会话→main）
 	const memActor: MemoryActor = opts.actor ?? (opts.subagentId ? "subagent" : taskId ? "background" : "main");
 	const memTaskId = taskId ?? opts.subagentId ?? null;
@@ -88,6 +91,13 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	const bgOn = bgOwnerFor(agentId, conversationId, taskId, opts.subagentId);
 	const exts = [
 		{ name: "working-context", factory: workingContextExtension },
+		{ name: "turn-context", factory: turnContextExtension([
+			() => roomHooks?.projectContext(agentId, conversationId) || chatProjectContext(conversationId),
+			async prompt => {
+				const block = await memory.context(agentId, conversationId, prompt, undefined, { taskId: memTaskId, parent: memParent });
+				return block.trim() ? `<memory>\n以下是你记得的信息，可能过时；与用户当前说法冲突时以用户为准。方括号里是记忆 id。\n${block}\n</memory>` : "";
+			},
+		]) },
 		...(bgOn ? [{ name: "pia-bgjobs", factory: bgJobsExtension(bgOn) }] : []),
 		{ name: "pia-sandbox", factory: sandboxExtension({ workspace, mode, readOnlyRoots: skillPaths(), makeBashTool: (cwd, o) => makeBackgroundBashTool(cwd, o, bgOn), dockerOperations: mode === "docker" ? dockerOperations(agentId, workspace) : undefined, localOperations: mode === "docker" ? localBashOperations() : undefined, hostAccess: () => hostFileAccess(agentId) }) },
 		{
@@ -173,7 +183,6 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 		{
 			name: "pia-memory",
 			factory: memoryExtension({
-				context: (prompt) => memory.context(agentId, conversationId, prompt, 6000, { taskId: memTaskId, parent: memParent }),
 				remember: (i) => memory.remember(agentId, conversationId, { ...i, actor: memActor, taskId: memTaskId, subagentId: opts.subagentId, source: memParent ? "agent" : memActor }),
 				retainTurn: (t) => memory.retainTurn(agentId, conversationId, { ...t, actor: memActor, taskId: memTaskId }),
 				recall: async (q, limit) => (await memory.recall(agentId, conversationId, q, limit, { taskId: memTaskId, parent: memParent })).map((m) => ({ id: m.id, text: m.text, scope: m.scope, kind: m.kind, createdAt: m.createdAt, status: m.status })),
@@ -451,8 +460,18 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 		});
 	else if (hostNeedsApps(agentId)) exts.push({ name: "pia-hostpc-needs-apps", factory: ((pi: { on: (e: string, h: (ev: { systemPrompt: string }) => Promise<{ systemPrompt: string }>) => void }) => pi.on("before_agent_start", async (e) => ({ systemPrompt: `${e.systemPrompt}\n\n${HOST_NEEDS_APPS_PROMPT}` }))) as never });
 	// 配置了图片模型 → 挂 generate_image（image-gen/extension.ts）
-	exts.push(...imageExtensions(agentId, conversationId, taskId));
-	return exts;
+	const image = imageExtensions(agentId, conversationId, taskId);
+	exts.push(...image);
+	const names = new Set(exts.map(e => e.name));
+	const packs = toolPacksExtension([
+		"browser", "skills", ...(!opts.subagentId ? ["automation" as const] : []),
+		...(names.has("pia-hostpc") ? ["hostpc" as const] : []),
+		...(names.has("pia-computer") || names.has("pia-computer-launcher") ? ["computer" as const] : []),
+		...(names.has("pia-email") ? ["email" as const] : []),
+		...(names.has("pia-wechat") ? ["wechat" as const] : []),
+		...(image.length ? ["image_gen" as const] : []),
+	], opts.needs);
+	return [...exts.map(e => ({ ...e, factory: deferPackTools(e.factory, !!opts.subagentId) })), { name: "pia-tool-packs", factory: packs }];
 }
 
 /** 定时任务的人类可读说明（同时校验 cron） */

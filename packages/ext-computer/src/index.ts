@@ -379,10 +379,8 @@ export function computerExtension(host: ComputerHost) {
 			},
 		});
 		}
-		if (host_ && policy() !== "observe") pi.on("before_agent_start", async (event) => ({ systemPrompt: `${event.systemPrompt}\n\n${hostDesktopPrompt(policy())}\n\n${browserOn ? hostBrowserPrompt(host.hostFileAccess?.() ?? false) : HOST_BROWSER_BOUNDED_NOTE}` }));
 		if (!host_ && host.screens) {
 			const sc = host.screens;
-			pi.on("before_agent_start", async (event) => ({ systemPrompt: `${event.systemPrompt}\n\n${SHARED_COMPUTER_PROMPT}` }));
 			pi.registerTool({
 				name: "computer_screen",
 				label: "屏幕",
@@ -548,13 +546,14 @@ export function computerLauncherExtension(host: { start(): Promise<void>; comput
 				dbg("attached");
 				const ok = await waitForTools(pi, MCP_PREFIX, host.waitMs ?? 60_000);
 				dbg(`tools ok=${ok}`);
-				const names = pi.getAllTools().map((t) => t.name).filter((n) => n.startsWith(MCP_PREFIX) || n === "computer_screenshot");
+				const names = pi.getAllTools().filter(t => t.exposure !== "hidden" && (t.name.startsWith(MCP_PREFIX) || t.name.startsWith("computer_") || t.name === "request_handoff")).map(t => t.name);
+				if (ok) pi.setActiveTools([...new Set([...pi.getActiveTools(), ...names])]);
 				return {
 					content: [
 						{
 							type: "text" as const,
 							text: ok
-								? `助理电脑已经开机，桌面已就绪。电脑工具现在就能用（${names.slice(0, 12).join("、")}${names.length > 12 ? " 等" : ""}），直接继续完成用户的任务，不用等用户回复。`
+								? `助理电脑已经开机，桌面已就绪。电脑工具现在就能用（${names.slice(0, 12).join("、")}${names.length > 12 ? " 等" : ""}），直接继续完成用户的任务，不用等用户回复。先读窗口结构，缺少结构时看截图；登录和系统授权交用户。`
 								: "助理电脑已经开机，但电脑操作工具还没连上：先用 computer_screenshot 看屏幕；如果还不行，告诉用户稍后再试。",
 						},
 					],

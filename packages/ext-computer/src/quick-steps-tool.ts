@@ -267,7 +267,6 @@ export function registerQuickSteps(pi: ExtensionAPI, o: QuickStepsOptions): void
 	let current: QuickTarget | null = null;
 	const name = o.target === "host" ? "hostpc_quick_steps" : "computer_quick_steps";
 	const openName = o.target === "host" ? "hostpc_quick_open" : "computer_quick_open";
-	pi.on("before_agent_start", async (event) => ({ systemPrompt: `${event.systemPrompt}\n\n${quickStepsPrompt(name, openName)}` }));
 	pi.registerTool({
 		name,
 		label: "快速执行",

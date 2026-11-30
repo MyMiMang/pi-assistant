@@ -11,6 +11,10 @@ import { Hono } from "hono";
 import { normalizeContext, type AssistantMessage, type Message, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { convertToLlm, estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
 import { AGY_IMAGE_HINT, blocksToPlainText, renderFreshInput } from "../src/pi-adapter/cli-models/convert.ts";
+import { approvalExtension } from "@pi-assistant/ext-approval";
+import { deferPackTools, toolPacksExtension } from "../src/pi-adapter/tool-packs.ts";
+import { turnContextExtension } from "../src/pi-adapter/turn-context.ts";
+import { workingContextExtension } from "../src/pi-adapter/working-context-extension.ts";
 import type { CliChannel } from "../src/pi-adapter/cli-models/channel-core.ts";
 import { splitTurnMemory, withTurnMemory } from "../src/pi-adapter/cli-models/context-input.ts";
 import { listAgyModels, listOpencodeModels } from "../src/cli-agents/detect.ts";
@@ -23,6 +27,10 @@ import { applyModelSettings, createPiSession, defineTool, disposeSession, lastAs
 import type { Env } from "../src/routes/common.ts";
 import { mountToolBridgeRoutes } from "../src/routes/tool-bridge.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { db, now } from "../src/db.ts";
+import { createRoom, deleteRoom, roomProjectContext, roomRules } from "../src/rooms/index.ts";
+import { confirmProject, finishProject, proposePlan } from "../src/rooms/projects.ts";
+import { goalOnlyPlan } from "../src/rooms/plan.ts";
 
 test("四个编程工具来回切换：各自分段停止续跑、传递摘要和新请求、工具不重复执行", { timeout: 60_000 }, async t => {
 	const dataDir = mkdtempSync(join(tmpdir(), "pia-switch-session-"));
@@ -165,6 +173,91 @@ test("四个编程工具来回切换：各自分段停止续跑、传递摘要�
 			assert.match(stopped.errorMessage ?? "", /模型已切换/);
 			assert.equal(channel.liveCount(),0);
 		} finally { clearTimeout(deadline); if (name !== "codex") channel.disposeAll(); }
+	});
+	for (const target of targets) await t.test(`${target.label}：同轮激活 browser，重开承接原文并执行原审批`, async () => {
+		selectScenario("stage2-pack");
+		const attempted: string[] = [];
+		const packed = await createPiSession({ models, cwd:dataDir, agentDir:join(dataDir,"agent"), sessionDir:join(dataDir,"packed"),
+			model:target, systemPromptAppend:[], inMemorySession:true, minimalExtensions:true, extensions:[
+				{name:"tools",factory:deferPackTools(pi=>pi.registerTool({name:"browser_fixture",label:"测试浏览器",description:"测试外部操作",parameters:Type.Object({}),execute:async()=>{ throw new Error("拒绝后不应执行"); }}))},
+				{name:"packs",factory:toolPacksExtension(["browser"])},
+				{name:"approval",factory:approvalExtension({workspace:dataDir,request:async r=>{attempted.push(r.toolName);return {approved:false};}})},
+			] });
+		try {
+			assert.ok(packed.getActiveToolNames().includes("activate_tools"));
+			assert.ok(!packed.getActiveToolNames().includes("browser_fixture"));
+			await promptSession(packed,"设备测试原文");
+			assert.deepEqual(attempted,["browser_fixture"]);
+			assert.match(lastAssistantText(packed),/got:.*(?:拒绝|批准)/);
+		} finally { await disposeSession(packed); }
+	});
+	await t.test("反重力切回热续用，从 Codex 归档索引逐字节回查", async () => {
+		let writes = 0;
+		let snapshot = "";
+		const reply = "存".repeat(30000);
+		const recorder = defineTool({name:"echo",label:"合成文件",description:"在隔离目录记录一次步骤",parameters:Type.Object({text:Type.String()}),execute:async()=>{
+			writeFileSync(join(dataDir,"stage2-fixture.txt"),String(++writes));
+			return {content:[{type:"text" as const,text:reply}],details:undefined};
+		}});
+		const hot = await createPiSession({models,cwd:dataDir,agentDir:join(dataDir,"agent"),sessionDir:join(dataDir,"history"),model:targets[0],systemPromptAppend:[],minimalExtensions:true,
+			customTools:[recorder] as never,extensions:[{name:"archive",factory:workingContextExtension},{name:"snapshot",factory:turnContextExtension([()=>snapshot])}]});
+		try {
+			selectScenario("meta");
+			await promptSession(hot,"首次交接");
+			const first = trace().findLast(r=>r.event==="turn")!;
+			await applyModelSettings(hot,models,targets[1],"off");
+			selectScenario("stage2-archive");
+			for(let i=0;i<7;i++) await promptSession(hot,`中转步骤 ${i+1}`);
+			assert.equal(writes,7);
+			const branch=hot.sessionManager.getBranch();
+			assert.ok(branch.some(e=>e.type==="context_edit" && e.replacement===null));
+			snapshot="<active_projects>合成项目当前阶段二</active_projects>\n<memory>合成记忆最新版本</memory>";
+			await applyModelSettings(hot,models,targets[0],"off");
+			selectScenario("stage2-history");
+			await promptSession(hot,"切回核对旧文件");
+			const sent=trace().findLast(r=>r.event==="turn")!;
+			assert.equal(sent.pid,first.pid,"切回原假进程");
+			assert.match(sent.text ?? "",/其他模型\/引擎完成[^]*以下是用户的新消息[^]*合成项目当前阶段二[^]*合成记忆最新版本[^]*切回核对旧文件/);
+			const recovered=JSON.parse(lastAssistantText(hot)) as {ref:string;record:string};
+			const saved=branch.find(e=>e.id===recovered.ref);
+			assert.ok(saved?.type==="message" && saved.message.role==="toolResult");
+			assert.deepEqual(Buffer.from(recovered.record),Buffer.from(JSON.stringify(saved.message)));
+			assert.equal(writes,7);
+			console.log(`STAGE2_AGY ${JSON.stringify({bytes:Buffer.byteLength(recovered.record),writes,hot:true})}`);
+		} finally { await disposeSession(hot); }
+	});
+	await t.test("群聊不同引擎成员收到同一项目状态，交付与成员切换保留会话", async () => {
+		const ids = ["stage2-mgr", "stage2-member"];
+		for (const [i,id] of ids.entries()) db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(id,`合成成员${i}`,"A","#111",now());
+		const room = createRoom({name:"双引擎合成验证",memberIds:ids,managerId:ids[0]});
+		const open = (i:number) => createPiSession({models,cwd:dataDir,agentDir:join(dataDir,"agent"),sessionDir:join(dataDir,"group"),model:targets[i],systemPromptAppend:roomRules(room.id,ids[i]),
+			tools:["echo"],customTools:[echo] as never,minimalExtensions:true,inMemorySession:true,extensions:[{name:"snapshot",factory:turnContextExtension([()=>roomProjectContext(room.id,ids[i])])}]});
+		const members = await Promise.all([open(0),open(1)]);
+		try {
+			const original = members.map(s=>({id:s.sessionId,prompt:s.systemPrompt}));
+			const {project} = proposePlan({roomId:room.id,managerId:ids[0],title:"合成交付",plan:goalOnlyPlan("对齐交付清单","双方核验通过")});
+			confirmProject(room.id,project.id,"manager");
+			selectScenario("meta");
+			const send = async (i:number, text:string) => {
+				await promptSession(members[i],text);
+				const received = JSON.parse(lastAssistantText(members[i])) as {first?:string;input?:string;thread?:string};
+				return {text:received.first ?? received.input ?? "",thread:received.thread};
+			};
+			assert.match((await send(0,"管理者核对清单")).text,/进行中的项目[^]*合成交付/);
+			const managerPid=trace().findLast(r=>r.event==="turn")!.pid;
+			const memberFirst=await send(1,"成员验收第一版");
+			assert.match(memberFirst.text,/进行中的项目[^]*合成交付/);
+			await applyModelSettings(members[1],models,targets[2],"off");
+			assert.match((await send(1,"成员切到另一个引擎核对")).text,/成员验收第一版/);
+			finishProject(room.id,project.id,"清单已核验");
+			await applyModelSettings(members[1],models,targets[1],"off");
+			const memberLast=await send(1,"成员确认已交付");
+			assert.equal(memberLast.thread,memberFirst.thread);
+			assert.match(memberLast.text,/其他模型\/引擎完成[^]*另一个引擎核对[^]*已交付的项目[^]*合成交付/);
+			assert.match((await send(0,"管理者确认已交付")).text,/已交付的项目[^]*合成交付/);
+			assert.equal(trace().findLast(r=>r.event==="turn")!.pid,managerPid);
+			assert.deepEqual(members.map(s=>({id:s.sessionId,prompt:s.systemPrompt})),original);
+		} finally { await Promise.all(members.map(disposeSession)); await deleteRoom(room.id); }
 	});
 	await t.test("Codex 整理 → AGY 整理 → 重开 → 假 AGY 首包逐字对照", async () => {
 		const manager = SessionManager.create(dataDir, join(dataDir, "reopen"));

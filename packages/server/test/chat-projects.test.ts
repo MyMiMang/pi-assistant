@@ -15,7 +15,7 @@ const R = await import("../src/runtime.ts");
 const rooms = await import("../src/rooms/index.ts");
 const store = await import("../src/chat-projects/store.ts");
 const { chatProgress, findStage } = await import("../src/chat-projects/progress.ts");
-const { chatPlanRules, CHAT_PLAN_RULE, confirmWakeText, isChatConversation } = await import("../src/chat-projects/rules.ts");
+const { chatProjectContext, CHAT_PLAN_RULE, confirmWakeText, isChatConversation } = await import("../src/chat-projects/rules.ts");
 const { chatProjectTools } = await import("../src/chat-projects/tools.ts");
 const { mountChatProjectRoutes } = await import("../src/routes/chat-projects.ts");
 const { checkPlan, normalizePlan } = await import("../src/rooms/plan.ts");
@@ -189,37 +189,30 @@ test("工具只挂在用户可见的单聊上：群成员的群内对话、隐�
 	const memberConv = rooms.memberConversation(room.id, "ca");
 	assert.equal(isChatConversation(memberConv), false);
 	assert.equal(toolsOf("ca", memberConv).size, 0, "群会话不挂");
-	assert.equal(chatPlanRules(memberConv), null, "群会话没有单聊规则");
+	assert.equal(chatProjectContext(memberConv), "", "群会话没有单聊规则");
 	await rooms.deleteRoom(room.id);
 });
 
-test("单聊规则：只在单聊出现（含大事门槛）；项目的方案和进度接在后面，进度变了会话 key 就变；群规则 / 通用规则里没有", () => {
+test("单聊门槛与项目进度分离：执行派单直接做，项目状态随进度变化",  () => {
 	const generic = SYSTEM_RULES("小助", "/tmp/ws", "").join("\n");
 	assert.ok(!generic.includes("chat_plan"), "通用系统规则不带单聊方案规则");
 	const conv = createConversation("ca", "规则测试", { makeCurrent: false }).id;
-	const empty = chatPlanRules(conv)!;
-	assert.deepEqual(empty.rules, CHAT_PLAN_RULE);
-	assert.match(empty.rules.join("\n"), /真正多步骤的大事/);
-	assert.match(empty.rules.join("\n"), /小事、闲聊、一两步就能做完的，照常直接做/);
-	assert.match(empty.rules.join("\n"), /最关键的放最前面/);
+	assert.equal(chatProjectContext(conv), "");
+	const rules = CHAT_PLAN_RULE.join("\n");
+	assert.match(rules, /用户本人直接提出全新、真正多步骤的大事/);
+	assert.match(rules, /总管派单.*明确规格.*阶段推进或整改返工.*直接做.*严禁用 chat_plan 停等/);
 	const proj = store.proposeChatPlan({ agentId: "ca", conversationId: conv, title: "整理小结", plan: normalizePlan(plan()) }).project;
-	const proposed = chatPlanRules(conv)!;
-	assert.match(proposed.rules.join("\n"), new RegExp(`待用户确认的方案：\\n项目「整理小结」（项目编号 ${proj.id}）`));
-	assert.notEqual(proposed.key, empty.key);
+	assert.match(chatProjectContext(conv), new RegExp(`待用户确认的方案：\\n项目「整理小结」（项目编号 ${proj.id}）`));
 	store.confirmChatProject(conv, proj.id);
-	const active = chatPlanRules(conv)!;
-	const text = active.rules.join("\n");
+	const text = chatProjectContext(conv);
 	assert.match(text, /进行中的项目：/);
 	assert.match(text, /关键点（到了请用户看一眼，用 ask_user）：要点出来后请你看一眼/, "单聊的关键点用 ask_user，不是群聊的 room_checkpoint");
 	assert.ok(!text.includes("room_checkpoint"));
 	assert.match(text, /进度：已完成 0\/2\n1\. 梳理要点（进行中）/);
-	assert.notEqual(active.key, proposed.key);
 	store.markStageDone(conv, proj.id, 0, "");
-	const after = chatPlanRules(conv)!;
-	assert.match(after.rules.join("\n"), /进度：已完成 1\/2\n1\. 梳理要点（已完成）\n2\. 整理成稿（进行中）/);
-	assert.notEqual(after.key, active.key, "阶段进度变了，key 跟着变");
+	assert.match(chatProjectContext(conv), /进度：已完成 1\/2\n1\. 梳理要点（已完成）\n2\. 整理成稿（进行中）/);
 	store.stopChatProject(conv, proj.id);
-	assert.deepEqual(chatPlanRules(conv)!.rules, CHAT_PLAN_RULE, "结束的项目不再进规则");
+	assert.equal(chatProjectContext(conv), "", "结束的项目不再进本轮上下文");
 });
 
 test("HTTP：列项目（?all=1 含已结束）、确认（叫醒助理）、先不做、停下（中止手上的活）；不存在的对话 404", async () => {

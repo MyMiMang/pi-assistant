@@ -1,7 +1,7 @@
 /**
  * @pi-assistant/ext-memory —— 记忆（Pi 扩展），与记忆后端无关。
  * 宿主（服务端 MemoryRegistry）负责选后端（basic / Hindsight / MemOS）和作用域；这里只做：
- *  - before_agent_start：注入宿主给出的记忆块（bootContext + 与本轮输入相关的 recall）
+ *  - before_agent_start：记录原始用户输入供回合结束后留存；记忆注入由宿主统一处理
  *  - 工具：memory_remember / memory_recall / memory_forget，以及后端支持时的 memory_reflect
  *  - memory_review（仅主会话/用户视角注入）：列出/晋升/驳回子代理与后台产生的 task 草稿
  *
@@ -22,7 +22,6 @@ export interface MemoryHit {
 	status?: string;
 }
 export interface MemoryHost {
-	context(prompt: string): Promise<string>;
 	remember(input: { content: string; kind?: MemoryKind; scope?: MemoryScope; ttlDays?: number }): Promise<{ id: string; status?: string; async?: boolean }>;
 	recall(query: string, limit: number): Promise<MemoryHit[]>;
 	forget(id: string): Promise<boolean>;
@@ -86,28 +85,14 @@ export function memoryExtension(host: MemoryHost) {
 			const retain = host.retainTurn;
 			setImmediate(() => void Promise.resolve().then(() => retain({ user, assistant })).catch((err) => console.warn("[memory] retainTurn failed", err)));
 		});
-		pi.on("before_agent_start", async (event) => {
-			// 只记用户发起的一轮（后台唤醒 / triggerTurn 没有 prompt）
+		pi.on("before_agent_start", event => {
 			turnPrompt = event.messageType === "user" ? event.prompt : "";
-			try {
-				// Pi 1.2.0 起本事件也会对扩展触发的 run（后台唤醒、triggerTurn）触发，那种事件没有 prompt。
-				// custom run 用空 query 走宿主 context：仍注入 bootContext / 已记事实，只是不做本轮召回；
-				// 不能直接读 event.prompt（undefined 会让 context 抛错、整块记忆丢失且每轮告警）。
-				const query = event.messageType === "user" ? event.prompt : "";
-				const block = await host.context(query);
-				if (!block.trim()) return;
-				return {
-					systemPrompt: `${event.systemPrompt}\n\n<memory>\n以下是你记得的信息（来自记忆库，可能过时；与用户当前说法冲突时以用户为准，并用 memory_remember / memory_forget 更新。方括号里是记忆 id）：\n${block}\n</memory>`,
-				};
-			} catch (e) {
-				console.warn("[memory] context failed", e);
-			}
 		});
 		pi.registerTool({
 			name: "memory_remember",
 			label: "记住",
 			description:
-				"把值得长期记住的信息写进记忆库：用户的名字、偏好、习惯、重要决定、长期目标（kind=fact）；发生过的事、做过的决定（kind=log，按日期记录）；只在短期内有用的提醒（kind=note，默认 7 天后过期）。scope：user=关于用户本人、所有助理共享（fact 默认）；agent=只和你有关；conversation=只在当前对话有效。帮手/后台写入的是 task 草稿，需主会话核验后才会成为长期事实。不要记录密码、密钥等敏感信息。",
+				"把值得长期记住的信息写进记忆库：用户的名字、偏好、习惯、重要决定、长期目标（kind=fact）；发生过的事、做过的决定（kind=log，按日期记录）；只在短期内有用的提醒（kind=note，默认 7 天后过期）。scope：user=关于用户本人、所有助理共享（fact 默认）；agent=只和你有关；conversation=只在当前对话有效。具体项目或专属约定优先选 agent 或 conversation，只有全局用户偏好才选 user。帮手/后台写入的是 task 草稿，需主会话核验后才会成为长期事实。不要记录密码、密钥等敏感信息。",
 			promptSnippet: "memory_remember: 记住用户的偏好/事实/决定",
 			parameters: Type.Object({
 				content: Type.String({ description: "一句完整、独立可读的陈述，例如“用户叫邓邓，在上海，喜欢简洁的回答”" }),
@@ -131,7 +116,7 @@ export function memoryExtension(host: MemoryHost) {
 		pi.registerTool({
 			name: "memory_recall",
 			label: "回忆",
-			description: "在记忆库里搜索与问题相关的条目（包括较早的日志）。系统提示里已注入的记忆不必再搜。",
+			description: "在记忆库里搜索与问题相关的条目（包括较早的日志）。本轮已提供的记忆不必再搜。",
 			promptSnippet: "memory_recall: 搜索记忆库",
 			parameters: Type.Object({ query: Type.String(), limit: Type.Optional(Type.Number()) }),
 			annotations: { readOnlyHint: true },

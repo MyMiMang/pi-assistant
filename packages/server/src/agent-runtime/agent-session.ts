@@ -16,7 +16,7 @@ import { skillFilterFor } from "../skill-scope.ts";
 import { skillPaths } from "../skills.ts";
 import { extensionsFor, integrationsFor } from "./extensions.ts";
 import type { AgentRow } from "./rows.ts";
-import { SYSTEM_RULES } from "./system-rules.ts";
+import { SUBAGENT_SYSTEM_RULES, SYSTEM_RULES } from "./system-rules.ts";
 
 type CreateOpts = Parameters<typeof createPiSession>[0];
 
@@ -43,7 +43,7 @@ export async function createAgentSession(a: AgentRow, o: {
 		parentSession: o.parentSession,
 		model: o.model,
 		thinking: o.thinking,
-		systemPromptAppend: [...SYSTEM_RULES(a.name, workspace, a.persona, hostFileAccess(a.id)), ...(o.rules ?? [])],
+		systemPromptAppend: [...(o.ext.subagentId ? SUBAGENT_SYSTEM_RULES : SYSTEM_RULES)(a.name, workspace, a.persona, hostFileAccess(a.id)), ...(o.rules ?? [])],
 		extensions: await extensionsFor(a.id, o.conversationId, o.taskId, o.ext),
 		waitingForUser: () => !!o.conversationId && !!db.prepare("SELECT 1 FROM requests WHERE conversation_id = ? AND status = 'pending' LIMIT 1").get(o.conversationId),
 		skillPaths: skillPaths(),

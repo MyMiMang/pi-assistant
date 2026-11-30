@@ -2,6 +2,8 @@
  * 本地测试用 Mock 模型（仅在 PIA_MOCK=1 时注册，绝不在正式版默认启用）。
  * 根据用户消息里的关键词，脚本化地演示：流式回复、调用工具、审批、文件交付、选项提问、后台任务。
  */
+import { getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
+import { toolPackOf } from "./tool-packs.ts";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import type { PiModels } from "./index.ts";
 import { chatPlanReply } from "./mock-chat-plan-provider.ts";
@@ -137,7 +139,8 @@ function respond(messages: Msg[], systemPrompt = "", tools: MockTool[] = []) {
 		return fauxAssistantMessage("## Goal\n用户在测试 Pi Assistant 的各项功能。\n\n## Progress\n- 已演示流式回复、文件、审批、后台任务等。\n\n## Next Steps\n- 继续按用户要求操作。");
 	const lastUser = [...messages].reverse().find((m) => m.role === "user" && !/^(后台|定时)任务「/.test(textOf(m)));
 	// 渠道消息前面的［渠道：…］说明不算用户说的话（否则里面的“文件 / 图片”会触发关键词）
-	let u = lastUser ? textOf(lastUser).replace(/^［渠道：[^］]*］\n?/, "") : "";
+	const dynamic = messages.map(textOf).findLast(text => text.startsWith("<turn_context>\n"))?.match(/^<turn_context>\n([\s\S]*?)\n<\/turn_context>/);
+	let u = lastUser ? textOf(lastUser).replace(/^<turn_context>\n[\s\S]*?\n<\/turn_context>\s*/, "").replace(/^［渠道：[^］]*］\n?/, "") : "";
 	// 工作途中插话（Pi steer 送达）：打断的是多步任务（慢慢数）时先简短回应、按内容换方向 / 停下；
 	// 否则（上一轮其实已经收尾，只是还在流式结束）当成普通的新请求处理，去掉前缀照常匹配
 	if (u.startsWith("（你工作时用户发来的新消息）") && last.role === "user") {
@@ -216,7 +219,8 @@ function respond(messages: Msg[], systemPrompt = "", tools: MockTool[] = []) {
 		return fauxAssistantMessage("数完了：1、2、3。");
 	}
 	// 成员直接协作（提问 / 回答 / 上游有问题 / 重做）：只在任务要求带「先问一下」「上游有问题」或看到提问编号时接管
-	const team = teamReply(u, systemPrompt, last, messages);
+	const projectPrompt = dynamic ? `${dynamic[1]}\n${systemPrompt}` : systemPrompt;
+	const team = teamReply(u, projectPrompt, last, messages);
 	if (team) return team;
 	const collab = collabReply(messages, u, last, systemPrompt);
 	if (collab) return collab;
@@ -224,9 +228,9 @@ function respond(messages: Msg[], systemPrompt = "", tools: MockTool[] = []) {
 	const chatPlan = chatPlanReply(u, last, messages, tools);
 	if (chatPlan) return chatPlan;
 	// 群聊（rooms）：按群消息里的提示脚本化地扮演管理者 / 成员
-	if (u.startsWith("（群聊「")) return roomReply(u, systemPrompt, last, messages);
+	if (u.startsWith("（群聊「")) return roomReply(u, projectPrompt, last, messages);
 	const steered = roomSteerPrompt(u, systemPrompt, messages);
-	if (steered) return roomReply(steered, systemPrompt, last, messages);
+	if (steered) return roomReply(steered, projectPrompt, last, messages);
 	// 提议建群：用户说“组个团队/建个群…”
 	if (/组个团队|建个群/.test(u)) {
 		if (last.role === "toolResult") return fauxAssistantMessage("我按你的目标设计了一个小团队，看看卡片，改好了点“确认创建”。");
@@ -446,7 +450,7 @@ export async function registerMockProvider(models: PiModels) {
 		const sys = ctx.messages.filter((m) => m.role === "system");
 		const systemPrompt = [ctx.systemPrompt ?? "", ...sys.map(textOfSystem)].filter(Boolean).join("\n");
 		const tools = sys.flatMap((m) => m.toolsAdded ?? []);
-		const msgs = ctx.messages.filter((m) => m.role !== "system");
+		const msgs = ctx.messages.filter(m => m.role !== "system" && !(m.role === "toolResult" && m.toolName === "activate_tools"));
 		const lastUser = [...msgs].reverse().find((m) => m.role === "user");
 		if (lastUser) mockStats.lastUserText = textOf(lastUser);
 		// 卡住上报 e2e：子代理的模型请求一直不回（没有任何动静），直到被停止
@@ -461,7 +465,13 @@ export async function registerMockProvider(models: PiModels) {
 		}
 		const hs = hindsightReply(msgs, systemPrompt, tools);
 		if (hs !== null) return typeof hs === "string" ? fauxAssistantMessage(hs) : fauxAssistantMessage([fauxToolCall(hs.tool, hs.args as never)]);
-		return respond(msgs, systemPrompt, tools);
+		const response = respond(msgs, systemPrompt, tools);
+		const active = new Set(getCurrentTools(ctx.messages as TranscriptContext["messages"]).map(t => t.name));
+		if (active.has("activate_tools")) {
+			const requested = response.content.flatMap(block => block.type === "toolCall" && !active.has(block.name) ? [toolPackOf(block.name)] : []).filter(p => p !== undefined);
+			if (requested.length && ctx.messages.at(-1)?.toolName !== "activate_tools") return fauxAssistantMessage([fauxToolCall("activate_tools", { packs: [...new Set(requested)] })]);
+		}
+		return response;
 	};
 	// 每次调用先补一条再出结果：队列里放几条备用，几个会话同时请求时不会把队列取空（No more faux responses queued）
 	faux.setResponses(Array.from({ length: 8 }, () => step as never));

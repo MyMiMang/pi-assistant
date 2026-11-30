@@ -214,14 +214,14 @@ if (scenario === "summary") {
 	se({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } });
 	se({ type: "message_stop" });
 	result("想好了");
-} else if (scenario === "one-tool" || scenario === "tool-interject" || scenario === "image-tool" || scenario === "bash-approval") {
+} else if (["one-tool", "tool-interject", "image-tool", "bash-approval", "stage2-pack"].includes(scenario)) {
 	// 先说一句话再调一个工具，等 Pi 回填结果后继续（tool-interject：之后还等一条插话；image-tool：只看结果里有没有图）
 	se({ type: "message_start", message: { id: "msg_one", usage: { input_tokens: 100, output_tokens: 0 } } });
 	se({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
 	se({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "我来查一下。" } });
 	se({ type: "content_block_stop", index: 0 });
 	// bash-approval：调 Pi 的 bash（e2e 里会走审批卡），其余场景调测试里挂的 echo
-	const [toolName, toolArgs] = scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
+	const [toolName, toolArgs] = scenario === "stage2-pack" ? (await import("./pack-step.mjs")).packStep(first, tools) : scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
 	se({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name: `mcp__pia__${toolName}`, input: {} } });
 	se({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(toolArgs) } });
 	se({ type: "content_block_stop", index: 1 });

@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { memoryExtension } = await import("@pi-assistant/ext-memory");
+const { turnContextExtension } = await import("../src/pi-adapter/turn-context.ts");
 const { skillsExtension } = await import("@pi-assistant/ext-skills");
 
 /** 收集扩展注册的 handler，够用即可 */
@@ -27,23 +27,24 @@ function fakePi() {
 test("before_agent_start：用户回合用 prompt 召回，唤醒回合（custom）不读 undefined 也仍注入记忆块", async () => {
 	const queries: string[] = [];
 	const pi = fakePi();
-	memoryExtension({
-		context: async (prompt: string) => (queries.push(prompt), "## 关于用户与长期事实\n- [m1] (user/fact) 用户叫灯灯大王"),
-		remember: async () => ({ id: "m1" }),
-		recall: async () => [],
-		forget: async () => true,
-	} as never)(pi as never);
-	const run = pi.handlers.before_agent_start as (e: unknown) => Promise<{ systemPrompt?: string } | undefined>;
+	turnContextExtension([prompt => (queries.push(prompt), "<memory>用户叫灯灯大王</memory>")])(pi as never);
+	const run = pi.handlers.before_agent_start as (e: unknown) => Promise<unknown>;
+	const project = (message: object) => {
+		pi.handlers.message_start({ message } as never);
+		return JSON.stringify(pi.handlers.context({ messages: [message] } as never));
+	};
 
 	// user：真实 1.2.0 形状（有 prompt）
 	const u = await run({ type: "before_agent_start", messageType: "user", prompt: "今天吃什么", systemPrompt: "基础提示" });
 	assert.deepEqual(queries, ["今天吃什么"]);
-	assert.match(u?.systemPrompt ?? "", /^基础提示[\s\S]*<memory>[\s\S]*灯灯大王/, "用户回合：记忆块接在系统提示后");
+	assert.equal(u, undefined);
+	assert.match(project({ role: "user", content: "今天吃什么", timestamp: 1 }), /<turn_context>.*<memory>用户叫灯灯大王/);
 
 	// custom：真实 1.2.0 形状（没有 prompt 字段，只有 message）
-	const c = await run({ type: "before_agent_start", messageType: "custom", message: { customType: "proactive", content: "该喝水了" }, systemPrompt: "基础提示" });
+	const c = await run({ type: "before_agent_start", messageType: "custom", message: { customType: "proactive", content: "该喝水了", timestamp: 2 }, systemPrompt: "基础提示" });
 	assert.equal(queries.at(-1), "", "custom 回合传空 query（不能读 undefined）");
-	assert.match(c?.systemPrompt ?? "", /<memory>[\s\S]*灯灯大王/, "唤醒回合仍注入 bootContext / 已记事实，不整块丢记忆");
+	assert.equal(c, undefined);
+	assert.match(project({ role: "custom", customType: "proactive", content: "该喝水了", timestamp: 3 }), /<turn_context>.*<memory>用户叫灯灯大王/);
 });
 
 test("技能观察：唤醒回合的 custom 事件不会顶替或继承用户原话", async () => {

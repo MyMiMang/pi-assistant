@@ -6,6 +6,7 @@
  *  - bootContext：kind=fact 的条目（资料/偏好），按更新时间倒序
  */
 import { db, uid } from "../db.ts";
+import { extractRecallTerms } from "./context-select.ts";
 import type { BankId, MemoryExport, MemoryItem, MemoryProvider, RememberInput } from "./types.ts";
 
 type Row = { id: string; bank: string; text: string; kind: string | null; document_id: string | null; created_at: string; occurred_at: string | null; source_json: string | null; meta_json: string | null };
@@ -71,7 +72,7 @@ export const basicMemory: MemoryProvider = {
 
 	async recall(bank, query, opts = {}) {
 		const limit = Math.min(opts.limit ?? 8, 50);
-		const terms = query.trim().split(/\s+/).filter(Boolean).slice(0, 12);
+		const terms = extractRecallTerms(query);
 		if (!terms.length) return [];
 		let rows: (Row & { rank?: number })[] = [];
 		const long = terms.filter((t) => [...t].length >= 3);
@@ -83,12 +84,22 @@ export const basicMemory: MemoryProvider = {
 				rows = [];
 			}
 		}
-		if (!rows.length) {
-			const likes = terms.map(() => "text LIKE ?").join(" OR ");
-			rows = db.prepare(`SELECT * FROM memory_items WHERE bank = ? AND (${likes}) ORDER BY created_at DESC LIMIT ?`).all(bank, ...terms.map((t) => `%${t}%`), limit * 3) as Row[];
+		const short = rows.length ? terms.filter(t => [...t].length === 2) : terms;
+		const candidates = new Map(rows.map(r => [r.id, r]));
+		if (short.length) {
+			const likes = short.map(() => "text LIKE ?").join(" OR ");
+			const extra = db.prepare(`SELECT * FROM memory_items WHERE bank = ? AND (${likes}) ORDER BY created_at DESC LIMIT ?`).all(bank, ...short.map(t => `%${t}%`), limit * 3) as Row[];
+			for (const row of extra) if (!candidates.has(row.id)) candidates.set(row.id, row);
 		}
-		return rows
-			.map((r) => toItem(r, (r.rank !== undefined ? -r.rank : 1) * decay(r.created_at)))
+		return [...candidates.values()].flatMap(r => {
+			const text = r.text.toLowerCase();
+			const weight = (term: string) => [...term].length >= 3 ? 1.5 : 1;
+			const matched = terms.filter(t => text.includes(t)).reduce((n, t) => n + weight(t), 0);
+			const coverage = matched / terms.reduce((n, t) => n + weight(t), 0);
+			if (coverage < 0.15) return [];
+			const rank = Math.max(0, -(r.rank ?? 0));
+			return [toItem(r, 0.8 * coverage + 0.12 * rank / (1 + rank) + 0.08 * decay(r.created_at))];
+		})
 			.sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
 			.slice(0, limit);
 	},

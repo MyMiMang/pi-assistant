@@ -127,6 +127,20 @@ async function turn(text, seq) {
 		respond(handoff("反重力"));
 		return resultOk("summary");
 	}
+	if (scenario === "stage2-history") {
+		const ref = text.match(/-> ok \(30000字\) #([a-z0-9]+)/)?.[1];
+		if (!ref) return resultErr("missing archive index");
+		let offset = 0, record = "";
+		while (offset !== null) {
+			const tool = startTool("history_read", {entry_id:ref,offset,limit:8000});
+			const r = await tool.promise;
+			finishTool(tool,r);
+			const page = JSON.parse(textOfResult(r));
+			record += page.record;
+			offset = page.nextOffset;
+		}
+		respond(JSON.stringify({ref,record})); return resultOk("history");
+	}
 	if (scenario === "stage1-stall") { respond("等待切换"); return; }
 	if (scenario === "meta") {
 		respond(JSON.stringify({ conversation: conversationArg, first: text, model: flag("--model"), agent: flag("--agent"), seq, argv, tools: tools.map((t) => t.name), alwaysLoad: tools.every((t) => t._meta?.["antigravity/alwaysLoad"] === true) }));
@@ -190,10 +204,11 @@ async function turn(text, seq) {
 		if (scenario === "usage-result-repeat") out(receipt); // 仅在该用例的最后一轮重放最终回执
 		return;
 	}
-	if (scenario === "one-tool" || scenario === "bash-approval" || scenario === "recovery-tool") {
+	if (["one-tool", "bash-approval", "recovery-tool", "stage2-pack"].includes(scenario)) {
 		respond("我来查一下。");
 		const [name, args] = scenario === "recovery-tool" ? ["bash", { command: "printf 'agy-old-%s-result\\n' synthetic" }] : scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
-		const t = startTool(name, args);
+		const call = scenario === "stage2-pack" ? (await import("./pack-step.mjs")).packStep(text, tools) : [name, args];
+		const t = startTool(...call);
 		const r = await t.promise;
 		finishTool(t, r);
 		const final = `got:${textOfResult(r)}`;

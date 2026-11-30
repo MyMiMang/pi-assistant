@@ -29,7 +29,7 @@ export interface Subagent {
 	/** 有界退避重试的下一次时间（毫秒），不在退避中为 null；工具摘要用 */
 	retry_at: number | null;
 	/** 派活时解析出的候选模型顺序（JSON 数组，第一项是实际用的；池内 fallback 按这个顺序，空 = 只跟随主会话）。 */
-	model_pool: string | null;
+	model_pool: string | null; needs_json?: string | null;
 }
 /** 子代理行 + 恢复决策的安全摘要（给 subagent_list / 接口，不含内部提示词或凭据）。 */
 export interface SubagentSummary extends Subagent { retryable: boolean; resumeReason: string; canResume: boolean; waitingRetry: boolean; /** 已派发但结果未落库的工具调用存在：续跑前必须先核验副作用（自动续跑会被拒绝）。 */ needsVerify?: boolean; pendingToolNames?: string[] }
@@ -72,7 +72,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS subagents (
  id TEXT PRIMARY KEY, subagent_id TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL, delivered_at INTEGER);
 `);
 const columns = db.prepare("PRAGMA table_info(subagents)").all() as { name: string }[];
-for (const [name, type] of [["session_file", "TEXT"], ["run_started_at", "INTEGER"], ["pending_input", "TEXT"], ["resume", "INTEGER"], ["model_pool", "TEXT"], ["thinking", "TEXT"], ["fast", "INTEGER"], ["attempt", "INTEGER DEFAULT 0"], ["retry_at", "INTEGER"], ["escalation", "TEXT"], ["kind", "TEXT"], ["title", "TEXT"], ["routine_run_id", "TEXT"], ["parent_subagent_id", "TEXT"], ["scope", "TEXT"], ["work_run_id", "TEXT"]]) {
+for (const [name, type] of [["session_file", "TEXT"], ["run_started_at", "INTEGER"], ["pending_input", "TEXT"], ["resume", "INTEGER"], ["model_pool", "TEXT"], ["thinking", "TEXT"], ["fast", "INTEGER"], ["attempt", "INTEGER DEFAULT 0"], ["retry_at", "INTEGER"], ["escalation", "TEXT"], ["kind", "TEXT"], ["title", "TEXT"], ["routine_run_id", "TEXT"], ["parent_subagent_id", "TEXT"], ["scope", "TEXT"], ["work_run_id", "TEXT"], ["needs_json", "TEXT"]]) {
 	if (!columns.some((c) => c.name === name)) db.exec(`ALTER TABLE subagents ADD COLUMN ${name} ${type}`);
 }
 // 事件记录当时的终态代际：同一子代理续聊后多次结束时，用每一代自己的 finished_at 去重
@@ -344,7 +344,7 @@ export function spawnSubagent(agentId: string, conv: string, fallback: ModelRef,
 	const id = uid("sa"), ts = Date.now();
 	// 先把已有的排队任务补上空位，保证 FIFO；再决定新任务是否立即跑
 	pumpSubagents(agentId); const status: SubagentStatus = hasSubagentCapacity(agentId) ? "running" : "queued";
-	db.prepare("INSERT INTO subagents(id, agent_id, conversation_id, parent_message_id, task, context, model_provider, model_id, model_reason, thinking, status, last_activity_at, created_at, model_pool, kind, title, routine_run_id, parent_subagent_id, scope, work_run_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(id, agentId, conv, input.parentMessageId ?? null, input.task, input.context ?? "", picked.model.provider, picked.model.id, picked.reason, input.thinking ?? null, status, ts, ts, JSON.stringify(picked.pool), input.kind ?? null, input.title ?? null, input.routineRunId ?? null, parent?.id ?? null, input.scope ?? parent?.scope ?? null, input.workRunId ?? null);
+	db.prepare("INSERT INTO subagents(id, agent_id, conversation_id, parent_message_id, task, context, model_provider, model_id, model_reason, thinking, status, last_activity_at, created_at, model_pool, kind, title, routine_run_id, parent_subagent_id, scope, work_run_id, needs_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(id, agentId, conv, input.parentMessageId ?? null, input.task, input.context ?? "", picked.model.provider, picked.model.id, picked.reason, input.thinking ?? null, status, ts, ts, JSON.stringify(picked.pool), input.kind ?? null, input.title ?? null, input.routineRunId ?? null, parent?.id ?? null, input.scope ?? parent?.scope ?? null, input.workRunId ?? null, JSON.stringify(input.needs ?? []));
 	insertMessage({ agentId, conversationId: conv, role: "card", meta: { kind: "subagent", subagentId: id, subagent: getSubagent(id) } });
 	insertMessage({ agentId, conversationId: conv, subagentId: id, role: "user", content: input.task });
 	if (status === "running") { live.set(id, { pending: [], toolUntil: 0 }); queueMicrotask(() => void run(id)); }
