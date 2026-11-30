@@ -1,61 +1,526 @@
-/* 由 apps/web/scripts/port-mockup-css.py 从 docs/design/mockups/src 生成；可手工微调。 */
-[data-skin=warm]{--font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;--display:"Iowan Old Style","Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC",Georgia,serif;--num:var(--display);
---r:14px;--r-sm:10px;--r-bubble:16px;--r-tail:16px;--r-comp:18px;--r-btn:10px;--r-chip:10px;--r-logo:50%;--side-w:272px;--pane-w:328px;--h-weight:500;--h-size:26px;--h-ls:0;--label-ls:.12em;--brand-ls:0}
-[data-skin=warm][data-mode=light]{--bg:#f7f3ea;--side:#f1ebdf;--panel:#f1ebdf;--card:#fffcf6;--fg:#2a251f;--mut:#5f564b;--mut2:#9a8f80;--line:#e4dccd;--line-strong:#cfc4b1;--hover:#ebe4d6;--active:#e6dccb;--user-bg:#ece4d4;--acc:#b5532c;--acc-fg:#fff8f0;--acc-soft:rgba(181,83,44,.08);--ok:#5f8a5a;--warn:#c08a2c;--shadow:0 1px 0 rgba(80,60,30,.04),0 8px 24px rgba(80,60,30,.05);--comp-shadow:0 12px 36px rgba(80,60,30,.09);--desk:linear-gradient(135deg,#d9c8a9,#8a7458)}
-[data-skin=warm][data-mode=dark]{--bg:#1c1915;--side:#211d18;--panel:#211d18;--card:#27231d;--fg:#ede5d6;--mut:#bfb3a1;--mut2:#857a6b;--line:#363027;--line-strong:#4a4236;--hover:#2d2821;--active:#332d25;--user-bg:#332c23;--acc:#e0895b;--acc-fg:#1c1915;--acc-soft:rgba(224,137,91,.12);--ok:#8fb987;--warn:#d9a54a;--shadow:0 10px 30px rgba(0,0,0,.25);--comp-shadow:0 14px 40px rgba(0,0,0,.4);--desk:linear-gradient(135deg,#5a4a36,#2a231b)}
-[data-skin=warm] .pa-app{font-size:14.5px;line-height:1.7}
-[data-skin=warm] .pa-brand{padding:6px 8px 18px}
-[data-skin=warm] .pa-brand-name{font-family:var(--display);font-size:19px;font-weight:500;font-style:italic}
-[data-skin=warm] .pa-sec-label{text-transform:uppercase;font-size:10.5px;padding:18px 10px 6px}
-[data-skin=warm] .pa-new-btn{background:transparent;border-style:dashed}
-[data-skin=warm] .pa-agent{padding:10px}
-[data-skin=warm] .pa-agent-txt b{font-family:var(--display);font-size:15.5px;font-weight:500}
-[data-skin=warm] .pa-av{font-family:var(--display);font-weight:500;font-size:15px}
-[data-skin=warm] .pa-av1{background:#b5532c}
-[data-skin=warm] .pa-av2{background:#4f6b5a}
-[data-skin=warm] .pa-av3{background:#3f4a68}
-[data-skin=warm] .pa-badge{background:transparent;color:var(--acc);border:1px solid var(--acc)}
-[data-skin=warm] .pa-thread{font-size:13.5px}
-[data-skin=warm] .pa-chat-head{padding:18px 32px;border-bottom:1px solid var(--line)}
-[data-skin=warm] .pa-head-txt b{font-size:18px;font-weight:500}
-[data-skin=warm] .pa-scroll{padding:30px 32px 150px}
-[data-skin=warm] .pa-thread-body{max-width:680px;gap:20px}
-[data-skin=warm] .pa-day{display:flex;align-items:center;gap:14px;width:100%;font-family:var(--display);font-style:italic;font-size:13px}
-[data-skin=warm] .pa-day::before,[data-skin=warm] .pa-day::after{content:"";flex:1;border-top:1px solid var(--line)}
-[data-skin=warm] .pa-msg.user .pa-bubble{font-size:14.5px;padding:12px 18px}
-[data-skin=warm] .pa-msg.bot{gap:16px}
-[data-skin=warm] .pa-bot-body{gap:16px}
-[data-skin=warm] .pa-bot-body>.pa-bubble{font-size:15px}
-[data-skin=warm] .pa-bot-body>.pa-bubble:first-child{font-family:var(--display);font-size:19px;font-weight:500}
-[data-skin=warm] .pa-activity{background:transparent;border:0;padding:0;font-style:italic;font-family:var(--display);font-size:14.5px}
-[data-skin=warm] .pa-activity .pa-spinner{border-top-color:var(--acc)}
-[data-skin=warm] .pa-act-url{font-style:normal}
-[data-skin=warm] .pa-steps{background:transparent;border:0;border-left:2px solid var(--line);border-radius:0}
-[data-skin=warm] .pa-steps-head{padding:4px 16px;font-family:var(--display);font-size:15px}
-[data-skin=warm] .pa-steps-head:hover{background:transparent;color:var(--acc)}
-[data-skin=warm] .pa-steps.open .pa-steps-list{padding:4px 16px 4px}
-[data-skin=warm] .pa-st-dot{background:transparent;border:1px solid var(--ok)}
-[data-skin=warm] .pa-card{border-radius:var(--r)}
-[data-skin=warm] .pa-file-card{padding:16px 18px}
-[data-skin=warm] .pa-file-ic{background:var(--hover);color:var(--acc);border-radius:8px}
-[data-skin=warm] .pa-file-txt b{font-family:var(--display);font-size:15px;font-weight:500}
-[data-skin=warm] .pa-approval,[data-skin=warm] .pa-question{padding:16px 20px}
-[data-skin=warm] .pa-card-top b{font-family:var(--display);font-size:17px;font-weight:500}
-[data-skin=warm] .pa-tag{background:transparent;border:1px solid var(--line);font-size:11px}
-[data-skin=warm] .pa-kv{border-top:1px solid var(--line);padding:6px 0}
-[data-skin=warm] .pa-btn{height:36px;padding:0 18px}
-[data-skin=warm] .pa-btn.primary{background:var(--fg);color:var(--bg)}
-[data-skin=warm] .pa-btn.primary:hover{background:var(--acc);color:var(--acc-fg);filter:none}
-[data-skin=warm] .pa-opt{background:transparent;padding:11px 14px}
-[data-skin=warm] .pa-composer{padding:16px 14px 12px 20px}
-[data-skin=warm] .pa-send{border-radius:10px;background:var(--acc)}
-[data-skin=warm] .pa-pane{padding:32px 24px;gap:30px}
-[data-skin=warm] .pa-av.lg{width:84px;height:84px;font-size:34px}
-[data-skin=warm] .pa-ov p{font-family:var(--display);font-style:italic;font-size:14.5px;color:var(--mut)}
-[data-skin=warm] .pa-stats{border:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0}
-[data-skin=warm] .pa-stats b{font-size:24px;font-weight:500}
-[data-skin=warm] .pa-pane-label{text-transform:uppercase;font-size:10.5px}
-[data-skin=warm] .pa-live{color:var(--acc)}
-[data-skin=warm] .pa-screen{border-radius:10px;padding:0}
-[data-skin=warm] .pa-info .pa-row{padding:11px 2px}
-[data-skin=warm] .pa-side-foot{padding-top:14px}
+/* 暖纸（Claude 暖纸日夜双模式）：微暖羊皮纸白与温润炭褐、居中大留白、克制陶土点缀。 */
+
+[data-skin=warm] {
+	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+	--display: "Iowan Old Style", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+	--mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+	--num: var(--font);
+	--r: 12px;
+	--r-sm: 8px;
+	--r-bubble: 18px;
+	--r-tail: 18px;
+	--r-comp: 18px;
+	--r-btn: 8px;
+	--r-chip: 8px;
+	--r-send: 50%;
+	--r-av: 50%;
+	--r-logo: 8px;
+	--side-w: 260px;
+	--pane-w: 380px;
+	--h-weight: 550;
+	--h-size: 18px;
+	--h-ls: -0.01em;
+	--label-ls: 0.02em;
+	--brand-ls: -0.015em;
+}
+
+[data-skin=warm][data-mode=light] {
+	--bg: #faf9f5;
+	--side: #f4f2ec;
+	--panel: #f4f2ec;
+	--card: #ffffff;
+	--fg: #1c1b18;
+	--mut: #66625a;
+	--mut2: #969187;
+	--line: #eae6dc;
+	--line-strong: #dad4c6;
+	--hover: #ece9e0;
+	--active: #e7e3d9;
+	--user-bg: #efece4;
+	--user-fg: #1c1b18;
+	--acc: #c96442;
+	--acc-fg: #fffaf5;
+	--acc-soft: rgba(201, 100, 66, 0.10);
+	--ok: #4d7c59;
+	--warn: #b87c24;
+	--danger: #c44536;
+	--shadow: 0 1px 2px rgba(28, 27, 24, 0.04), 0 6px 20px rgba(28, 27, 24, 0.04);
+	--comp-shadow: 0 2px 6px rgba(28, 27, 24, 0.04), 0 10px 28px rgba(28, 27, 24, 0.06);
+	--desk: linear-gradient(145deg, #d8d1c2, #9b9282);
+}
+
+[data-skin=warm][data-mode=dark] {
+	--bg: #21201d;
+	--side: #1b1a17;
+	--panel: #1b1a17;
+	--card: #2a2925;
+	--fg: #eeece5;
+	--mut: #a6a298;
+	--mut2: #78746b;
+	--line: #34322c;
+	--line-strong: #46433b;
+	--hover: #2d2b27;
+	--active: #34322c;
+	--user-bg: #2d2b27;
+	--user-fg: #eeece5;
+	--acc: #d97757;
+	--acc-fg: #1c1b18;
+	--acc-soft: rgba(217, 119, 87, 0.14);
+	--ok: #7db087;
+	--warn: #d9a34c;
+	--danger: #e06c5d;
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.26);
+	--comp-shadow: 0 2px 8px rgba(0, 0, 0, 0.24), 0 12px 32px rgba(0, 0, 0, 0.34);
+	--desk: linear-gradient(145deg, #433f38, #24221e);
+}
+
+/* ---- 全局排版与呼吸感 ---- */
+[data-skin=warm] .pa-app {
+	font-size: 14.5px;
+	line-height: 1.68;
+}
+
+/* ---- 安静左侧栏 ---- */
+[data-skin=warm] .pa-sidebar {
+	gap: 4px;
+	padding: 12px 10px;
+	border-right: 1px solid var(--line);
+}
+[data-skin=warm] .pa-brand {
+	padding: 2px 6px 8px;
+	gap: 8px;
+}
+[data-skin=warm] .pa-brand-name {
+	font-family: var(--font);
+	font-size: 14.5px;
+	font-weight: 600;
+	font-style: normal;
+	letter-spacing: var(--brand-ls);
+}
+[data-skin=warm] .pa-new-btn {
+	background: transparent;
+	border: 1px solid transparent;
+	padding: 8px 10px;
+	font-size: 13.5px;
+	font-weight: 500;
+	color: var(--fg);
+}
+[data-skin=warm] .pa-new-btn:hover {
+	background: var(--hover);
+	border-color: transparent;
+}
+[data-skin=warm] .pa-search {
+	padding: 6px 10px;
+	font-size: 13px;
+	border-radius: var(--r-sm);
+}
+[data-skin=warm] .pa-sec-label {
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--mut2);
+	padding: 12px 10px 4px;
+	letter-spacing: 0.02em;
+	text-transform: none;
+}
+[data-skin=warm] .pa-agent {
+	padding: 7px 9px;
+	gap: 9px;
+	border-radius: var(--r-sm);
+}
+[data-skin=warm] .pa-agent.active {
+	background: var(--active);
+}
+[data-skin=warm] .pa-agent-txt b {
+	font-family: var(--font);
+	font-size: 13.5px;
+	font-weight: 500;
+	color: var(--fg);
+}
+[data-skin=warm] .pa-agent-txt small {
+	font-size: 11.5px;
+	color: var(--mut2);
+}
+/* 侧栏里非图片文字头像轻降饱和，避免五颜六色方块抢视线 */
+[data-skin=warm] .pa-sidebar div.pa-avatar {
+	filter: saturate(0.45) contrast(0.92);
+	border-radius: 50%;
+}
+[data-skin=warm] .pa-sidebar .pa-badge {
+	background: var(--hover);
+	color: var(--mut);
+	border: 1px solid var(--line);
+	font-weight: 500;
+}
+@media (hover: hover) and (pointer: fine) {
+	[data-skin=warm] .pa-sidebar .pa-agents .pa-icon-btn.ghost {
+		opacity: 0.25;
+		transition: opacity var(--pa-dur), background var(--pa-dur), color var(--pa-dur);
+	}
+	[data-skin=warm] .pa-sidebar .pa-agents > div:hover .pa-icon-btn.ghost,
+	[data-skin=warm] .pa-sidebar .pa-agents .pa-icon-btn.ghost:focus-visible {
+		opacity: 1;
+	}
+}
+[data-skin=warm] .pa-side-foot {
+	padding-top: 10px;
+	border-top: 1px solid var(--line);
+}
+[data-skin=warm] .pa-me {
+	background: transparent;
+	border: 1px solid var(--line);
+	color: var(--mut);
+}
+
+/* ---- 极简聊天顶栏（融入暖纸画布） ---- */
+[data-skin=warm] .pa-chat-head {
+	padding: 12px 24px;
+	border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+	background: var(--bg);
+}
+[data-skin=warm] .pa-head-txt b {
+	font-family: var(--font);
+	font-size: 14.5px;
+	font-weight: 560;
+	letter-spacing: -0.01em;
+}
+[data-skin=warm] .pa-chat div.pa-avatar {
+	filter: saturate(0.45) contrast(0.92);
+}
+[data-skin=warm] .pa-chat-head .pa-chip,
+[data-skin=warm] .pa-chat-head .pa-icon-btn {
+	background: transparent;
+	border-color: transparent;
+	color: var(--mut);
+}
+[data-skin=warm] .pa-chat-head .pa-chip:hover,
+[data-skin=warm] .pa-chat-head .pa-icon-btn:hover {
+	background: var(--hover);
+	border-color: transparent;
+	color: var(--fg);
+}
+
+/* ---- 居中大留白消息流（单聊 AI 直落画布，群聊保留成员头像与名字） ---- */
+[data-skin=warm] .pa-scroll {
+	padding: 24px 28px 168px;
+}
+[data-skin=warm] .pa-thread-body {
+	max-width: min(740px, 100%);
+	gap: 22px;
+}
+[data-skin=warm] .pa-day {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	width: 100%;
+	font-family: var(--font);
+	font-style: normal;
+	font-size: 12px;
+	color: var(--mut2);
+}
+[data-skin=warm] .pa-day::before,
+[data-skin=warm] .pa-day::after {
+	content: "";
+	flex: 1;
+	border-top: 1px solid var(--line);
+}
+
+/* 用户消息：柔和暖纸轻块，无硬边框 */
+[data-skin=warm] .pa-msg.user .pa-bubble {
+	max-width: 76%;
+	padding: 11px 16px;
+	border: 0;
+	border-radius: 18px;
+	background: var(--user-bg);
+	color: var(--user-fg);
+	font-size: 14.5px;
+	line-height: 1.62;
+	box-shadow: none;
+}
+
+/* 单聊 AI 回复：隐藏左侧头像列，正文直接落在画布上；群聊 [data-testid="room-bot"] 完整保留 */
+[data-skin=warm] .pa-msg.bot:not([data-testid="room-bot"]) {
+	gap: 0;
+}
+[data-skin=warm] .pa-msg.bot:not([data-testid="room-bot"]) > .pa-av-col {
+	display: none;
+}
+[data-skin=warm] .pa-bot-body {
+	gap: 12px;
+}
+[data-skin=warm] .pa-bot-body .pa-bubble {
+	font-size: 15px;
+	line-height: 1.72;
+	padding-top: 0;
+}
+[data-skin=warm] .prose pre {
+	background: #23211d !important;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+}
+[data-skin=warm][data-mode=dark] .prose pre {
+	background: #181714 !important;
+}
+[data-skin=warm] .prose pre code.hljs {
+	background: transparent;
+	padding: 0;
+}
+[data-skin=warm] .prose blockquote {
+	border-left-color: var(--line-strong);
+	color: var(--mut);
+}
+
+/* 思考折行 / 工具步骤 / 活动状态：去厚重盒框，改为一行淡灰轻折行 + 淡暖细竖线 */
+[data-skin=warm] .pa-activity {
+	background: transparent;
+	border: 0;
+	padding: 2px 0;
+	font-family: var(--font);
+	font-style: normal;
+	font-size: 13px;
+	color: var(--mut2);
+}
+[data-skin=warm] .pa-activity .pa-spinner {
+	border-color: var(--line-strong);
+	border-top-color: var(--acc);
+}
+[data-skin=warm] .pa-thinking {
+	border: 0;
+	background: transparent;
+	padding: 0;
+}
+[data-skin=warm] .pa-thinking > summary {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 0;
+	font-size: 12.5px;
+	color: var(--mut2);
+	cursor: pointer;
+	list-style: none;
+}
+[data-skin=warm] .pa-thinking > summary:hover {
+	color: var(--mut);
+}
+[data-skin=warm] .pa-thinking-body {
+	margin: 6px 0 4px 6px;
+	padding: 2px 0 2px 14px;
+	border-left: 1.5px solid var(--line-strong);
+	color: var(--mut);
+	font-size: 13px;
+	line-height: 1.65;
+	background: transparent;
+}
+[data-skin=warm] .pa-steps {
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+}
+[data-skin=warm] .pa-steps-head {
+	padding: 3px 0;
+	font-size: 13px;
+	color: var(--mut);
+	width: auto;
+	gap: 6px;
+}
+[data-skin=warm] .pa-steps-head:hover {
+	background: transparent;
+	color: var(--fg);
+}
+[data-skin=warm] .pa-steps-list {
+	padding: 0 0 0 14px;
+	margin-left: 6px;
+	border-left: 1.5px solid var(--line-strong);
+}
+[data-skin=warm] .pa-steps.open .pa-steps-list > ol {
+	padding: 4px 0 6px;
+}
+[data-skin=warm] .pa-st-dot {
+	background: transparent;
+	border: 1px solid var(--ok);
+	color: var(--ok);
+}
+
+/* 平面克制卡片：1px 发丝边，去厚重边框与多色噪点 */
+[data-skin=warm] .pa-card {
+	border: 1px solid var(--line);
+	border-radius: var(--r);
+	background: var(--card);
+	box-shadow: none;
+}
+[data-skin=warm] .pa-file-card {
+	padding: 12px 14px;
+}
+[data-skin=warm] .pa-file-ic {
+	background: var(--hover);
+	color: var(--mut);
+	border-radius: 8px;
+}
+[data-skin=warm] .pa-approval,
+[data-skin=warm] .pa-question,
+[data-skin=warm] .pa-plan {
+	padding: 14px 16px;
+}
+[data-skin=warm] .pa-card-top b {
+	font-family: var(--font);
+	font-size: 14px;
+	font-weight: 580;
+}
+[data-skin=warm] .pa-tag {
+	background: var(--hover);
+	border: 0;
+	color: var(--mut);
+	font-size: 11px;
+}
+[data-skin=warm] .pa-kv {
+	border-top: 1px solid var(--line);
+	padding: 6px 0;
+}
+[data-skin=warm] .pa-btn {
+	height: 32px;
+	padding: 0 14px;
+	border-radius: var(--r-btn);
+	font-size: 13px;
+}
+[data-skin=warm] .pa-btn.primary {
+	background: var(--acc);
+	color: var(--acc-fg);
+}
+[data-skin=warm] .pa-btn.primary:hover {
+	filter: brightness(0.95);
+}
+[data-skin=warm] .pa-opt {
+	background: transparent;
+	padding: 10px 12px;
+	border-color: var(--line);
+}
+[data-skin=warm] .pa-opt:hover {
+	background: var(--hover);
+	border-color: var(--line-strong);
+}
+
+/* ---- 底部悬浮输入框：唯一轻浮焦点 + 工具行去框化 ---- */
+[data-skin=warm] .pa-composer-wrap {
+	padding: 0 24px 18px;
+}
+[data-skin=warm] .pa-composer {
+	max-width: 740px;
+	padding: 12px 12px 10px 16px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-comp);
+	background: var(--card);
+	box-shadow: var(--comp-shadow);
+}
+[data-skin=warm] .pa-composer:focus-within {
+	border-color: color-mix(in srgb, var(--acc) 55%, var(--line-strong));
+	box-shadow: var(--comp-shadow), 0 0 0 3px var(--acc-soft);
+}
+[data-skin=warm] .pa-composer-tools .pa-chip,
+[data-skin=warm] .pa-composer-tools .pa-icon-btn,
+[data-skin=warm] .pa-composer-bar .pa-icon-btn {
+	background: transparent;
+	border-color: transparent;
+	color: var(--mut);
+}
+[data-skin=warm] .pa-composer-tools .pa-chip:hover,
+[data-skin=warm] .pa-composer-tools .pa-icon-btn:hover,
+[data-skin=warm] .pa-composer-bar .pa-icon-btn:hover {
+	background: var(--hover);
+	border-color: transparent;
+	color: var(--fg);
+}
+[data-skin=warm] .pa-send {
+	width: 34px;
+	height: 34px;
+	border-radius: 50%;
+	background: var(--acc);
+	color: var(--acc-fg);
+}
+[data-skin=warm] .pa-send:hover {
+	transform: translateY(-1px);
+	filter: brightness(0.95);
+}
+
+/* ---- 右侧辅助工作区 & 助理详情 ---- */
+[data-skin=warm] .pa-pane {
+	border-left: 1px solid var(--line);
+	background: var(--bg);
+}
+[data-skin=warm] .pa-stats {
+	border: 0;
+	border-top: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
+	border-radius: 0;
+}
+[data-skin=warm] .pa-info-details {
+	border-bottom-color: var(--line);
+}
+
+/* ---- 设置弹窗与「模型与渠道」全面降噪 ---- */
+[data-skin=warm] [data-testid="settings-dialog"] {
+	background: var(--bg);
+	border: 1px solid var(--line);
+	box-shadow: var(--comp-shadow);
+}
+[data-skin=warm] [data-testid="settings-nav"] {
+	background: var(--side);
+	border-color: var(--line);
+}
+[data-skin=warm] [data-testid="settings-nav"] button[aria-current="page"] {
+	background: var(--active);
+	color: var(--fg);
+}
+[data-skin=warm] [data-testid="settings-content"] {
+	background: var(--bg);
+}
+[data-skin=warm] [data-testid="model-services-panel"] [data-testid="service-card"],
+[data-skin=warm] [data-testid="cli-agents-list"] > div {
+	background: var(--card);
+	border-color: var(--line);
+	box-shadow: none;
+}
+/* 暖纸模式下柔化模型渠道与编程工具的彩色方块图标和彩色徽章墙，保持克制易读 */
+[data-skin=warm] [data-testid="service-icon"][data-service-icon-kind="brand"] {
+	background: var(--bg);
+	border-color: var(--line);
+	color: var(--fg);
+}
+[data-skin=warm] [data-testid="service-icon"]:not([data-service-icon-kind="brand"]),
+[data-skin=warm] [data-testid="cli-agents-list"] > div > div:first-child > span[aria-hidden] {
+	background: var(--hover);
+	color: var(--mut);
+	border: 1px solid var(--line);
+}
+[data-skin=warm] [data-testid="model-services-panel"] span.rounded-full:not(:empty),
+[data-skin=warm] [data-testid="cli-agents-list"] span.rounded-full:not(:empty) {
+	background: var(--hover);
+	color: var(--mut);
+	font-weight: 450;
+}
+[data-skin=warm] [data-testid="model-services-panel"] [data-testid^="service-caps-"] span.rounded-full:not(:empty) {
+	background: transparent;
+	padding-inline: 2px;
+	color: var(--mut2);
+	font-size: 11px;
+}
+[data-skin=warm] [data-testid="model-services-panel"] [data-testid^="service-caps-"] span.rounded-full:not(:empty) + span.rounded-full:not(:empty)::before {
+	content: "·";
+	margin-right: 4px;
+	color: var(--line-strong);
+}
+
+/* ---- 手机端窄屏精调 ---- */
+@media (max-width: 820px) {
+	[data-skin=warm] .pa-chat-head {
+		padding: 10px 14px;
+	}
+	[data-skin=warm] .pa-scroll {
+		padding: 16px 14px 160px;
+	}
+	[data-skin=warm] .pa-msg.user .pa-bubble {
+		max-width: 86%;
+	}
+	[data-skin=warm] .pa-composer-wrap {
+		padding: 0 10px calc(10px + env(safe-area-inset-bottom));
+	}
+}

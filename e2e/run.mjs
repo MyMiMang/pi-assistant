@@ -287,7 +287,7 @@ await step("右侧信息面板标签栏自适应：240/320/420/600 宽下每个�
 let pairUrl = "";
 await step("设置：模型页 + 配对二维码", async () => {
 	await page.getByRole("button", { name: "设置" }).first().click();
-	await page.getByRole("button", { name: "模型服务" }).first().waitFor();
+	await page.getByRole("button", { name: "模型与渠道" }).first().waitFor();
 	await page.waitForTimeout(300);
 	await page.screenshot({ path: join(SHOTS, "08-settings-models.png") });
 	await page.getByRole("button", { name: "远程访问与设备" }).click();
@@ -471,10 +471,10 @@ await step("外观：4 套主题 + 浅色/深色/跟随系统 + 强调色，按�
 	await p.getByRole("button", { name: "跟随系统" }).waitFor();
 	const radios = p.getByRole("radio");
 	if ((await radios.count()) < 4) throw new Error("应至少有 4 套主题");
-	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== "noir") throw new Error("默认主题应为 noir");
+	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== "warm") throw new Error("默认主题应为 warm");
 	await p.waitForTimeout(400);
 	await p.screenshot({ path: join(SHOTS, "16-settings-appearance.png") });
-	await p.getByRole("radio", { name: "暖色人文" }).click();
+	await p.getByRole("radio", { name: "暖纸" }).click();
 	await p.getByRole("button", { name: "深色", exact: true }).click();
 	await p.getByLabel("#4f6b5a").click();
 	await p.waitForTimeout(300);

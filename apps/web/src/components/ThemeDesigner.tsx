@@ -341,14 +341,14 @@ export function ThemeDesigner({ open, onClose, initial, onThemeDraft, uploadFn, 
 							/>
 							{needsSetup && (
 								<Button size="sm" onClick={goToModels} data-testid="theme-model-configure">
-									去「设置 › 模型服务」配置
+									去「设置 › 模型与渠道」配置
 								</Button>
 							)}
 							{!needsSetup && defaultPrefix && <span className="text-[11px] text-mut2">（助理未显式选模型，跟随默认）</span>}
 						</div>
 						{needsSetup && (
 							<div className="mt-1 text-xs text-amber-700 dark:text-amber-300" data-testid="theme-model-empty">
-								{modelsError ? "模型列表加载失败。" : "还没有配置可用的聊天模型。"}去「设置 › 模型服务」登录 / 选一个默认模型后回来（不会偷偷用别的收费模型）。
+								{modelsError ? "模型列表加载失败。" : "还没有配置可用的聊天模型。"}去「设置 › 模型与渠道」登录 / 选一个默认模型后回来（不会偷偷用别的收费模型）。
 							</div>
 						)}
 						{!needsSetup && noModel && <div className="mt-1 text-xs text-mut">请先选一个这次要用的模型。</div>}

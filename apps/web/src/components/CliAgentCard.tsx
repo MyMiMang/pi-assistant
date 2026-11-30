@@ -7,7 +7,8 @@
 import { NATIVE_ACP_AGENTS, type NativeCliStatus, type NativeProviderId } from "@pi-assistant/shared";
 import { CheckCircle2, Download, LogIn, Plus, RefreshCw, Terminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ApiError, api, base } from "../api";
+import { ApiError, api } from "../api";
+import { AGY_ACCOUNTS_URL, AGY_DEFAULT_QUOTA_KEY, AgyAccountQuotaCard, AgyQuotaSummary, isLocalAgyPage, useAgyQuota, type AgyQuotaController } from "./AgyQuotaPanel";
 import { Badge, Button, Fold, Help, Input, Modal, useConfirm } from "./ui";
 
 interface CliInfo extends NativeCliStatus {
@@ -160,13 +161,15 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	const supported = info?.platformSupported !== false;
 	const apiKey = info?.authType === "api-key";
 	const ready = supported && !info?.statusPending && !!info?.installed && !!info.registered && (info.loggedIn || !!k.loginOptional);
+	const isLocalAgy = kind === "antigravity" && isLocalAgyPage();
+	const agyQuota = useAgyQuota(isLocalAgy && !!info?.installed && !info.operation && !!info?.loggedIn);
 	return (
 		<div className="space-y-2 rounded-xl border border-line p-3" data-testid={`${kind}-card`} data-installed={String(!!info?.installed)} data-logged-in={String(!!info?.loggedIn)} data-registered={String(!!info?.registered)} data-platform-supported={String(supported)}>
 			<div className="flex flex-wrap items-center gap-2.5">
 				<span aria-hidden className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${k.tone}`}>
 					<Terminal size={18} />
 				</span>
-				<div className="min-w-0 flex-1 break-words">
+				<div className="min-w-[220px] flex-1 break-words">
 					<div className="flex flex-wrap items-center gap-1.5">
 						<span className="text-sm font-medium">{k.title}</span>
 						{ready && <CheckCircle2 size={14} className="shrink-0 text-emerald-500" aria-label="可用" />}
@@ -174,7 +177,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 					</div>
 					<div className="text-[11px] text-mut">{k.summary}</div>
 				</div>
-				<div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-1.5 sm:w-auto" data-testid={`${kind}-actions`}>
+				<div className="flex flex-wrap items-center justify-end gap-1.5 sm:ml-auto" data-testid={`${kind}-actions`}>
 					{info && (!supported ? (
 						<Button size="sm" disabled><Download size={13} /> 安装</Button>
 					) : info.operation ? (
@@ -188,9 +191,9 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 					) : (
 						<Button size="sm" variant="outline" disabled={busy} onClick={() => void action("check-update")}>检查更新</Button>
 					))}
-					{kind === "antigravity" && isLocalAgyPage() && (
+					{isLocalAgy && (
 						<AgyAccounts canImportBesideLogin={!!info?.installed && !info.loggedIn && supported && !apiKey && !info.operation}
-							disabled={busy || !!info?.operation} loggedIn={info?.loggedIn} onChanged={() => void check(false)} />
+							disabled={busy || !!info?.operation} loggedIn={info?.loggedIn} quota={agyQuota} onChanged={() => void check(false)} />
 					)}
 					<Button size="sm" variant="outline" disabled={busy || !!info?.operation} onClick={() => void check(true)} data-testid={`${kind}-recheck`}>
 						<RefreshCw size={13} className={busy ? "animate-spin" : undefined} /> 重新检测
@@ -219,6 +222,9 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 				{!info?.operation && info?.updateBlocked && <span className="text-mut">有新版本 v{info.latestVersion}，{info.updateBlocked}</span>}
 				{info?.registered && !info.statusPending && <span className="text-mut">{k.models}</span>}
 			</div>
+			{isLocalAgy && info?.installed && info?.loggedIn && !info.operation && (
+				<AgyQuotaSummary quota={agyQuota} disabled={busy} />
+			)}
 			{err && info && <div role="alert" className="break-words text-xs text-red-500">{err}</div>}
 			{kind === "claude-code" && <ClaudeCustomModels onChanged={onChanged} />}
 			{/* 装好但没登录时检测报的「需要登录」不显示：「未登录」标签已经说明了；只显示安装失败和真正的检测异常 */}
@@ -227,7 +233,6 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	);
 }
 
-const AGY_ACCOUNTS_URL = "/api/agy-rt-import";
 const AGY_IMPORT_UNAVAILABLE = "此版本暂不支持多账号管理，请使用原来的登录方式。";
 const AGY_IMPORT_LABEL = "用 RT 导入账号";
 const AGY_GOOGLE_ADD_LABEL = "用 Google 登录添加";
@@ -249,10 +254,6 @@ type AgyAccountStatus = {
 	current: AgyIdentity | null;
 	accounts: (AgyIdentity & { state: keyof typeof AGY_ACCOUNT_STATES; source?: "google" | "rt" })[];
 };
-
-function isLocalAgyPage() {
-	return !base() && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
-}
 
 function agyAccountsApi<T>(suffix = "", json?: object, signal?: AbortSignal) {
 	// 不向配对服务器或重定向目标发送凭据；服务端仍须独立验证请求来自本机。
@@ -280,8 +281,8 @@ function agyGoogleLoginError(code?: string) {
 	return "未能完成 Google 登录添加，请确认已在打开的终端里完成授权并重试。";
 }
 
-function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
-	canImportBesideLogin: boolean; disabled: boolean; loggedIn?: boolean; onChanged: () => void;
+function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, quota, onChanged }: {
+	canImportBesideLogin: boolean; disabled: boolean; loggedIn?: boolean; quota: AgyQuotaController; onChanged: () => void;
 }) {
 	const [status, setStatus] = useState<AgyAccountStatus | null>();
 	const [open, setOpen] = useState(false);
@@ -293,6 +294,7 @@ function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
 	const pending = useRef(false);
 	const statusRequest = useRef(0);
 	const googleRunning = status?.googleLogin?.state === "running";
+	const prevGoogleState = useRef<string | undefined>(undefined);
 
 	const refresh = useCallback(async (signal?: AbortSignal) => {
 		const request = ++statusRequest.current;
@@ -317,6 +319,11 @@ function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
 		}, 1200);
 		return () => window.clearInterval(timer);
 	}, [googleRunning, refresh]);
+	useEffect(() => {
+		const nextState = status?.googleLogin?.state;
+		if (prevGoogleState.current === "running" && nextState === "succeeded") void quota.reload();
+		prevGoogleState.current = nextState;
+	}, [status?.googleLogin?.state, quota.reload]);
 
 	const mutate = async (...[operation, payload]: ["add", { refreshToken: string }] | ["switch" | "remove", { subject: string }] | ["switch-google" | "google-login/start" | "google-login/cancel", Record<string, never>]) => {
 		if (pending.current || disabled || status?.available !== true || (operation === "add" && status.canAdd === false) || (operation === "switch" && status.canSwitch === false) || (operation === "google-login/start" && !status.canGoogleLogin)) return;
@@ -342,6 +349,7 @@ function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
 			else if (changed && operation === "switch" && refreshed?.current?.subject !== payload.subject) setError(agyAccountError(null, operation));
 			pending.current = false;
 			setBusy(false);
+			if (changed && (operation === "add" || operation === "switch" || operation === "switch-google" || operation === "remove")) void quota.reload();
 			if (operation === "switch" || operation === "switch-google" || operation === "remove") onChanged();
 		}
 	};
@@ -351,6 +359,7 @@ function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
 		setOpen(true);
 		setStatus(undefined);
 		void refresh();
+		void quota.reload();
 	};
 	const close = () => {
 		if (!pending.current) {
@@ -359,6 +368,8 @@ function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
 		}
 	};
 	const currentText = status?.current?.email ?? (status?.available ? (loggedIn ? "Google 账号登录" : "未登录") : "未知");
+	const defaultQuota = quota.data?.quotas[AGY_DEFAULT_QUOTA_KEY];
+	const showDefaultQuota = status?.available === true && ((!status.current && !!loggedIn) || !!defaultQuota);
 	return (
 		<>
 			{canImportBesideLogin && status?.available === true && status.canAdd !== false && (
@@ -370,10 +381,32 @@ function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
 				<div className="space-y-3 p-5 text-sm" aria-busy={busy}>
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<p className="min-w-0 break-all">当前账号：{currentText}</p>
-						{status?.available === true && status.current && (
-							<Button size="sm" variant="ghost" disabled={disabled || busy || googleRunning} onClick={() => void mutate("switch-google", {})}>切回原 Google 登录</Button>
-						)}
+						<div className="flex flex-wrap items-center gap-1.5">
+							{status?.available === true && (
+								<Button size="sm" variant="outline" disabled={disabled || busy || googleRunning || quota.refreshing !== null} onClick={() => void quota.refreshAll()} data-testid="agy-quota-refresh-all">
+									<RefreshCw size={12} className={quota.refreshing === "all" ? "animate-spin" : undefined} />
+									{quota.refreshing === "all" ? "刷新中…" : "刷新全部额度"}
+								</Button>
+							)}
+							{status?.available === true && status.current && (
+								<Button size="sm" variant="ghost" disabled={disabled || busy || googleRunning} onClick={() => void mutate("switch-google", {})}>切回原 Google 登录</Button>
+							)}
+						</div>
 					</div>
+					{quota.notice && <p role="status" className="text-xs text-mut2">{quota.notice}</p>}
+					{quota.requestError && <p className="text-xs text-mut2">{quota.requestError}</p>}
+					{showDefaultQuota && (
+						<div className="rounded-lg border border-line p-2.5">
+							<div className="text-xs text-mut">{!status?.current ? "原 Google 登录（当前使用）" : "原 Google 登录"}</div>
+							<AgyAccountQuotaCard
+								item={defaultQuota}
+								loading={quota.loading}
+								refreshing={quota.refreshing === "current" || quota.refreshing === "all"}
+								disabled={disabled || busy || googleRunning || quota.refreshing !== null}
+								onRefresh={!status?.current ? () => void quota.refreshCurrent() : undefined}
+							/>
+						</div>
+					)}
 					{status === undefined ? <p role="status" className="text-mut">正在读取账号…</p> : status?.available !== true ? (
 						<p className="text-mut">{status?.addReason === "protected_storage_unavailable" ? "安全存储不可用，暂不能管理多账号。原登录不受影响。" : AGY_IMPORT_UNAVAILABLE}</p>
 					) : (
@@ -381,22 +414,31 @@ function AgyAccounts({ canImportBesideLogin, disabled, loggedIn, onChanged }: {
 							<p className="text-xs text-mut">支持用 Google 登录或 RT 添加多个账号并随时切换；只影响 Pi 里的反重力，不动你电脑上单独打开的反重力。添加后不会自动切换，当前使用中的账号不能移除。</p>
 							{status.canAdd === false && <p className="text-xs text-mut">{status.addReason === "cli_not_installed" ? "请先安装 Antigravity，再添加或切换账号。" : "当前环境暂不支持添加账号。"}</p>}
 							{status.accounts.length > 0 ? (
-								<ul className="max-h-56 space-y-2 overflow-y-auto" aria-label="已导入账号">
+								<ul className="max-h-72 space-y-2 overflow-y-auto" aria-label="已导入账号">
 									{status.accounts.map((account) => {
 										const current = status.current?.subject === account.subject;
 										const sourceLabel = account.source === "google" ? "Google 登录 · " : account.source === "rt" ? "RT · " : "";
 										return (
-											<li key={account.subject} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-2">
-												<div className="min-w-0 flex-1 break-all">
-													<div>{account.email}</div>
-													<div className="text-xs text-mut">{current ? "当前使用 · " : ""}{sourceLabel}{AGY_ACCOUNT_STATES[account.state] ?? "状态未知"}</div>
+											<li key={account.subject} className="rounded-lg border border-line p-2.5">
+												<div className="flex flex-wrap items-center gap-2">
+													<div className="min-w-0 flex-1 break-all">
+														<div>{account.email}</div>
+														<div className="text-xs text-mut">{current ? "当前使用 · " : ""}{sourceLabel}{AGY_ACCOUNT_STATES[account.state] ?? "状态未知"}</div>
+													</div>
+													{!current && status.canSwitch !== false && <Button size="sm" variant="outline" disabled={disabled || busy || googleRunning || account.state === "invalid"} onClick={() => void mutate("switch", { subject: account.subject })}>切换到此账号</Button>}
+													<Button size="sm" variant="ghost" disabled={disabled || busy || googleRunning || current} onClick={async () => {
+														if (await confirm({ title: "移除账号？", body: <span className="break-all">确定移除 {account.email}？</span>, ok: "移除", danger: true })) {
+															await mutate("remove", { subject: account.subject });
+														}
+													}}>移除</Button>
 												</div>
-												{!current && status.canSwitch !== false && <Button size="sm" variant="outline" disabled={disabled || busy || googleRunning || account.state === "invalid"} onClick={() => void mutate("switch", { subject: account.subject })}>切换到此账号</Button>}
-												<Button size="sm" variant="ghost" disabled={disabled || busy || googleRunning || current} onClick={async () => {
-													if (await confirm({ title: "移除账号？", body: <span className="break-all">确定移除 {account.email}？</span>, ok: "移除", danger: true })) {
-														await mutate("remove", { subject: account.subject });
-													}
-												}}>移除</Button>
+												<AgyAccountQuotaCard
+													item={quota.data?.quotas[account.subject]}
+													loading={quota.loading}
+													refreshing={quota.refreshing === account.subject || quota.refreshing === "all"}
+													disabled={disabled || busy || googleRunning || quota.refreshing !== null}
+													onRefresh={() => void quota.refreshSubject(account.subject)}
+												/>
 											</li>
 										);
 									})}

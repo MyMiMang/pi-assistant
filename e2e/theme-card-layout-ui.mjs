@@ -22,8 +22,8 @@ try {
  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(base+'/?settings=appearance');
  await page.locator('[data-theme-id="pixel"]').waitFor();
- assert.equal(await page.locator('button[data-theme-id]').first().getAttribute('data-theme-id'),'noir');
- assert.equal(await page.locator('button[data-theme-id="noir"]').getAttribute('aria-checked'),'true','fresh storage defaults to noir');
+ assert.equal(await page.locator('button[data-theme-id]').first().getAttribute('data-theme-id'),'warm');
+ assert.equal(await page.locator('button[data-theme-id="warm"]').getAttribute('aria-checked'),'true','fresh storage defaults to warm');
  // 用正式“另存”流程生成合法DIY主题，再把名字设成合法最大长度内无空格字符串。
  await page.getByTestId('copy-pixel').click();
  await page.getByTestId('theme-designer').waitFor();

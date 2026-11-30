@@ -30,7 +30,7 @@ import { ChatSettings } from "./ChatSettings";
 
 /** 设置导航：17 项分 5 组（只加分组标题，仍是一层点击，不变二级树）。旧 key / 深链全部保留。 */
 const GROUPS: { title: string; items: readonly (readonly [string, string, typeof Monitor])[] }[] = [
-	{ title: "模型与语音", items: [["models", "模型服务", Monitor], ["voice", "语音配置", Mic]] },
+	{ title: "模型与语音", items: [["models", "模型与渠道", Monitor], ["voice", "语音配置", Mic]] },
 	{ title: "电脑", items: [["computer", "助理电脑", MonitorPlay], ["host", "操作这台电脑", Hand]] },
 	{ title: "助理能力", items: [["memory", "记忆", Brain], ["skills", "技能库", Puzzle], ["extensions", "扩展（MCP）", Plug]] },
 	{ title: "连接", items: [["channels", "渠道", MessagesSquare], ["email", "邮箱", Mail], ["remote", "远程访问与设备", Wifi], ["entry", "固定地址 / 入口", Globe]] },
@@ -54,7 +54,7 @@ export default function Settings() {
 								{t(g.title)}
 							</div>
 							{g.items.map(([k, label, Icon]) => (
-								<button key={k} aria-current={settings === k ? "page" : undefined} data-tab={k} onClick={() => set({ settings: k })} className={cx("flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm whitespace-nowrap", settings === k ? "bg-accent-soft font-medium text-accent" : "hover:bg-zinc-100 dark:hover:bg-zinc-800")}>
+								<button key={k} aria-current={settings === k ? "page" : undefined} data-tab={k} onClick={() => set({ settings: k })} className={cx("flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm whitespace-nowrap", settings === k ? "bg-accent-soft font-medium text-accent" : "hover:bg-hover")}>
 									<Icon size={16} className="shrink-0" />
 									{/* 预留加粗后的宽度：选中时字变粗也不会把后面的标签挤动（手机上横排时） */}
 									<span className="grid">

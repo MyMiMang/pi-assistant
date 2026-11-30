@@ -4,8 +4,8 @@
 /* Tailwind zinc 灰阶的两端锚点：zinc-50…950 = 在两者之间按比例混合，让旧组件自动带上主题的冷暖与明暗。 */
 [data-skin=glass][data-mode=light]  { --z-light: #f7f8fc; --z-dark: #1d1d1f; }
 [data-skin=glass][data-mode=dark]   { --z-light: #f5f5f7; --z-dark: #0b0d1a; }
-[data-skin=warm][data-mode=light]   { --z-light: #fffcf6; --z-dark: #2a251f; }
-[data-skin=warm][data-mode=dark]    { --z-light: #ede5d6; --z-dark: #1c1915; }
+[data-skin=warm][data-mode=light]   { --z-light: #faf9f5; --z-dark: #1c1b18; }
+[data-skin=warm][data-mode=dark]    { --z-light: #eeece5; --z-dark: #21201d; }
 [data-skin=pixel][data-mode=light]  { --z-light: #fffdf8; --z-dark: #3a3340; }
 [data-skin=pixel][data-mode=dark]   { --z-light: #f0ecf7; --z-dark: #181524; }
 [data-skin=noir][data-mode=light]   { --z-light: #ffffff; --z-dark: #0c0c10; }

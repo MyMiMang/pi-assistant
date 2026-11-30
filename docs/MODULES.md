@@ -295,7 +295,7 @@
 | `novnc.d.ts` | noVNC 类型 |
 | `styles.css` | 全局样式入口 |
 | `hooks/` | useVoiceInput、useDefaultVoicePrep、useLocalAsrCatalog |
-| `themes/` | 主题 CSS 与注册表（开关、帮助气泡、下载条样式在 `app.css` 末尾） |
+| `themes/` | 主题 CSS 与注册表（默认主题为「暖纸」日夜双模式，保留暗夜/毛玻璃/像素风与 DIY；开关、帮助气泡、下载条样式在 `app.css` 末尾） |
 | `pet/` | 桌宠页面与孵化 |
 | `components/` | 见下节 |
 
@@ -364,7 +364,8 @@
 | `ChatSettings.tsx` | 设置 › 聊天与输入 |
 | `Models.tsx` | provider 列表、登录、默认模型 |
 | `ModelServices.tsx` | 统一模型服务 |
-| `CliAgentCard.tsx` | 本机命令行模型卡片（Claude Code / Codex 共用；`KINDS` 放每家文案，`CliAgentCards` 渲染全部，`CLI_KINDS` 供模型服务页过滤） |
+| `CliAgentCard.tsx` | 本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`KINDS` 放每家文案，`CliAgentCards` 渲染全部，`CLI_KINDS` 供模型与渠道页过滤） |
+| `AgyQuotaPanel.tsx` | Antigravity 多账号实时额度按需读取与手动刷新（卡片摘要 `AgyQuotaSummary`、多账号弹窗单号额度 `AgyAccountQuotaCard`、`useAgyQuota`、本机守卫与时间格式化） |
 | `ClaudeCodeCard.tsx` | 模型服务页的「Claude Code（本机）」卡片：检测状态、重新检测、登录提示 |
 | `CustomProvider.tsx` | 自定义服务表单 |
 | `RelayDetail.tsx` | 中转服务详情（单列） |

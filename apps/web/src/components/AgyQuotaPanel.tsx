@@ -1,0 +1,290 @@
+/**
+ * Antigravity（反重力）多账号实时额度展示与按需刷新（消费 /api/agy-rt-import/quota 与 /refresh）。
+ * 严禁定时轮询；仅在挂载展开、打开管理弹窗、账号变更及用户手动点刷新时按需请求，且仅限本机页面调用。
+ */
+import type { AgyAccountQuota, AgyQuotaGroup, AgyQuotaMapResponse } from "@pi-assistant/shared";
+import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, api, base } from "../api";
+import { Button, cx } from "./ui";
+
+export const AGY_ACCOUNTS_URL = "/api/agy-rt-import";
+export const AGY_DEFAULT_QUOTA_KEY = "__default__";
+
+export function isLocalAgyPage() {
+	return !base() && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+}
+
+async function agyQuotaApi<T>(suffix: "/quota" | "/quota/refresh", json?: object, signal?: AbortSignal) {
+	if (!isLocalAgyPage()) throw new ApiError(403, "local_only");
+	return api<T>(AGY_ACCOUNTS_URL + suffix, {
+		method: json ? "POST" : "GET",
+		json,
+		signal,
+		redirect: "error",
+		cache: "no-store",
+	});
+}
+
+function pad2(n: number) {
+	return String(n).padStart(2, "0");
+}
+
+/** 将 ISO 重置时间格式化为「今天 HH:mm 重置」「明天 HH:mm 重置」或「M月D日 HH:mm 重置」。 */
+export function formatQuotaResetTime(iso?: string | null, now = new Date()): string {
+	if (!iso) return "";
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return "";
+	const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+	const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+	if (sameDay(d, now)) return `今天 ${hm} 重置`;
+	const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+	if (sameDay(d, tomorrow)) return `明天 ${hm} 重置`;
+	return `${d.getMonth() + 1}月${d.getDate()}日 ${hm} 重置`;
+}
+
+function toPercent(fraction: number): number {
+	if (!Number.isFinite(fraction)) return 0;
+	return Math.max(0, Math.min(100, Math.round(fraction * 100)));
+}
+
+function barColor(pct: number): string {
+	if (pct > 25) return "var(--ok, #4d7c59)";
+	if (pct > 10) return "var(--warn, #b87c24)";
+	return "var(--danger, #c44536)";
+}
+
+function fallbackQuotaError(quota?: AgyAccountQuota): string {
+	if (quota?.errorMessage) return quota.errorMessage;
+	if (quota?.status === "expired") return "账号登录已过期，请重新登录或切换账号。";
+	if (quota?.status === "unavailable") return "当前账号暂不支持查询实时额度。";
+	return "暂未获取到额度信息，可稍后点击刷新重试。";
+}
+
+export interface AgyQuotaController {
+	data: AgyQuotaMapResponse | null;
+	loading: boolean;
+	refreshing: string | null;
+	notice: string;
+	requestError: string;
+	reload: () => Promise<void>;
+	refreshCurrent: () => Promise<void>;
+	refreshSubject: (subject: string) => Promise<void>;
+	refreshAll: () => Promise<void>;
+}
+
+/** 按需读取并手动刷新 Antigravity 额度（无任何自动轮询定时器）。 */
+export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaController {
+	const [data, setData] = useState<AgyQuotaMapResponse | null>(null);
+	const [loading, setLoading] = useState(false);
+	const [refreshing, setRefreshing] = useState<string | null>(null);
+	const [notice, setNotice] = useState("");
+	const [requestError, setRequestError] = useState("");
+	const dataSeq = useRef(0);
+	const readSeq = useRef(0);
+	const refreshSeq = useRef(0);
+	const refreshingRef = useRef<string | null>(null);
+	const noticeTimer = useRef<number | null>(null);
+
+	const showNotice = useCallback((text: string) => {
+		setNotice(text);
+		if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+		noticeTimer.current = window.setTimeout(() => setNotice(""), 3200);
+	}, []);
+
+	useEffect(() => () => {
+		if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+	}, []);
+
+	const fetchReadonly = useCallback(async (signal?: AbortSignal) => {
+		if (!isLocalAgyPage()) return;
+		const dId = ++dataSeq.current;
+		const rId = ++readSeq.current;
+		setLoading(true);
+		try {
+			const res = await agyQuotaApi<AgyQuotaMapResponse>("/quota", undefined, signal);
+			if (!signal?.aborted && dId === dataSeq.current) {
+				setData(res);
+				setRequestError("");
+			}
+		} catch (e) {
+			if (!signal?.aborted && dId === dataSeq.current) {
+				if (e instanceof ApiError && [403, 404, 501, 503].includes(e.status)) {
+					setRequestError("");
+				} else {
+					setRequestError("暂未能读取实时额度，请稍后重试。");
+				}
+			}
+		} finally {
+			if (!signal?.aborted && rId === readSeq.current) setLoading(false);
+		}
+	}, []);
+
+	useEffect(() => {
+		if (!enabled) return;
+		const controller = new AbortController();
+		void fetchReadonly(controller.signal);
+		return () => controller.abort();
+	}, [enabled, refreshTick, fetchReadonly]);
+
+	const runRefresh = useCallback(async (tag: string, payload: Record<string, unknown>, targetKey?: string) => {
+		if (!isLocalAgyPage() || refreshingRef.current) return;
+		const dId = ++dataSeq.current;
+		const fId = ++refreshSeq.current;
+		refreshingRef.current = tag;
+		setRefreshing(tag);
+		setRequestError("");
+		try {
+			const res = await agyQuotaApi<AgyQuotaMapResponse>("/quota/refresh", payload);
+			if (dId !== dataSeq.current) return;
+			setData(res);
+			const key = targetKey ?? res.activeKey ?? AGY_DEFAULT_QUOTA_KEY;
+			if (tag === "all") {
+				const vals = Object.values(res.quotas);
+				if (vals.length > 0 && vals.every((q) => q.cached)) showNotice("刚刚已刷新");
+			} else if (res.quotas[key]?.cached) {
+				showNotice("刚刚已刷新");
+			}
+		} catch {
+			if (dId === dataSeq.current) setRequestError("刷新额度失败，请检查网络后重试。");
+		} finally {
+			if (fId === refreshSeq.current) {
+				refreshingRef.current = null;
+				setRefreshing(null);
+			}
+		}
+	}, [showNotice]);
+
+	const reload = useCallback(() => fetchReadonly(), [fetchReadonly]);
+	const refreshCurrent = useCallback(() => runRefresh("current", {}), [runRefresh]);
+	const refreshSubject = useCallback((subject: string) => runRefresh(subject, { subject }, subject), [runRefresh]);
+	const refreshAll = useCallback(() => runRefresh("all", { all: true }), [runRefresh]);
+
+	return useMemo(
+		() => ({ data, loading, refreshing, notice, requestError, reload, refreshCurrent, refreshSubject, refreshAll }),
+		[data, loading, refreshing, notice, requestError, reload, refreshCurrent, refreshSubject, refreshAll],
+	);
+}
+
+function QuotaGroupsList({ groups, compact }: { groups: AgyQuotaGroup[]; compact?: boolean }) {
+	if (!groups.length) return <div className="text-[11px] text-mut2">暂无模型分组额度数据</div>;
+	return (
+		<div className={cx("space-y-2", compact && "space-y-1.5")}>
+			{groups.map((g) => {
+				const pct = toPercent(g.remainingFraction);
+				const reset = formatQuotaResetTime(g.resetTime);
+				return (
+					<div key={g.id} className="space-y-1">
+						<div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11.5px]">
+							<span className="font-medium text-fg">{g.label}</span>
+							<div className="flex items-baseline gap-2 tabular-nums">
+								<span className="font-medium text-fg">{pct}%</span>
+								{reset && <span className="text-[11px] text-mut2">{reset}</span>}
+							</div>
+						</div>
+						<div className="h-[3px] w-full overflow-hidden rounded-full bg-hover" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`${g.label} 剩余 ${pct}%`}>
+							<div className="h-full rounded-full transition-[width] duration-200" data-quota-bar="" style={{ width: `${pct}%`, backgroundColor: barColor(pct) }} />
+						</div>
+						{g.buckets.length > 0 && (
+							<div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10.5px] text-mut2 tabular-nums">
+								{g.buckets.map((b) => (
+									<span key={b.id}>{b.label} {toPercent(b.remainingFraction)}%{b.disabled ? "（已停用）" : ""}</span>
+								))}
+							</div>
+						)}
+					</div>
+				);
+			})}
+		</div>
+	);
+}
+
+function TierTag({ tier }: { tier?: string | null }) {
+	if (!tier) return null;
+	return <span className="rounded-md border border-line bg-hover/70 px-1.5 py-0.5 text-[10.5px] font-normal text-mut">{tier}</span>;
+}
+
+/** Antigravity 卡片本体上的当前激活账号实时额度摘要。 */
+export function AgyQuotaSummary({ quota, currentSubject, disabled }: { quota: AgyQuotaController; currentSubject?: string | null; disabled?: boolean }) {
+	const key = quota.data?.activeKey ?? currentSubject ?? AGY_DEFAULT_QUOTA_KEY;
+	const item = quota.data?.quotas[key];
+	const busy = quota.refreshing !== null;
+	return (
+		<div className="space-y-2 border-t border-line pt-2.5 text-xs" data-testid="agy-quota-summary">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex flex-wrap items-center gap-1.5">
+					<span className="text-[11.5px] font-medium text-mut">实时额度</span>
+					<TierTag tier={item?.tier} />
+					{quota.notice && <span role="status" className="text-[11px] text-mut2">{quota.notice}</span>}
+				</div>
+				<Button size="sm" variant="ghost" className="h-6 px-2 text-[11.5px]" disabled={disabled || busy} onClick={() => void quota.refreshCurrent()} data-testid="agy-quota-refresh">
+					<RefreshCw size={12} className={quota.refreshing === "current" ? "animate-spin" : undefined} />
+					<span>{quota.refreshing === "current" ? "刷新中…" : "刷新额度"}</span>
+				</Button>
+			</div>
+			{quota.loading && !item ? (
+				<div className="text-[11.5px] text-mut2">正在读取实时额度…</div>
+			) : quota.requestError && !item ? (
+				<div className="text-[11.5px] text-mut2">{quota.requestError}</div>
+			) : !item ? (
+				<div className="text-[11.5px] text-mut2">暂未读取到额度，点右侧「刷新额度」获取。</div>
+			) : item.status === "ok" ? (
+				<QuotaGroupsList groups={item.groups} />
+			) : (
+				<div className="text-[11.5px] text-mut2">{fallbackQuotaError(item)}</div>
+			)}
+			{quota.requestError && item && <div className="text-[11px] text-mut2">{quota.requestError}</div>}
+		</div>
+	);
+}
+
+/** 管理账号弹窗里，单个账号下的紧凑实时额度区块。 */
+export function AgyAccountQuotaCard({
+	item,
+	loading,
+	refreshing,
+	disabled,
+	onRefresh,
+	label,
+}: {
+	item?: AgyAccountQuota;
+	loading?: boolean;
+	refreshing?: boolean;
+	disabled?: boolean;
+	onRefresh?: () => void;
+	label?: string;
+}) {
+	return (
+		<div className="mt-2 w-full space-y-1.5 border-t border-line/70 pt-2 text-xs" data-testid="agy-account-quota">
+			<div className="flex flex-wrap items-center justify-between gap-1.5">
+				<div className="flex flex-wrap items-center gap-1.5">
+					{label && <span className="text-[11px] text-mut">{label}</span>}
+					<TierTag tier={item?.tier} />
+					{item?.stale && <span className="text-[10.5px] text-mut2">缓存</span>}
+				</div>
+				{onRefresh ? (
+					<button
+						type="button"
+						disabled={disabled || refreshing}
+						onClick={onRefresh}
+						className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-mut hover:bg-hover hover:text-fg disabled:opacity-50"
+					>
+						<RefreshCw size={11} className={refreshing ? "animate-spin" : undefined} />
+						<span>{refreshing ? "刷新中…" : "刷新"}</span>
+					</button>
+				) : (
+					<span className="text-[10.5px] text-mut2">可点上方「刷新全部额度」更新</span>
+				)}
+			</div>
+			{loading && !item ? (
+				<div className="text-[11px] text-mut2">正在读取额度…</div>
+			) : !item ? (
+				<div className="text-[11px] text-mut2">暂未读取额度，点右侧「刷新」查看。</div>
+			) : item.status === "ok" ? (
+				<QuotaGroupsList groups={item.groups} compact />
+			) : (
+				<div className="text-[11px] text-mut2">{fallbackQuotaError(item)}</div>
+			)}
+		</div>
+	);
+}

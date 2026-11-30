@@ -17,7 +17,7 @@ import {
 	type ThemeManifestV1,
 } from "../../../packages/shared/src/theme-manifest.ts";
 import { CUSTOM_THEMES_KEY, deleteCustomTheme, exportCustomTheme, importCustomTheme, installCustomThemes, loadCustomThemes, newThemeId, saveCustomTheme, unregisterPreviewTheme } from "../../../apps/web/src/themes/custom-store.ts";
-import { getTheme, registerTheme } from "../../../apps/web/src/themes/registry.ts";
+import { DEFAULT_THEME, getTheme, registerTheme } from "../../../apps/web/src/themes/registry.ts";
 import { completeTokens, customSkinId, manifestToCss, motionTokens, themeDefFromManifest } from "../../../apps/web/src/themes/manifest.ts";
 import { cancelPreview, commitPreview, revisePreview, startPreview, undoPreview, type AppearanceSnapshot, type PreviewEffects } from "../../../apps/web/src/themes/preview.ts";
 
@@ -204,7 +204,7 @@ test("store：取消预览时已保存的 DIY 主题保留注册（编辑后取�
 	const temp = customSkinId("never-saved-1");
 	assert.equal(getTheme(temp).id, temp);
 	unregisterPreviewTheme(temp, st);
-	assert.equal(getTheme(temp).id, "noir", "未保存预览应回退默认主题");
+	assert.equal(getTheme(temp).id, DEFAULT_THEME, "未保存预览应回退默认主题");
 });
 
 test("store：坏数据（手改 localStorage）不炸、被丢弃", () => {
