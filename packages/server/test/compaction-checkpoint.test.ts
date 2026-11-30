@@ -1,5 +1,6 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,7 +9,7 @@ import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-age
 import { config } from "../src/config.ts";
 import { compactSession, createPiSession, disposeSession, PiModels } from "../src/pi-adapter/index.ts";
 import { boundedCompaction, type CompactionProgress } from "../src/pi-adapter/compaction-fallback.ts";
-import { CHECKPOINT_TYPE, compactionAnchor, summaryCheckpoints } from "../src/pi-adapter/compaction-checkpoint.ts";
+import { CHECKPOINT_TYPE, compactionAnchor, compactionModelRoute, summaryCheckpoints } from "../src/pi-adapter/compaction-checkpoint.ts";
 import { requestSize, runSummaryPlan, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 import { codexFixtureCredentials, registerMockCodex, startMockCodex } from "./fixtures/mock-codex-responses.ts";
@@ -23,6 +24,9 @@ test("断点按线路、重点和已处理前缀校验；追加未处理内容�
 	const checkpoint = { type: "custom", customType: CHECKPOINT_TYPE, data: checkpoints.checkpoint(2, "前两段已完成") } as SessionEntry;
 	const resume = (m = model, p = plan, entries = [checkpoint]) => summaryCheckpoints(m, p, entries).resume.completed;
 	assert.equal(resume(), 2);
+	const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+	const v1 = hash(JSON.stringify([1, compactionModelRoute(model), plan.output, plan.carry, plan.budget, plan.focus]));
+	assert.equal(resume(model, plan, [{ ...checkpoint, type:"custom", customType:CHECKPOINT_TYPE, data:{ identity:v1, prefix:hash(v1 + plan.parts[0]), completed:1, summary:"旧版部分摘要" } }]), 0);
 	assert.equal(resume(model, { ...plan, parts: [...plan.parts, "新用户要求"] }), 2);
 	assert.equal(resume(model, { ...plan, parts: ["修改过的原文", ...plan.parts.slice(1)] }), 0);
 	assert.equal(resume(model, { ...plan, focus: "另一重点" }), 0);

@@ -133,7 +133,8 @@ async function prompt(sessionId, blocks) {
 	if (scenario === "error") throw Object.assign(new Error("模型出错了"), { code: -32603 });
 	if (scenario === "summary") {
 		if (s.tools.length || !text.includes("<conversation>")) throw new Error("summary fixture expected no tools and conversation");
-		await say(sessionId, "当前 OpenCode 的摘要：停止部署，保留待验收事项。");
+		const { handoff } = await import("./working-handoff.mjs");
+		await say(sessionId, handoff("OpenCode"));
 		return finish(sessionId);
 	}
 	if (scenario === "not-logged-in") throw Object.assign(new Error("Authentication failed: no credentials (401)"), { code: -32603 });

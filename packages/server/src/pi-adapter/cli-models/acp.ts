@@ -102,12 +102,14 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 			const prepend = (input: LaunchRequest["input"]) => [{ type: "text" as const, text: prefix }, ...(typeof input === "string" ? [{ type: "text" as const, text: input }] : input)];
 			const actual = native && !req.resumeSessionId ? prepend(req.input) : req.input;
 			const fallback = native ? prepend(req.freshInput) : undefined;
-			if (native && req.checkFramed) {
-				req.checkFramed(actual, { prompt: actual, tools: req.tools });
-				if (fallback) req.checkFramed(fallback, { prompt: fallback, tools: req.tools });
-			}
+			const check = () => {
+				req.checkFramed?.(actual, { prompt: blocksToAcpPrompt(actual), systemPrompt: req.systemPrompt, tools: req.tools });
+				if (fallback) req.checkFramed?.(fallback, { prompt: blocksToAcpPrompt(fallback), tools: req.tools });
+			};
+			check();
 			let initialInput = req.input;
 			let proc = await pool.take(req.key, req.composite, (p) => !!req.resumeSessionId && p.sessionId === req.resumeSessionId);
+			try { check(); } catch (error) { proc?.abort(); throw error; }
 			if (!proc) {
 				const dir = join(deps.dataDir, "cli-models");
 				const fresh = new AcpProcess({
@@ -162,7 +164,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 			}
 			return l;
 		},
-		resume: async (l, cont, ids) => resolveToolResults(l.keyOf, cont, ids, (key, result) => void l.proc.resolveTool(key, result)),
+		resume: async (l, cont, ids, check) => resolveToolResults(l.keyOf, cont, ids, (key, result) => void l.proc.resolveTool(key, result), check),
 		abort: (l) => { l.cancelPending?.(); l.proc.abort(); },
 		release: (l, oneShot) => { if (!l.cleanEnd) l.cancelPending?.(); releaseProc(l.proc, l.cleanEnd, oneShot); },
 		dispose: () => pool.disposeAll(),

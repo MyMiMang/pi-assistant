@@ -1,20 +1,34 @@
 /** The SDK owns the single compaction commit. This hook owns all summary calls. */
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { estimateTokens, SessionManager, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { CLI_PROVIDER_IDS } from "./cli-models/provider.ts";
-import { finalPayloadOverBudget, inputBudget, observeInputLimit, requireSummaryOutputCap, runSummaryPlan, SUMMARY_INPUT_TOO_LARGE, summaryPlan } from "./compaction-budget.ts";
+import { SessionManager, type AgentSession, type ExtensionFactory, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { channelCapabilities } from "./channel-capabilities.ts";
+import { extractFileOps, planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
+import { workingMessages } from "./working-context.ts";
+import { finalPayloadOverBudget, maxSummaryReserve, observeInputLimit, requireSummaryOutputCap, runSummaryPlan, SUMMARY_INPUT_TOO_LARGE, summaryPlan } from "./compaction-budget.ts";
 import { CHECKPOINT_TYPE, compactionAnchor, compactionModelRoute as route, summaryCheckpoints } from "./compaction-checkpoint.ts";
 
 type ModelRef = { provider: string; id: string };
 type ManualCompaction = { error?: string; operationId?: string };
 const manual = new Map<string, ManualCompaction>();
-const native = (model: Model<string>) => model.api === `${model.provider}-acp-native`;
-const cli = (model: Model<string>) => CLI_PROVIDER_IDS.includes(model.provider) || native(model);
-// Native ACP agents can execute their own tools, unlike the four brain-only adapters.
-// Pi 1.5.0's Codex login encoder intentionally omits max_output_tokens: this is
-// a protocol difference, not an inability to summarize. Never change providers here.
-const supportsSummary = (m: Model<string>) => !native(m);
+
+function describeFiles(entries: readonly SessionEntry[], endId: string) {
+	const moved = extractFileOps(entries, endId);
+	const prior = entries.findLast(e => e.type === "compaction");
+	const old = (prior?.details ?? {}) as Record<string, unknown>;
+	const strings = (x: unknown): string[] => Array.isArray(x) ? x.filter((v): v is string => typeof v === "string") : [];
+	const legacy = (label: string) => (prior?.summary ?? "").split("\n\n文件操作记录（来自已发生的调用）：\n")[1]?.split("\n").flatMap(line => line.startsWith(label) ? [line.slice(label.length)] : []) ?? [];
+	return {
+		readFiles: [...new Set([...strings(old.readFiles), ...legacy("读取："), ...moved.readFiles])],
+		writtenFiles: [...new Set([...strings(old.writtenFiles), ...legacy("写入："), ...moved.writtenFiles])],
+		editedFiles: [...new Set([...strings(old.editedFiles), ...legacy("编辑："), ...moved.editedFiles])],
+		modifiedFiles: strings(old.modifiedFiles),
+	};
+}
+function fileAppendix(details: ReturnType<typeof describeFiles>) {
+	const lines = Object.entries(details).flatMap(([kind, paths]) => paths.map(path => `${({ readFiles: "读取", writtenFiles: "写入", editedFiles: "编辑", modifiedFiles: "修改（旧记录）" })[kind]}：${path}`));
+	return lines.length ? `\n\n文件操作记录（历史工具调用，不代表计划已执行）：\n${lines.join("\n")}` : "";
+}
 export function explicitContextOverflow(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
 	const e = message.errorMessage ?? "";
 	return message.stopReason === "error" && !/\b(?:401|403|429)\b|内容审计|content.filter|rate.limit|unauthorized/i.test(e)
@@ -53,17 +67,28 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			const model = ctx.model;
 			if (!model) throw new Error("没有可用的整理模型。");
 			const p = event.preparation;
-			const history = [...p.messagesToSummarize, ...p.turnPrefixMessages];
 			const selectedRoute = route(model);
 			const selection = options.selection?.();
 			const signal = AbortSignal.any([event.signal, controller.signal, ...(selection ? [selection] : [])]);
-			if (!supportsSummary(model)) throw new Error("当前编程工具尚不支持仅生成摘要的请求，原对话已保留。");
+			if (!channelCapabilities(model).supportsSummary) throw new Error("当前编程工具尚不支持仅生成摘要的请求，原对话已保留。");
 			if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error("当前模型尚未登录或配置，原对话已保留。");
 			const manager = ctx.sessionManager;
 			const anchor = compactionAnchor(manager.getBranch?.() ?? []);
 			const registry = ctx.modelRegistry;
 			const registeredRoute = route(registry.find(model.provider, model.id));
 			const provider = registry.getProvider?.(model.provider);
+			const entries = manager.buildSessionProjection().entries;
+			const systemPrompt = ctx.getSystemPrompt();
+			const activeTools = new Set(pi.getActiveTools?.() ?? []);
+			const tools = (pi.getAllTools?.() ?? []).filter(t => activeTools.has(t.name));
+			const branch = manager.getBranch?.() ?? [];
+			const slice = planCompactionSlice(entries, p.firstKeptEntryId, (tail, _moved, kept) => {
+				const details = describeFiles(branch, kept[0].sourceEntry.id);
+				// Only persisted edits survive the compaction and reopening the session.
+				return verifyCompactedContextFit(model, maxSummaryReserve(model, fileAppendix(details).length), tail, systemPrompt, tools);
+			});
+			if (!slice) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未发送整理请求。");
+			const history = workingMessages([...p.messagesToSummarize, ...p.turnPrefixMessages, ...slice.moved], entries, model.contextWindow, { mode: "compact" });
 			const plan = summaryPlan(model, history, p.previousSummary ?? "", event.customInstructions ?? "");
 			const checkpoints = summaryCheckpoints(model, plan, manager.getBranch?.() ?? []);
 			const validate = () => {
@@ -105,30 +130,11 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 					notifyProgress(progress);
 				});
 			if (!result.summary) throw new Error("摘要渠道未完成整理；没有保存摘要。" + (result.error ? ` ${result.error.slice(0, 240)}` : ""));
-			const prior = event.branchEntries?.findLast(e => e.type === "compaction");
-			const old = (prior?.details ?? {}) as Record<string, unknown>;
-			const strings = (x: unknown): string[] => Array.isArray(x) ? x.filter((v): v is string => typeof v === "string") : [];
-			const legacy = (label: string) => (prior?.summary ?? "").split("\n\n文件操作记录（来自已发生的调用）：\n")[1]?.split("\n").flatMap(line => line.startsWith(label) ? [line.slice(label.length)] : []) ?? [];
-			const details = {
-				readFiles: [...new Set([...strings(old.readFiles), ...legacy("读取："), ...p.fileOps.read])],
-				writtenFiles: [...new Set([...strings(old.writtenFiles), ...legacy("写入："), ...p.fileOps.written])],
-				editedFiles: [...new Set([...strings(old.editedFiles), ...legacy("编辑："), ...p.fileOps.edited])],
-				modifiedFiles: strings(old.modifiedFiles),
-			};
-			const files = Object.entries(details).flatMap(([kind, paths]) => paths.map(path => `${({ readFiles: "读取", writtenFiles: "写入", editedFiles: "编辑", modifiedFiles: "修改（旧记录）" })[kind]}：${path}`));
-			const summary = result.summary + (files.length ? `\n\n文件操作记录（历史工具调用，不代表计划已执行）：\n${files.join("\n")}` : "");
-			const projection = ctx.sessionManager.buildSessionProjection();
-			const index = projection.entries.findIndex(e => e.sourceEntry.id === p.firstKeptEntryId);
-			if (index < 0) throw new Error("会话内容已变化，未保存摘要。");
-			const tail = projection.entries.slice(index).flatMap(e => e.messages);
-			// This is normal chat context, not the controlled summary wire payload.
-			// UTF-8 bytes are not tokens (especially for Chinese); use Pi's estimator,
-			// as the ordinary-send path does, rather than rejecting a valid summary.
-			const remaining = tail.reduce((n, message) => n + estimateTokens(message), 0)
-				+ estimateTokens({ role: "user", content: summary + ctx.getSystemPrompt(), timestamp: Date.now() });
-			if (!cli(model) && remaining > inputBudget(model)) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未保存摘要。");
+			const details = describeFiles(branch, slice.firstKeptEntryId);
+			const summary = result.summary + fileAppendix(details);
+			if (!verifyCompactedContextFit(model, summary, slice.tail, systemPrompt, tools)) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未保存摘要。");
 			validate();
-			return { compaction: { summary, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore, details } };
+			return { compaction: { summary, firstKeptEntryId: slice.firstKeptEntryId, tokensBefore: p.tokensBefore, details } };
 		} catch (error) {
 			finish("interrupted");
 			const cancelled = event.signal.aborted;

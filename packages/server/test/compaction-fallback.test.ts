@@ -96,21 +96,30 @@ test("不同调用 ID 交换后摘要输入不同，巨大调用参数跨批仍�
 	assert.deepEqual(JSON.parse(first.map(f => f.text).join("")), { path: "a.ts", content: "x".repeat(50_000) + "末尾" });
 });
 
+function recordWrite(manager: SessionManager, path: string) {
+	manager.appendMessage({ ...reply(""), role: "assistant", timestamp: 1, content: [{type:"toolCall", id:path, name:"write", arguments:{path}}] });
+	manager.appendMessage({ role:"toolResult", timestamp:2, toolCallId:path, toolName:"write", isError:false, content:[{type:"text",text:"完成"}] });
+}
+
 test("连续整理继承结构化文件追踪，并兼容旧 SDK 与首轮候选记录", async () => {
 	const primary = model("primary");
 	const h = getHook(boundedCompaction());
-	let prior: unknown = { type: "compaction", details: { modifiedFiles: ["legacy.ts"] }, summary: "旧摘要\n\n文件操作记录（来自已发生的调用）：\n读取：old.ts" };
+	const manager = SessionManager.inMemory();
+	const initial = manager.appendMessage(user("旧近期"));
+	manager.appendCompaction("旧摘要\n\n文件操作记录（来自已发生的调用）：\n读取：old.ts", initial, 500, { modifiedFiles: ["legacy.ts"] });
 	for (const path of ["first.ts", "second.ts"]) {
-		const result = await h({ branchEntries: [prior], reason: "overflow", signal: new AbortController().signal,
-			preparation: { messagesToSummarize: [user("信息")], turnPrefixMessages: [], firstKeptEntryId: "tail", tokensBefore: 500,
-				fileOps: { read: new Set(), written: new Set([path]), edited: new Set() } } }, {
+		recordWrite(manager, path);
+		const tail = manager.appendMessage(user("近期"));
+		const result = await h({ reason: "overflow", signal: new AbortController().signal,
+			preparation: { messagesToSummarize: [user("信息")], turnPrefixMessages: [], firstKeptEntryId: tail, tokensBefore: 500,
+				fileOps: { read: new Set(), written: new Set(["never-ran.ts"]), edited: new Set() } } }, {
 			model: primary, getSystemPrompt: () => "",
-			sessionManager: { getSessionId: () => "file-chain", buildSessionProjection: () => ({ entries: [{ sourceEntry: { id: "tail" }, messages: [user("近期")] }] }) },
+			sessionManager: manager,
 			modelRegistry: { find: () => primary, hasConfiguredAuth: () => true, streamSimple: () => ({ result: async () => reply("故意省略了文件名") }) },
 		}) as { compaction: { summary: string; details: { writtenFiles: string[]; modifiedFiles: string[]; readFiles: string[] } } };
 		assert.match(result.compaction.summary, /old\.ts[\s\S]*first\.ts[\s\S]*legacy\.ts/);
 		assert.deepEqual(result.compaction.details.writtenFiles, path === "first.ts" ? ["first.ts"] : ["first.ts", "second.ts"]);
-		prior = { type: "compaction", ...result.compaction };
+		manager.appendCompaction(result.compaction.summary, tail, 500, result.compaction.details);
 	}
 });
 
@@ -121,12 +130,15 @@ test("当前模型独立整理：API、登录 Codex 和 CLI；失败/不支持�
 		const calls: string[] = [], usage: string[] = [];
 		let aborts = 0;
 		const h = getHook(boundedCompaction({ usage: m => usage.push(m.provider), progress: () => { throw new Error("合成进度通知失败"); } }));
+		const manager = SessionManager.inMemory();
+		recordWrite(manager, "src/a.ts");
+		const tail = manager.appendMessage(user("近期内容"));
 		const result = await h({ reason: "overflow", signal: new AbortController().signal, customInstructions: "不要重放动作", preparation: {
 			messagesToSummarize: [user("已执行动作；还需验收")], turnPrefixMessages: [user("停止部署")],
-			previousSummary: "旧摘要", firstKeptEntryId: "tail", tokensBefore: 500, fileOps: { read: new Set(), written: new Set(["src/a.ts"]), edited: new Set() },
+			previousSummary: "旧摘要", firstKeptEntryId: tail, tokensBefore: 500, fileOps: { read: new Set(), written: new Set(["src/a.ts"]), edited: new Set() },
 		} }, {
 			model: primary, getSystemPrompt: () => "系统规则",
-			sessionManager: { getSessionId: () => mode, buildSessionProjection: () => ({ entries: [{ sourceEntry: { id: "tail" }, messages: [user("近期内容")] }] }) },
+			sessionManager: manager,
 			modelRegistry: {
 				find: () => primary, hasConfiguredAuth: () => true,
 				getAvailable: () => { assert.fail("不能寻找其他模型"); },

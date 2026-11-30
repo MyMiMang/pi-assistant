@@ -94,10 +94,12 @@ async function runTurn(threadId, turnId, input) {
 	if (sc === "think") think(threadId, turnId, "先想一想");
 	if (sc === "summary") {
 		if (tools.length || !t.ephemeral || !user.includes("<conversation>")) return end(threadId, turnId, "failed", "summary fixture expected an ephemeral thread without tools");
-		await say(threadId, turnId, "msg_1", "当前 Codex 的摘要：停止部署，保留待验收事项。");
+		const { handoff } = await import("./working-handoff.mjs");
+		await say(threadId, turnId, "msg_1", handoff("Codex"));
 		tokenUsage(threadId, turnId);
 		return end(threadId, turnId);
 	}
+	if (sc === "stage1-stall") { await say(threadId, turnId, "msg_1", "等待切换"); return; }
 	if (sc === "meta") {
 		const body = { thread: threadId, resumed: t.resumed === true, model: t.model, effort: turns.get(turnId).effort, summary: turns.get(turnId).summary, tools: tools.map((x) => x.name), instructions: t.instructions, input: user, ephemeral: t.ephemeral === true, mcp, cwd: t.cwd, approvalPolicy: t.approvalPolicy, sandbox: t.sandbox };
 		await say(threadId, turnId, "msg_1", JSON.stringify(body));
@@ -177,7 +179,7 @@ const handlers = {
 				serverReqs.delete(id);
 				r(undefined);
 			}
-			if (scenario() === "hang") end(p.threadId, p.turnId, "interrupted");
+			if (["hang", "stage1-stall"].includes(scenario())) end(p.threadId, p.turnId, "interrupted");
 		}, 20);
 		return {};
 	},

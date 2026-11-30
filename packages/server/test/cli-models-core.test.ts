@@ -1,5 +1,6 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { isContextOverflow, normalizeContext, type Message, type Model, type Api } from "@earendil-works/pi-ai";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
@@ -33,7 +34,7 @@ function fixture(max?: number, native = false, target = model) {
   for await (const _ of stream) { /* drain */ }
   return stream.result();
  }
- return { requests, store, run, setSteps: (s: Step[]) => { steps = s; }, missing: () => { launchError = true; }, resumes: () => resumes };
+ return { requests, store, run, liveCount: channel.liveCount, setSteps: (s: Step[]) => { steps = s; }, missing: () => { launchError = true; }, resumes: () => resumes };
 }
 
 for (const provider of ["codex", "claude-code", "antigravity", "opencode-cli", "fixture-native"]) test(`${provider}：普通恢复按 token 放行中文，摘要保留保守预算，真实超限不发送`, async () => {
@@ -76,7 +77,7 @@ test("Codex 工具回填附带超长插话时不触发重做，即使末条消�
  assert.equal(f.requests.length, 1);
 });
 
-test("fresh 超限先交 Pi 整理；公开转换的摘要允许淘汰历史；未超与 oneShot 正常", async () => {
+test("fresh 超限先交 Pi 整理；公开转换的摘要过长时零启动；未超与 oneShot 正常", async () => {
  const f = fixture(200);
  const first = await f.run([user("旧".repeat(500)), user("当前")]);
  assert.equal(first.stopReason, "error");
@@ -86,9 +87,9 @@ test("fresh 超限先交 Pi 整理；公开转换的摘要允许淘汰历史；�
  const summary = convertToLlm([{ role: "compactionSummary", summary: "旧".repeat(500), tokensBefore: 1000, timestamp: 0 }])[0];
  // 摘要在历史中，最后一条助理消息将当前输入与历史分开。
  const reply = await fixture().run([user("种子")]);
- await f.run([summary, reply, user("当前")]);
- assert.match(JSON.stringify(f.requests[0].input), /更早的/);
- assert.match(JSON.stringify(f.requests[0].input), /当前/);
+ const blocked = await f.run([summary, reply, user("当前")]);
+ assert.match(blocked.errorMessage ?? "", /尚未发送/);
+ assert.equal(f.requests.length, 0);
  const short = fixture(200);
  assert.equal((await short.run([user("短消息")])).stopReason, "stop");
  assert.equal(short.requests.length, 1);
@@ -133,6 +134,34 @@ test("恢复代际只回填新轮工具，旧结果不重放，且新结果仍�
   assert.equal(f.resumes(), mode === "new" ? 1 : 0);
   assert.equal(f.requests.length, 1);
  }
+});
+
+test("多步工具回填替换单段信号；暂停期间停止立即清理 live 和切换监听器", async () => {
+ const f = fixture();
+ const selection = new AbortController();
+ const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+ const messages: Message[] = [user("继续任务")];
+ let previous: AbortSignal | undefined;
+ for (let i = 0; i < 4; i++) {
+  const id = `call-${i}`, turn = new AbortController();
+  f.setSteps([{ type: "content", ev: { type: "tool_call_start", id, name: "echo" } }, { type: "content", ev: { type: "tool_call_end", id, name: "echo", args: {} } }, { type: "tool_use" }]);
+  const reply = await f.run(messages, true, undefined, { signal: turn.signal, piaModelSelection: selection.signal });
+  assert.equal(reply.stopReason, "toolUse");
+  assert.equal(f.liveCount(), 1);
+  assert.equal(listeners(selection.signal), 1);
+  assert.equal(listeners(turn.signal), 1);
+  if (previous) assert.equal(listeners(previous), 0);
+  previous = turn.signal;
+  messages.push(reply, { role: "toolResult", toolCallId: id, toolName: "echo", content: [{ type: "text", text: "结果" }], timestamp: i + 2, isError: false });
+  if (i === 3) {
+   turn.abort();
+   assert.equal(f.liveCount(), 0);
+   assert.equal(listeners(selection.signal), 0);
+   assert.equal(listeners(turn.signal), 0);
+  }
+ }
+ assert.equal(f.requests.length, 1);
+ assert.equal(f.resumes(), 3);
 });
 
 test("两轮系统提示对比：记忆变化不重开，稳定规则变化才重开", async () => {

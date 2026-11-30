@@ -60,14 +60,17 @@ export function releaseProc(proc: PooledProc, cleanEnd: boolean, oneShot: boolea
  * Pi 执行完工具回来：把结果按配对键回给挂着的那几个调用。命令行不能把消息并进当前轮，
  * 所以插话附在最后一个工具结果文字后面（「[用户插话] …」），模型下一次请求就看得到。
  */
-export function resolveToolResults(keyOf: ReadonlyMap<string, string>, cont: Continuation, ids: readonly string[], resolve: (key: string, result: CallToolResult) => void): void {
+export function resolveToolResults(keyOf: ReadonlyMap<string, string>, cont: Continuation, ids: readonly string[], resolve: (key: string, result: CallToolResult) => void, check?: (input: string, frame: unknown) => void): void {
 	const extra = cont.extras.length ? blocksToPlainText(userMessagesToClaude(cont.extras)).trim() : "";
-	ids.forEach((id, i) => {
+	const pending = ids.flatMap((id, i) => {
 		const key = keyOf.get(id);
 		const msg = cont.results.get(id);
-		if (!key || !msg) return;
+		if (!key || !msg) return [];
 		const result = toolResultToMcp(msg);
 		if (extra && i === ids.length - 1) result.content.push({ type: "text", text: `\n\n[用户插话] ${extra}` });
-		resolve(key, result);
+		return [{ key, result }];
 	});
+	const text = pending.flatMap(({ result }) => result.content.flatMap(b => b.type === "text" ? [b.text] : [])).join("\n");
+	check?.(text, pending);
+	for (const { key, result } of pending) resolve(key, result);
 }

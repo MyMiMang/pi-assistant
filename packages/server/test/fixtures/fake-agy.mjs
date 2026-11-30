@@ -123,9 +123,11 @@ async function turn(text, seq) {
 	if (scenario === "error") return resultErr("模型出错了");
 	if (scenario === "summary") {
 		if (tools.length || !text.includes("<conversation>")) return resultErr("summary fixture expected no tools and conversation");
-		respond("当前反重力的摘要：停止部署，保留待验收事项。");
+		const { handoff } = await import("./working-handoff.mjs");
+		respond(handoff("反重力"));
 		return resultOk("summary");
 	}
+	if (scenario === "stage1-stall") { respond("等待切换"); return; }
 	if (scenario === "meta") {
 		respond(JSON.stringify({ conversation: conversationArg, first: text, model: flag("--model"), agent: flag("--agent"), seq, argv, tools: tools.map((t) => t.name), alwaysLoad: tools.every((t) => t._meta?.["antigravity/alwaysLoad"] === true) }));
 		return resultOk("meta");

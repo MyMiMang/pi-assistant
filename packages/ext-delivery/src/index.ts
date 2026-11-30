@@ -136,3 +136,5 @@ export function deliveryExtension(host: DeliveryHost) {
 		}
 	};
 }
+
+export { registerHistoryTool } from "./history.ts";

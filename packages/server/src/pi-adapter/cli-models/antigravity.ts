@@ -20,7 +20,7 @@ import { missingAgyUsage, type AgyUsage } from "../../cli-agents/agy-usage.ts";
 import { toolBridge, type Tool, type ToolBridge } from "../../cli-agents/tool-bridge.ts";
 import type { PiModels } from "../index.ts";
 import { createCliChannel, type CliBackend, type CliLive, type LaunchRequest, type Step } from "./channel-core.ts";
-import { blocksToPlainText, toolsPromptComposite } from "./convert.ts";
+import { AGY_IMAGE_HINT, blocksToPlainText, toolsPromptComposite } from "./convert.ts";
 import { EventQueue } from "./event-queue.ts";
 import { ProcessPool, releaseProc, resolveToolResults } from "./process-pool.ts";
 import { describeCliError, registerCliProvider } from "./provider.ts";
@@ -96,6 +96,9 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 		accountScope,
 		isResumeFailure: (message) => RESUME_FAILED.test(message),
 		async launch(req: LaunchRequest) {
+			const input = blocksToPlainText(req.input, AGY_IMAGE_HINT);
+			const check = () => req.checkFramed?.(input, { input, systemPrompt: req.systemPrompt, tools: req.tools });
+			check();
 			const release = agyAccountGate.start();
 			if (!release) throw new Error("Antigravity 账号正在切换或尚未核对，暂不能启动任务。");
 			let retained = false;
@@ -104,6 +107,7 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 			if (!command) throw new Error("尚未安装 Antigravity，请在模型服务中安装并登录。");
 			const model = resolveAgyModel(state.families, req.model, req.effort);
 			let proc = await pool.take(req.key, req.composite, (p) => !!req.resumeSessionId && p.conversationId === req.resumeSessionId && p.model === model);
+			try { check(); } catch (error) { proc?.abort(); throw error; }
 			if (!proc) {
 				const fresh = new AgyProcess({
 					command,
@@ -139,11 +143,11 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 					},
 				}),
 			);
-			proc.sendUserMessage(blocksToPlainText(req.input, AGY_IMAGE_HINT));
+			proc.sendUserMessage(input);
 			return l;
 			} finally { if (!retained) release(); }
 		},
-		resume: async (l, cont, ids) => resolveToolResults(l.keyOf, cont, ids, (key, result) => void l.proc.resolveTool(key, result)),
+		resume: async (l, cont, ids, check) => resolveToolResults(l.keyOf, cont, ids, (key, result) => void l.proc.resolveTool(key, result), check),
 		abort: (l) => l.proc.abort(),
 		release: (l, oneShot) => releaseProc(l.proc, l.cleanEnd, oneShot),
 		dispose: () => pool.disposeAll(),
@@ -197,7 +201,7 @@ export type AntigravityChannel = ReturnType<typeof createAntigravityChannel>;
 
 /** 用 `agy models` 的结果（重新）注册 `antigravity` 渠道；重新检测时再调一次就刷新列表。 */
 /** agy 1.5.4 的 stream-json 输入只收文字块（传图片报「only "text"」，实测）：图片换成这句提示，附件路径在同一条消息的「[附件: …]」里 */
-export const AGY_IMAGE_HINT = "[图片：你在这里看不到原图，需要看时用 look_at_image 工具读取上面附件路径里的图片]";
+export { AGY_IMAGE_HINT };
 
 export async function registerAntigravityModels(models: PiModels, channel: AntigravityChannel, families: AgyFamily[]): Promise<void> {
 	if (!families.length) throw new Error("Antigravity 没有返回任何模型");

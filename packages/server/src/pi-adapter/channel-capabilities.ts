@@ -1,0 +1,37 @@
+import type { Model } from "@earendil-works/pi-ai";
+import { CLI_PROVIDER_IDS } from "./cli-models/provider.ts";
+
+export const AGY_INPUT_MAX_CHARS = 60_000;
+export const WRAPPER_RESERVE = 2048;
+type Route = { api?: string; provider: string };
+export function channelCapabilities(model: Route | undefined) {
+	const nativeExecution = !!model && model.api === `${model.provider}-acp-native`;
+	const ownsContext = !!model && (nativeExecution || CLI_PROVIDER_IDS.includes(model.provider));
+	return {
+		ownsContext, nativeExecution, supportsSummary: !nativeExecution,
+		rawEffort: model?.api === "antigravity-cli",
+		freshInputMaxChars: model?.api === "antigravity-cli" ? AGY_INPUT_MAX_CHARS : undefined,
+		tracksCompactionEntry: ownsContext && !nativeExecution, abortsOnModelSwitch: ownsContext,
+	};
+}
+
+const key = (m: Model<string>) => JSON.stringify([m.provider, m.id, m.api, m.baseUrl]);
+const caps = new Map<string, number>();
+
+/** Only the reported cap (not the rejected size) is evidence for this route. */
+export function observeInputLimit(model: Model<string>, error: string) {
+	const match = /\bprompt too long\s*:?\s*(\d+)\s*>\s*(\d+)\b/i.exec(error);
+	const input = Number(match?.[2]);
+	if (Number.isSafeInteger(input) && input > 0 && Number(match?.[1]) > input) {
+		const id = key(model);
+		if (caps.size >= 256 && !caps.has(id)) caps.delete(caps.keys().next().value!);
+		caps.set(id, Math.min(input, caps.get(id) ?? Infinity));
+	}
+}
+
+export function channelCapacity(model: Model<string>, reserveOutput = Math.min(model.maxTokens, 4096)) {
+	return {
+		tokenBudget: Math.floor(Math.min(model.contextWindow - reserveOutput, caps.get(key(model)) ?? Infinity) - WRAPPER_RESERVE),
+		charBudget: channelCapabilities(model).freshInputMaxChars ?? Infinity,
+	};
+}

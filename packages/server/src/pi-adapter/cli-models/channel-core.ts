@@ -1,3 +1,4 @@
+import { channelCapabilities } from "../channel-capabilities.ts";
 /**
  * 本机命令行工具（claude / codex / 以后的 agy）当 Pi 模型渠道的**共用骨架**（方案 docs/design/cli-models.md §3、§5.3）。
  *
@@ -53,7 +54,7 @@ export interface CliLive {
 	composite: string;
 	/** 挂起工具时的摘要；显式整理后重建该执行，避免把旧挂起工具结果交错回填。 */
 	summary?: string;
-	codexSummaryHash?: string;
+	summaryHash?: string;
 	recoveryGeneration?: object;
 	protectedContinuation?: boolean;
 	modelSelection?: AbortSignal;
@@ -107,6 +108,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 	function finish(l: L, oneShot = !l.key): void {
 		if (l.key && live.get(l.key) === l) live.delete(l.key);
 		l.dead = true;
+		clearTurnWatch(l);
 		for (const off of l.offs) off();
 		l.offs = [];
 		backend.release?.(l, oneShot);
@@ -121,31 +123,42 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		}
 	}
 
+	const selectionWatched = new WeakSet<L>();
+	const turnOffs = new WeakMap<L, () => void>();
+	function clearTurnWatch(l: L) { turnOffs.get(l)?.(); turnOffs.delete(l); }
 	function watch(l: L, signal: AbortSignal | undefined): void {
-		if (!signal) return;
 		const onAbort = () => {
 			if (l.dead) return;
 			backend.abort(l);
 			finish(l); // 之后再有请求不能续接到这个已被中止的运行上
 			l.queue.push({ type: "aborted" });
 		};
-		if (signal.aborted) return onAbort();
-		signal.addEventListener("abort", onAbort, { once: true });
-		l.offs.push(() => signal.removeEventListener("abort", onAbort));
+		if (signal?.aborted || l.modelSelection?.aborted) return onAbort();
+		const selection = l.modelSelection;
+		if (selection && !selectionWatched.has(l)) {
+			selectionWatched.add(l);
+			selection.addEventListener("abort", onAbort, { once: true });
+			l.offs.push(() => selection.removeEventListener("abort", onAbort));
+		}
+		clearTurnWatch(l);
+		if (signal && signal !== selection) {
+			signal.addEventListener("abort", onAbort, { once: true });
+			turnOffs.set(l, () => signal.removeEventListener("abort", onAbort));
+		}
 	}
 
 	async function pump(l: L, b: SegmentBuilder, model: Model<Api>, options: SimpleStreamOptions | undefined, ctx: { messages: Message[]; canRetryFresh: boolean }): Promise<"retry-fresh" | undefined> {
 		let responded = false;
 		for (;;) {
 			const item = await l.queue.next();
-			if (l.modelSelection?.aborted && !l.dead) {
-				backend.abort(l);
-				finish(l);
+			if (l.modelSelection?.aborted) {
+				if (!l.dead) { backend.abort(l); finish(l); }
+				if (l.key) store.delete(l.key);
 				b.fail("aborted", "模型已切换，旧轮次已停止。");
 				return;
 			}
 			if (item.type === "aborted") {
-				finish(l);
+				if (!l.dead) finish(l);
 				if (l.key) store.delete(l.key);
 				b.fail("aborted", "已停止");
 				return;
@@ -176,7 +189,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						if (s.fallbackUsage) b.useFallbackUsage(s.fallbackUsage);
 						if (s.remainderUsage) b.addUsage(s.remainderUsage);
 						b.finish(s.reason);
-						if (l.key && s.sessionId) store.set(l.key, makeSyncEntry(s.sessionId, l.composite, ctx.messages, b.message, undefined, l.codexSummaryHash));
+						if (l.key && s.sessionId) store.set(l.key, makeSyncEntry(s.sessionId, l.composite, ctx.messages, b.message, undefined, l.summaryHash));
 						return;
 					case "fail":
 						finish(l);
@@ -201,16 +214,20 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const key = oneShot ? undefined : (options?.sessionId ?? `h:${messages[0] ? messageHash(messages[0]) : "empty"}`);
 		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
 
-		const effort = model.api === "antigravity-cli" ? options && "agyEffort" in options ? (options as SimpleStreamOptions & { agyEffort?: string }).agyEffort : options?.reasoning : thinkingToEffort(options?.reasoning);
+		const capabilities = channelCapabilities(model);
+		const effort = capabilities.rawEffort ? options && "agyEffort" in options ? (options as SimpleStreamOptions & { agyEffort?: string }).agyEffort : options?.reasoning : thinkingToEffort(options?.reasoning);
 		const tools = piTools.map(toolDefOf);
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
 		const intent = options as (SimpleStreamOptions & { piaContextRecovery?: object; piaContextSummary?: boolean; piaModelSelection?: AbortSignal; piaCompactionEntry?: string }) | undefined;
+		if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，未向旧模型发送请求。");
 		const recovery = intent?.piaContextRecovery;
 		const previous = key ? store.get(key) : undefined;
-		const summaryHash = channelSummaryHash(messages, intent?.piaCompactionEntry);
-		const compactedCodex = model.provider === "codex" && summaryHash !== previous?.summaryHash;
-		const protectedSend = recovery || compactedCodex || intent?.piaContextSummary === true;
-		const freshInput = () => withTurnMemory(renderFreshInput(messages, protectedSend || backend.freshInputMaxChars === undefined ? undefined : Math.max(0, backend.freshInputMaxChars - memory.length)), memory);
+		const summaryHash = capabilities.tracksCompactionEntry ? channelSummaryHash(messages, intent?.piaCompactionEntry) : undefined;
+		const hasSummary = !!summaryOf(messages);
+		const summaryChanged = Boolean(summaryHash && summaryHash !== previous?.summaryHash);
+		const protectedSend = recovery || summaryChanged || intent?.piaContextSummary === true;
+		const trimLimit = protectedSend || hasSummary ? undefined : backend.freshInputMaxChars;
+		const freshInput = () => withTurnMemory(renderFreshInput(messages, trimLimit === undefined ? undefined : Math.max(0, trimLimit - memory.length)), memory);
 		const check = (input: CliInput, framing: unknown, allowRecovery = messages.at(-1)?.role === "user") => {
 			options?.signal?.throwIfAborted();
 			const chars = typeof input === "string" ? input.length : inputChars(input);
@@ -233,13 +250,13 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				kill(key);
 				return b.fail("aborted", "模型已切换，未向旧模型回填工具结果。");
 			}
-			const cont = existing.dead || existing.composite !== composite || ((existing.summary ?? "") !== summaryOf(messages) || (model.provider === "codex" && existing.codexSummaryHash !== summaryHash)) ? null : matchContinuation(messages, existing.pendingIds);
+			const cont = existing.dead || existing.composite !== composite || ((existing.summary ?? "") !== summaryOf(messages) || existing.summaryHash !== summaryHash) ? null : matchContinuation(messages, existing.pendingIds);
 			if (cont) {
 				if (existing.recoveryGeneration !== recovery) {
 					kill(key);
 					return b.fail("error", "历史已整理，旧工具轮次不安全，尚未继续发送。");
 				}
-				const protectContinuation = protectedSend || existing.protectedContinuation;
+				const protectContinuation = Boolean(protectedSend || existing.protectedContinuation);
 				if (protectContinuation) {
 					try {
 						const extra = [...cont.results.values(), ...cont.extras];
@@ -250,10 +267,14 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				watch(existing, options?.signal);
 				const ids = [...existing.pendingIds];
 				existing.pendingIds = new Set();
-				try { await backend.resume(existing, cont, ids, protectContinuation ? (input, frame) => {
-					existing.modelSelection?.throwIfAborted();
-					check(input, frame, false);
-				} : undefined); }
+				try {
+					const ensureActive = () => { existing.modelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); };
+					ensureActive();
+					await backend.resume(existing, cont, ids, (input, frame) => {
+						ensureActive();
+						if (protectContinuation) check(input, frame, false);
+					});
+				}
 				catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
 				await pump(existing, b, model, options, { messages, canRetryFresh: false });
 				return;
@@ -261,35 +282,39 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			kill(key); // 对不上（Pi 重试 / 分支 / 进程已死）：丢掉旧的，当新的一轮
 		}
 
-		let plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: renderFreshInput(messages, backend.freshInputMaxChars) } : planTurn(compactedCodex ? undefined : previous, composite, messages, backend.freshInputMaxChars);
+		let plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: freshInput() } : planTurn(summaryChanged ? undefined : previous, composite, messages, trimLimit);
 		if (!recovery && plan.mode === "resume" && backend.freshInputMaxChars !== undefined && inputChars(withTurnMemory(plan.input, memory)) > backend.freshInputMaxChars) {
 			plan = { mode: "fresh", reason: "本轮记忆和补发内容超过渠道上限", input: freshInput() };
 		}
 		let started = false;
 		for (let attempt = 0; attempt < 2; attempt++) {
 			if (!oneShot && plan.mode === "fresh" && backend.freshInputMaxChars !== undefined) {
-				const hasSummary = !!summaryOf(messages);
 				const chars = inputChars(renderFreshInput(messages)) + memory.length;
 				if (!hasSummary && chars > backend.freshInputMaxChars) return b.fail("error", `重开会话的历史超过 ${backend.freshInputMaxChars} 字，先整理上下文再继续（context window exceeded）`);
 			}
 			const base: Payload = { model: model.id, effort, systemPrompt, resumeSessionId: plan.mode === "resume" ? plan.claudeSessionId : undefined, input: plan.mode === "fresh" ? freshInput() : withTurnMemory(plan.input, memory), tools: tools.map((t) => t.name) };
+			const protectProjection = hasSummary && (plan.mode === "fresh" || backend.checkContinuationComposite);
+			const originalInput = protectProjection && plan.mode === "fresh" ? JSON.stringify(base.input) : undefined;
 			const payload = applyPayload(base, await options?.onPayload?.(base, model));
 			let l: L;
 			try {
 				if (account !== backend.accountScope?.()) return b.fail("error", "Antigravity 账号已变化，请重新发送。");
 				const fresh = freshInput();
-				if (protectedSend) {
-					intent?.piaModelSelection?.throwIfAborted();
+				intent?.piaModelSelection?.throwIfAborted();
+				if (protectedSend || protectProjection) {
+					if (originalInput !== undefined && (payload.resumeSessionId !== undefined || JSON.stringify(payload.input) !== originalInput))
+						throw new Error("请求改动了整理后的历史，尚未发送。");
 					if (payload.model !== model.id) throw new Error("请求目标已变化，尚未发送。");
 					check(payload.input, { ...payload, tools });
 					if (backend.checkContinuationComposite) check(fresh, { ...payload, input: fresh, tools });
 				}
-				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: protectedSend ? (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); check(input, frame); } : undefined, tools, oneShot, composite, forget: (x) => finish(x as L) });
+				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend || protectProjection) check(input, frame); }, tools, oneShot, composite, forget: (x) => finish(x as L) });
 			} catch (e) {
+				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);
 				if (!recovery && plan.mode === "resume" && attempt === 0 && backend.isResumeFailure(msg)) {
 					if (key) store.delete(key);
-					plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: renderFreshInput(messages, backend.freshInputMaxChars) };
+					plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: freshInput() };
 					continue;
 				}
 				return b.fail("error", msg);
@@ -299,15 +324,15 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				b.start();
 			}
 			l.summary = summaryOf(messages);
-			l.codexSummaryHash = model.provider === "codex" ? summaryHash : undefined;
+			l.summaryHash = summaryHash;
 			l.recoveryGeneration = recovery;
 			l.protectedContinuation = Boolean(protectedSend);
-			l.modelSelection = protectedSend ? intent?.piaModelSelection : undefined;
+			l.modelSelection = intent?.piaModelSelection;
 			if (key) live.set(key, l);
 			watch(l, options?.signal);
 			const out = await pump(l, b, model, options, { messages, canRetryFresh: !recovery && plan.mode === "resume" && attempt === 0 });
 			if (out !== "retry-fresh") return;
-			plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: renderFreshInput(messages, backend.freshInputMaxChars) };
+			plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: freshInput() };
 		}
 	}
 

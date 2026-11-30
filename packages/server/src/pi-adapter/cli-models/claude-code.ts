@@ -66,6 +66,7 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 		label: "Claude Code",
 		composite: toolsPromptComposite,
 		async launch(req: LaunchRequest) {
+			req.checkFramed?.(req.input, { input: req.input, systemPrompt: req.systemPrompt, tools: req.tools });
 			const command = deps.command?.() ?? null;
 			if (!command) throw new Error("还没在 Pi 里安装 Claude Code：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。");
 			const queue = new EventQueue<Item | { type: "aborted" }>();
@@ -92,13 +93,13 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 			run.sendUserMessage(req.input);
 			return lr;
 		},
-		async resume(lr, cont, ids) {
+		async resume(lr, cont, ids, checkFramed) {
+			const extras = userMessagesToClaude(cont.extras);
+			const results = ids.map(id => toolResultToMcp(cont.results.get(id)!));
+			checkFramed?.(extras, { extras, results });
 			// 插话先写进 stdin：claude 会在工具返回之后、下一次请求之前并入同一轮（实测 6）；先回填结果的话，下一次请求可能已经发出
-			if (cont.extras.length) {
-				const blocks = userMessagesToClaude(cont.extras);
-				if (blocks.length) lr.run.sendUserMessage(blocks);
-			}
-			for (const id of ids) lr.run.resolveTool(id, toolResultToMcp(cont.results.get(id)!));
+			if (extras.length) lr.run.sendUserMessage(extras);
+			ids.forEach((id, i) => lr.run.resolveTool(id, results[i]));
 		},
 		abort: (lr) => lr.run.abort(),
 		isResumeFailure: () => false,

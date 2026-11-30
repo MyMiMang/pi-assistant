@@ -1,12 +1,12 @@
 /** 编程工具拥有上下文；Pi 只在明确溢出时整理一次，并继续已有输入。 */
 import { calculateContextTokens, estimateTokens, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
-import { CLI_PROVIDER_IDS } from "./cli-models/provider.ts";
+import { channelCapabilities } from "./channel-capabilities.ts";
 import { compactSession, explicitContextOverflow } from "./compaction-fallback.ts";
 import { subscribeSession, type AgentEvent } from "./session-events.ts";
 
 type ContextModel = { provider: string; id: string; api?: string; contextWindow?: number };
 /** native 注册允许宿主提供动态 provider；只认注册入口的精确协议，不按名字猜。 */
-export const cliOwnsContext = (m: ContextModel | undefined): boolean => !!m && (CLI_PROVIDER_IDS.includes(m.provider) || m.api === `${m.provider}-acp-native`);
+export const cliOwnsContext = (m: ContextModel | undefined): boolean => channelCapabilities(m).ownsContext;
 export function syncContextOwnership(s: Pick<AgentSession, "model" | "settingsManager">) {
 	s.settingsManager.setCompactionEnabled(!cliOwnsContext(s.model));
 }

@@ -160,7 +160,8 @@ init(tools);
 
 if (scenario === "summary") {
 	if (tools.length || !first.includes("<conversation>")) throw new Error("summary fixture expected no tools and conversation");
-	streamText("当前 Claude 的摘要：停止部署，保留待验收事项。");
+	const { handoff } = await import("./working-handoff.mjs");
+	streamText(handoff("Claude"));
 	result("summary");
 } else if (scenario === "text") {
 	streamText(`你好，收到：${first}`);
@@ -238,11 +239,12 @@ if (scenario === "summary") {
 	se({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "说到一半" } });
 	await sleep(60_000);
 	result("never");
-} else if (scenario === "resume-missing") {
+} else if (["resume-missing", "stage1-resume-missing"].includes(scenario)) {
 	if (resumeId) result(`No conversation found with session ID: ${resumeId}`, true);
 	else {
-		streamText("新会话");
-		result("新会话");
+		const response = scenario === "stage1-resume-missing" ? first : "新会话";
+		streamText(response);
+		result(response);
 	}
 } else {
 	result(`unknown scenario ${scenario}`, true);

@@ -51,7 +51,7 @@
 | `test/cli-context-input.test.ts`、`test/cli-models-limits.test.ts` | 上下文归属纯逻辑回归：记忆稳定指纹、消息锚点、跨模型工具转录、摘要补发/超限重开、Pi/models.dev 查表和未知回退 |
 | `e2e/cli-context-ownership-ui.mjs` | 临时假 agy + Mock 中转反复切换，逐轮核验原对话/进程和增量不重复；fake-agy 的 FAKE_AGY_TRACE 独立观测输入 |
 | `test/cli-models-core.test.ts` | 共用渠道离线回归：fresh 超限交 Pi 整理、中文普通输入按 token 检查、摘要保守预算、空输出错误保留续用及失效清理 |
-| `test/cli-models-switch-session.test.ts` | 四家假 CLI 的真实协议与 Pi 会话串行切换：各自分段停止续跑、当前模型摘要交接、工具只执行一次；复用 fake-claude/codex/agy/opencode |
+| `test/cli-models-switch-session.test.ts` | 四家假 CLI 的真实协议与 Pi 会话串行切换、六段摘要和工具中止；重开后按 AGY stdin 核验首包；四家复用 `test/fixtures/working-handoff.mjs` 的合成交接单 |
 | `src/pi-adapter/cli-models/session-context.ts` | 会话宿主、原生过程公开 hook、标题历史与清理 |
 | `src/pi-adapter/session-events.ts` | 从 index 拆出的会话归一化事件与 entry 映射；组合原生展示事件 |
 | `src/agent-runtime/native-acp-permission.ts` | 复用凭据判断和 requests，按一次性选项审批，暂停取消 |
@@ -128,6 +128,9 @@
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；已删除备用模型选择与重试，兼容 Codex 登录协议 |
+| `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生执行能力、字符容量和已观察的线路 token 限额 |
+| `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算边界批量归档、超大旧历史临时投影、当前分支按 ID 回查原文 |
+| `pi-adapter/compaction-tail.ts` | 整理前后按持久化尾部核验，AGY 按实际文字和图片占位核验；保护最终用户入口和完整工具组，只从原始分支附加已成功配对的文件事实 |
 | `pi-adapter/compaction-checkpoint.ts`、`test/compaction-checkpoint.test.ts` | Pi 公开 custom entry 保存逐段摘要；线路/重点/历史前缀校验、重开续跑、取消与失败不提交半成品 |
 | `test/compaction-fallback.test.ts`、`test/bind-session-compaction.test.ts` | 五种 API 共用整理 hook 的失败续跑、切换失效与通知故障保护；持久进度卡更新及操作/对话隔离 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |

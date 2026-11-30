@@ -39,6 +39,7 @@ import { db, uid } from "../db.ts";
 import { deliverFromWorkspace, fileInfo, insideWorkspace, workspaceOf } from "../files.ts";
 import { insertMessage, roomOfConversation } from "../messages.ts";
 import { localBashOperations } from "../pi-adapter/index.ts";
+import { workingContextExtension } from "../pi-adapter/working-context-extension.ts";
 import { boundedCompaction } from "../pi-adapter/compaction-fallback.ts";
 import { providerNames } from "../models.ts";
 import { compactionEffects } from "./compaction-effects.ts";
@@ -86,6 +87,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	// 帮手 / 后台任务 / 巡检没人插话，转后台没好处，会话一结束作业还会被一起结束，照旧等命令跑完
 	const bgOn = bgOwnerFor(agentId, conversationId, taskId, opts.subagentId);
 	const exts = [
+		{ name: "working-context", factory: workingContextExtension },
 		...(bgOn ? [{ name: "pia-bgjobs", factory: bgJobsExtension(bgOn) }] : []),
 		{ name: "pia-sandbox", factory: sandboxExtension({ workspace, mode, readOnlyRoots: skillPaths(), makeBashTool: (cwd, o) => makeBackgroundBashTool(cwd, o, bgOn), dockerOperations: mode === "docker" ? dockerOperations(agentId, workspace) : undefined, localOperations: mode === "docker" ? localBashOperations() : undefined, hostAccess: () => hostFileAccess(agentId) }) },
 		{

@@ -1,3 +1,4 @@
+import { channelCapabilities } from "./channel-capabilities.ts";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { observeInputLimit } from "./compaction-budget.ts";
 import { cliOwnsContext, cliRecoveryGeneration } from "./context-ownership.ts";
@@ -11,10 +12,10 @@ export function attachContextSendBudget(session: AgentSession, modelSelectionSig
 		// The summary path separately bounds its controlled payloads; its UTF-8 estimate
 		// is not a normal-send token count. CLI adapters keep their own channel limits.
 		const recovery = cliOwnsContext(model) ? cliRecoveryGeneration(session) : undefined;
-		const codex = model.provider === "codex";
+		const capabilities = channelCapabilities(model);
 		const guarded = cliOwnsContext(model) ? {
-			...options, piaContextRecovery: recovery, piaModelSelection: codex ? modelSelectionSignal?.() : undefined,
-			piaCompactionEntry: codex ? session.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id : undefined,
+			...options, piaContextRecovery: recovery, piaModelSelection: capabilities.abortsOnModelSwitch ? modelSelectionSignal?.() : undefined,
+			piaCompactionEntry: capabilities.tracksCompactionEntry ? session.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id : undefined,
 		} : {
 			...options,
 			onPayload: async (payload: unknown, target: typeof model) => {
