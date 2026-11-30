@@ -106,8 +106,7 @@ try {
 		await page.getByTestId("main-conversation").getByText("继续验收 a.ts，项目代号青竹，保持停止部署。", { exact: true }).waitFor();
 		assert.equal((await agentNow()).conversation_id, cid);
 		await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-continue.png"));
-		// Synthetic Chinese history + the server's complete tool set reproduces the
-		// post-compaction handoff: wire bytes exceed the window while tokens fit.
+		// Chinese history + default tools: handoff bytes exceed the window while tokens fit.
 		await j(`/api/agents/${agent.id}/messages`, "POST", { text: "继续验收：本机交接标记" + "中".repeat(120_000), conversationId: cid });
 		await wait(async () => (await agentNow()).status === "idle", "登录渠道补充中文历史");
 		const cliMenu = await openModelMenu(page);
@@ -126,7 +125,8 @@ try {
 		assert.match(JSON.stringify(turn.input), /项目代号青竹/);
 		assert.match(JSON.stringify(turn.input), /本机交接标记/);
 		assert.match(JSON.stringify(turn.input), /本机 Codex 继续验收/);
-		assert.ok(start.dynamicTools.length > 50);
+		const tools = new Set(start.dynamicTools.map(({ name }) => name));
+		assert.ok(["activate_tools", "bash", "read"].every(name => tools.has(name)) && ![...tools].some(name => name.startsWith("browser_")), `首轮工具应保留核心工具和按需入口，不暴露延迟浏览器工具：${[...tools].join(", ")}`);
 		assert.equal((await agentNow()).conversation_id, cid);
 		await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-cli-handoff.png"));
 		assert.deepEqual(errors, []);
