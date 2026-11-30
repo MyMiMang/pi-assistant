@@ -160,7 +160,7 @@ export default function Sidebar() {
 					{conn === "open" ? "已连接" : "连接中…"}
 				</span>
 				<InboxButton />
-				<button className="pa-icon-btn ghost relative" title={t("设置")} aria-label={t("设置")} onClick={() => set({ settings: system?.memoryHealth && system.memoryHealth.level !== "ok" ? "memory" : "models" })}>
+				<button className="pa-icon-btn ghost relative" title={t("设置")} aria-label={t("设置")} onClick={() => set({ drawer: false, settings: system?.memoryHealth && system.memoryHealth.level !== "ok" ? "memory" : "models" })}>
 					<Cog className="pa-ic" />
 					<MemoryHealthDot className="absolute top-1 right-1" />
 				</button>

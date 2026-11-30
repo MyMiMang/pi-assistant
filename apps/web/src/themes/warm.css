@@ -456,15 +456,18 @@
 	border-bottom-color: var(--line);
 }
 
-/* ---- 设置弹窗与「模型与渠道」全面降噪 ---- */
-[data-skin=warm] [data-testid="settings-dialog"] {
+/* ---- 全屏设置页与「模型与渠道」全面降噪 ---- */
+[data-skin=warm] .pa-settings-page {
 	background: var(--bg);
-	border: 1px solid var(--line);
-	box-shadow: var(--comp-shadow);
 }
-[data-skin=warm] [data-testid="settings-nav"] {
+[data-skin=warm] .pa-settings-side {
 	background: var(--side);
 	border-color: var(--line);
+}
+[data-skin=warm] .pa-settings-h1 {
+	font-family: var(--display);
+	font-weight: 500;
+	letter-spacing: -0.01em;
 }
 [data-skin=warm] [data-testid="settings-nav"] button[aria-current="page"] {
 	background: var(--active);

@@ -18,6 +18,16 @@ html.macos-tauri .pa-app > .pa-chat {
   padding-top: calc(env(safe-area-inset-top) + var(--pa-titlebar-h));
 }
 
+/* 全屏设置页覆盖整窗：顶部为 macOS 交通灯留出安全高度，左右两栏各自铺满背景直达窗顶。 */
+html.macos-tauri .pa-settings-side {
+  padding-top: calc(env(safe-area-inset-top) + var(--pa-titlebar-h));
+}
+@media (min-width: 640px) {
+  html.macos-tauri .pa-settings-main {
+    padding-top: calc(env(safe-area-inset-top) + var(--pa-titlebar-h));
+  }
+}
+
 /* 拖动区：透明、盖住顶部安全高度那一条。z-index 高于各栏内容（.pa-app 的栏是 1），
    低于弹层 / 抽屉遮罩（z-40 / z-50），所以弹层仍然可以正常点击。里面没有任何可点元素，
    不会挡住按钮；拖动、双击缩放由 Tauri 的 data-tauri-drag-region 处理。 */

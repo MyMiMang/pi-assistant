@@ -224,7 +224,7 @@ export const useStore = create<State>((set, get) => ({
 	async loadAgents() {
 		const [agents, folders] = await Promise.all([
 			api<Agent[]>("/api/agents"),
-			api<AgentFolder[]>("/api/agent-folders").catch(() => null),
+			api<AgentFolder[]>("/api/agent-folders").then((v) => (Array.isArray(v) ? v : null), () => null),
 		]);
 		const st = get();
 		const stored = loadSelection(st.selKey).agentId;

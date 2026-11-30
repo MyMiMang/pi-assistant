@@ -76,6 +76,10 @@ body.pa-resizing .pa-chat, body.pa-resizing .pa-pane { pointer-events: none; }
 /* 弹窗：温和进入（透明度 + 轻微上移/缩小）。关闭 / 取消不做延迟动画，状态与关闭都是立即的。 */
 .pa-modal { animation: pa-modal-in var(--pa-dur, .18s) var(--pa-ease-out, cubic-bezier(.2,.8,.2,1)) both; }
 @keyframes pa-modal-in { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: none; } }
+/* 全屏设置页：只做轻微透明度渐入（不做位移/缩放，保持首帧坐标稳定）；玻璃主题用深一度细线分隔左右栏。 */
+.pa-settings-page { animation: pa-settings-in var(--pa-dur, .18s) var(--pa-ease-out, cubic-bezier(.2,.8,.2,1)) both; }
+@keyframes pa-settings-in { from { opacity: 0; } to { opacity: 1; } }
+[data-skin=glass] .pa-settings-side { border-color: var(--line-strong); }
 [data-skin=glass] .pa-modal { backdrop-filter: blur(40px) saturate(170%); -webkit-backdrop-filter: blur(40px) saturate(170%); background: color-mix(in srgb, var(--bg) 70%, transparent); border: 1px solid var(--line); }
 
 .caret::after { content: "▍"; animation: pa-blink 1s steps(1) infinite; margin-left: 1px; color: var(--acc); }
@@ -398,6 +402,7 @@ input[type="checkbox"].pa-switch:checked::after { transform: translateX(14px); }
 @media (prefers-reduced-motion: reduce) {
   .pa-app *, .pa-app *::before, .pa-app *::after,
   .pa-modal, .pa-modal *::before, .pa-modal *::after,
+  .pa-settings-page, .pa-settings-page *::before, .pa-settings-page *::after,
   .pa-pop, .pa-pop *::before, .pa-pop *::after,
   .pa-menu-in, .pa-help-pop, .pa-mention-pop, .pa-mention-sheet,
   .pa-bg-layer, .pa-bg-layer *,

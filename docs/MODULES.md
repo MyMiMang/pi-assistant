@@ -278,6 +278,7 @@
 | `layout.ts` | 布局偏好（含文件预览侧栏 `PREVIEW` 宽度与 `previewDocked` 停靠判定；单测 `packages/server/test/layout.test.ts`） |
 | `viewport.ts` | 手机可视高度 |
 | `esc-layer.ts` | Esc 关闭顺序 |
+| `modal-stack.ts` | 全局弹窗 / 全屏覆盖层 Esc 栈（`useModalLayer`，`Modal` 与全屏 `SettingsShell` 共用） |
 | `externalLinks.ts` | 外链交给系统浏览器 |
 | `clipboard.ts` | 复制文字（带非安全上下文兜底）、右键前的选区 |
 | `macosWindow.ts` | macOS 标题栏 |
@@ -360,7 +361,8 @@
 | `ModelSettingsContent.tsx` | 助理详情模型分类（ModelPicker/ContextDetails/画图/帮手），使用明确的助理身份及原即时保存队列；e2e `workspace-model-theme-ui.mjs` |
 | `ResponsiveTabs.tsx` | 自适应标签 + 更多 |
 | `Resizer.tsx` | 拖动调栏宽 |
-| `Settings.tsx` | 设置导航与各页组装 |
+| `Settings.tsx` | 设置各页组装与远程/入口/外观/关于面板 |
+| `SettingsShell.tsx` | 全屏左右双栏设置外壳、5 组 17 项导航元数据与旧深链别名 |
 | `ChatSettings.tsx` | 设置 › 聊天与输入 |
 | `Models.tsx` | provider 列表、登录、默认模型 |
 | `ModelServices.tsx` | 统一模型服务 |

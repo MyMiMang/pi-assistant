@@ -1,26 +1,26 @@
-import { BarChart3, Brain, Cat, Download, Hand, MonitorPlay, Mail, MessagesSquare, Plug, Puzzle, Bell, Check, CheckCircle2, Copy, Globe, Info, Loader2, Mic, Monitor, Moon, Palette, QrCode, Smartphone, Sparkles, Sun, Trash2, Wifi, XCircle } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import { Bell, Check, CheckCircle2, Copy, Info, Loader2, Monitor, Moon, QrCode, Smartphone, Sparkles, Sun, Trash2, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
 import { stripReferenceImages, type ThemeDraftRequest, type ThemeDraftResult, type ThemeManifestV1 } from "@pi-assistant/shared";
 import { api, upload, type UploadFn } from "../api";
 import { copyText } from "../clipboard";
-import { getLang, setLang, t } from "../i18n";
+import { getLang, setLang } from "../i18n";
 import { setAppearance, useStore } from "../store";
 import { DEFAULT_THEME, getTheme, type Mode, type ThemeDef, THEMES } from "../themes/registry";
 import { builtinManifestFromComputed, customSkinId, themeDefFromManifest } from "../themes/manifest";
 import { exportCustomTheme, installCustomThemes, loadCustomThemes, removeCustomThemeEverywhere, saveCustomTheme } from "../themes/custom-store";
 import { ThemeDesigner } from "./ThemeDesigner";
 import { ThemePreview } from "./ThemePreview";
-import { MemoryHealthDot } from "./MemoryHealthDot";
 import { MemorySettings, SkillsTab } from "./SkillsTab";
 import { ExtensionsTab } from "./ExtensionsTab";
 import { HostControlSettings } from "./HostControl";
 import { ChannelsSettings } from "./Channels";
 import { EmailSettings } from "./Email";
 import { DesktopSettings } from "./DesktopSettings";
-import type { Device, PermCheck, Provider } from "../types";
+import type { Device, PermCheck } from "../types";
 import { DefaultModelPicker } from "./Models";
 import { ModelServicesPanel } from "./ModelServices";
-import { Badge, Button, cx, fmtTime, Help, Input, Modal, useConfirm } from "./ui";
+import { SETTINGS_ALIAS, SettingsShell } from "./SettingsShell";
+import { Badge, Button, cx, fmtTime, Help, Input, useConfirm } from "./ui";
 import { Downloads } from "./Downloads";
 import { AppUpdate } from "./AppUpdate";
 import { PetSettings } from "./PetSettings";
@@ -28,96 +28,59 @@ import { UsageTab } from "./Usage";
 import { VoiceSettings } from "./VoiceSettings";
 import { ChatSettings } from "./ChatSettings";
 
-/** 设置导航：17 项分 5 组（只加分组标题，仍是一层点击，不变二级树）。旧 key / 深链全部保留。 */
-const GROUPS: { title: string; items: readonly (readonly [string, string, typeof Monitor])[] }[] = [
-	{ title: "模型与语音", items: [["models", "模型与渠道", Monitor], ["voice", "语音配置", Mic]] },
-	{ title: "电脑", items: [["computer", "助理电脑", MonitorPlay], ["host", "操作这台电脑", Hand]] },
-	{ title: "助理能力", items: [["memory", "记忆", Brain], ["skills", "技能库", Puzzle], ["extensions", "扩展（MCP）", Plug]] },
-	{ title: "连接", items: [["channels", "渠道", MessagesSquare], ["email", "邮箱", Mail], ["remote", "远程访问与设备", Wifi], ["entry", "固定地址 / 入口", Globe]] },
-	{ title: "偏好与系统", items: [["chat", "聊天与输入", MessagesSquare], ["appearance", "外观", Palette], ["pet", "桌宠", Cat], ["usage", "用量", BarChart3], ["downloads", "下载与组件", Download], ["about", "关于与更新", Info]] },
-];
-/** 旧深链别名：`?settings=model` 仍指向模型服务页。 */
-const SETTINGS_ALIAS: Record<string, string> = { model: "models" };
-
 export default function Settings() {
 	const { settings: raw, set } = useStore();
 	const settings = raw ? (SETTINGS_ALIAS[raw] ?? raw) : raw;
 	return (
-		<Modal open={!!settings} onClose={() => set({ settings: null })} title={t("设置")} wide fixed testId="settings-dialog">
-			{/* 窗口固定尺寸；标签栏钉住不动，只有右侧（手机上是下方）内容区自己滚动，切换标签时不会跳位置 */}
-			<div className="flex h-full min-h-0 flex-col sm:flex-row">
-				<nav data-testid="settings-nav" className="flex shrink-0 gap-1 overflow-x-auto border-b border-line p-2 [scrollbar-width:none] sm:w-52 sm:flex-col sm:gap-0.5 sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0">
-					{GROUPS.map((g) => (
-						<Fragment key={g.title}>
-							{/* 分组标题只在桌面侧栏显示；手机上保持横向滚动的单排，不造双重 nav */}
-							<div className="hidden px-3 pt-3 pb-1 text-[11px] font-medium text-mut2 sm:block" data-settings-group={g.title}>
-								{t(g.title)}
-							</div>
-							{g.items.map(([k, label, Icon]) => (
-								<button key={k} aria-current={settings === k ? "page" : undefined} data-tab={k} onClick={() => set({ settings: k })} className={cx("flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm whitespace-nowrap", settings === k ? "bg-accent-soft font-medium text-accent" : "hover:bg-hover")}>
-									<Icon size={16} className="shrink-0" />
-									{/* 预留加粗后的宽度：选中时字变粗也不会把后面的标签挤动（手机上横排时） */}
-									<span className="grid">
-										<span aria-hidden className="invisible col-start-1 row-start-1 font-medium">{t(label)}</span>
-										<span className="col-start-1 row-start-1">{t(label)}</span>
-									</span>
-									{k === "memory" && <MemoryHealthDot />}
-								</button>
-							))}
-						</Fragment>
-					))}
-				</nav>
-				<div key={settings} data-testid="settings-content" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-5 [scrollbar-gutter:stable]">
-					{settings === "models" && <ModelsTab />}
-					{settings === "voice" && <VoiceSettings />}
-					{settings === "chat" && <ChatSettings />}
-					{settings === "usage" && <UsageTab />}
-					{settings === "skills" && <SkillsTab />}
-					{settings === "extensions" && (
-						<>
-							<ExtensionsTab />
-							<div className="mt-6 space-y-3"><Downloads group="MCP 服务" /><Downloads group="Pi 扩展包" /></div>
-						</>
-					)}
-					{settings === "memory" && <MemorySettings />}
-					{settings === "computer" && (
-						<>
-							<DesktopSettings />
-							<div className="mt-6"><Downloads group="助理电脑" /></div>
-						</>
-					)}
-					{settings === "host" && (
-						<>
-							<HostControlSettings />
-							<div className="mt-6"><Downloads group="操作这台电脑" /></div>
-						</>
-					)}
-					{settings === "channels" && (
-						<>
-							<ChannelsSettings />
-							<div className="mt-6"><Downloads group="渠道" /></div>
-						</>
-					)}
-					{settings === "email" && <EmailSettings />}
-					{settings === "remote" && (
-						<>
-							<RemoteTab />
-							<div className="mt-6"><Downloads group="远程访问" /></div>
-						</>
-					)}
-					{settings === "entry" && <EntryTab />}
-					{settings === "appearance" && <AppearanceTab />}
-					{settings === "pet" && <PetSettings />}
-					{settings === "downloads" && (
-						<>
-							<H desc="App 用到的组件、模型和安装包。大多数在用到时自动下载，校验后保存在本机数据目录。">下载与组件</H>
-							<Downloads empty="暂无需要下载的组件" />
-						</>
-					)}
-					{settings === "about" && <AboutTab />}
-				</div>
-			</div>
-		</Modal>
+		<SettingsShell activeKey={settings} onSelect={(k) => set({ settings: k })} onClose={() => set({ settings: null })}>
+			{settings === "models" && <ModelsTab />}
+			{settings === "voice" && <VoiceSettings />}
+			{settings === "chat" && <ChatSettings />}
+			{settings === "usage" && <UsageTab />}
+			{settings === "skills" && <SkillsTab />}
+			{settings === "extensions" && (
+				<>
+					<ExtensionsTab />
+					<div className="mt-6 space-y-3"><Downloads group="MCP 服务" /><Downloads group="Pi 扩展包" /></div>
+				</>
+			)}
+			{settings === "memory" && <MemorySettings />}
+			{settings === "computer" && (
+				<>
+					<DesktopSettings />
+					<div className="mt-6"><Downloads group="助理电脑" /></div>
+				</>
+			)}
+			{settings === "host" && (
+				<>
+					<HostControlSettings />
+					<div className="mt-6"><Downloads group="操作这台电脑" /></div>
+				</>
+			)}
+			{settings === "channels" && (
+				<>
+					<ChannelsSettings />
+					<div className="mt-6"><Downloads group="渠道" /></div>
+				</>
+			)}
+			{settings === "email" && <EmailSettings />}
+			{settings === "remote" && (
+				<>
+					<RemoteTab />
+					<div className="mt-6"><Downloads group="远程访问" /></div>
+				</>
+			)}
+			{settings === "entry" && <EntryTab />}
+			{settings === "appearance" && <AppearanceTab />}
+			{settings === "pet" && <PetSettings />}
+			{settings === "downloads" && (
+				<>
+					<H desc="App 用到的组件、模型和安装包。大多数在用到时自动下载，校验后保存在本机数据目录。">下载与组件</H>
+					<Downloads empty="暂无需要下载的组件" />
+				</>
+			)}
+			{settings === "about" && <AboutTab />}
+		</SettingsShell>
 	);
 }
 

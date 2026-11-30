@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { fetchBlob } from "../api";
 import { copyText } from "../clipboard";
 import { escLayers } from "../esc-layer";
+import { useModalLayer } from "../modal-stack";
 
 export function cx(...c: (string | false | null | undefined)[]) {
 	return c.filter(Boolean).join(" ");
@@ -59,25 +60,9 @@ export function Avatar({ text, color, size = 36, running, agentId, src, testId }
 	);
 }
 
-/** 已打开的弹窗栈（后打开的在上）：只让最上层响应 Esc，避免嵌套弹窗（如设置弹窗里的确认框）被一并关掉。 */
-const modalStack: symbol[] = [];
-
-/** fixed：固定尺寸（不随内容变高/变宽、位置不跳），内部自己负责滚动——设置窗口用，切换标签时左侧/顶部标签栏不动。 */
+/** fixed：固定尺寸（不随内容变高/变宽、位置不跳），内部自己负责滚动。 */
 export function Modal({ open, onClose, title, children, wide, fixed, testId, ariaLabel, keepMounted }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; wide?: boolean; fixed?: boolean; testId?: string; ariaLabel?: string; keepMounted?: boolean }) {
-	const idRef = useRef<symbol | undefined>(undefined);
-	if (!idRef.current) idRef.current = Symbol();
-	useEffect(() => {
-		if (!open) return;
-		const id = idRef.current!;
-		modalStack.push(id);
-		const k = (e: KeyboardEvent) => e.key === "Escape" && modalStack[modalStack.length - 1] === id && onClose();
-		addEventListener("keydown", k);
-		return () => {
-			removeEventListener("keydown", k);
-			const i = modalStack.lastIndexOf(id);
-			if (i >= 0) modalStack.splice(i, 1);
-		};
-	}, [open, onClose]);
+	useModalLayer(open, onClose);
 	if (!open && !keepMounted) return null;
 	return createPortal(
 		<div className={cx("fixed inset-0 z-50 items-end justify-center bg-black/40 backdrop-blur-sm sm:items-center sm:p-4", open ? "flex" : "hidden")} onClick={onClose}>
