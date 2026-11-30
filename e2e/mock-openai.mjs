@@ -35,7 +35,7 @@ export function startMockOpenAI({ port = 0, key = "sk-relay-test", requiredHeade
 			const j = JSON.parse(body || "{}");
 			const last = [...(j.messages ?? [])].reverse().find((m) => m.role === "user");
 			const userText = typeof last?.content === "string" ? last.content : (last?.content ?? []).map((p) => p.text ?? "").join("");
-			const text = `中转站回复（${j.model}）：收到「${userText.slice(0, 40)}」`;
+			const text = `中转站回复（${j.model}）：收到「${userText.replace(/^<turn_context>\n?[\s\S]*?<\/turn_context>\s*/u, "").slice(0, 40)}」`;
 			if (!j.stream) {
 				res.writeHead(200, { "content-type": "application/json" });
 				return res.end(JSON.stringify({ id: "c1", object: "chat.completion", model: j.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }));

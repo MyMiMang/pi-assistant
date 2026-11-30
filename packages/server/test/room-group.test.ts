@@ -1,7 +1,7 @@
 /** 前端纯逻辑：群里只显示说的话（apps/web/src/room-group.ts）。 */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { groupRoom } from "../../../apps/web/src/room-group.ts";
+import { groupRoom, isProcess } from "../../../apps/web/src/room-group.ts";
 
 let n = 0;
 const T0 = Date.now();
@@ -48,6 +48,26 @@ test("行的 id 不随「正在发言」变：说完时过程消息隐藏，整�
 	const after = bots(groupRoom(list as never, null));
 	assert.equal(during.length, 1);
 	assert.equal(during[0].id, after[0].id);
+});
+
+test("群聊：空正文但带图片附件的助理回复（如 generate_image）在发言结束后不消失", () => {
+	const img = { fileId: "img1", name: "cat.png", mime: "image/png", size: 1024 };
+	const toolMsg = mk("tool", "a", "", { meta: { toolName: "generate_image" } });
+	const imgMsg = mk("assistant", "a", "", { meta: { attachments: [img] } });
+	const emptyAttachMsg = mk("assistant", "a", "", { meta: { attachments: [] } });
+	assert.equal(isProcess(imgMsg), false, "带附件的空正文消息不是过程消息");
+	assert.equal(isProcess(emptyAttachMsg), true, "空附件数组且无正文仍视为过程消息");
+
+	const list = [mk("user", "", "@a 画只猫"), toolMsg, imgMsg];
+	const during = bots(groupRoom(list as never, "a"));
+	const after = bots(groupRoom(list as never, null));
+	assert.equal(after.length, 1);
+	assert.equal(after[0].agentId, "a");
+	assert.equal(after[0].id, during[0].id, "发言结束后行 id 保持稳定");
+	assert.deepEqual(after[0].parts.map((p) => p.kind), ["steps", "msg"]);
+	const msgPart = after[0].parts[1] as { kind: "msg"; m: { id: string; meta: { attachments?: unknown[] } } };
+	assert.equal(msgPart.m.id, (imgMsg as { id: string }).id);
+	assert.deepEqual(msgPart.m.meta.attachments, [img]);
 });
 
 test("单聊：只有思考的一步不单独显示（出错、还在生成、带附件的照常显示）", async () => {

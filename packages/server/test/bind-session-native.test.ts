@@ -26,9 +26,12 @@ function fixture() {
 			return message;
 		},
 		finish: (aborted = false) => emit({ type: "agent_settled", aborted }),
-		bridge: () => {
-			emit({ type: "tool_execution_start", toolCallId: "bridge-call", toolName: "read", args: { path: "bridge.txt" } });
-			emit({ type: "tool_execution_end", toolCallId: "bridge-call", toolName: "read", result: { content: [{ type: "text", text: "bridge-ok" }] } });
+		bridge: (toolName = "read", toolCallId = "bridge-call") => {
+			emit({ type: "tool_execution_start", toolCallId, toolName, args: { path: "bridge.txt" } });
+			emit({ type: "tool_execution_end", toolCallId, toolName, result: { content: [{ type: "text", text: "bridge-ok" }] } });
+			const message = { role: "toolResult", toolCallId };
+			entries.push({ type: "message", id: `${toolCallId}-entry`, message });
+			emit({ type: "message_end", message });
 		},
 		tool: (call: string, status: "pending" | "in_progress" | "completed" | "failed" = "in_progress") => emitNativeTool(id, { type: "native_tool", id: `${id}/${call}`, title: `处理 ${call}`, status }),
 	};
@@ -89,6 +92,26 @@ test("纯原生步骤可见：不报未收到回复；新轮全空仍报错；�
 		f.start(); f.end(""); f.finish();
 		assert.equal(f.rows().at(-1)?.status, "error");
 		assert.match(String(f.rows().at(-1)?.meta.error), /未收到回复/);
+	} finally { f.unbind(); }
+});
+
+test("内部能力激活不留下工具行或空回复，后续真实工具和正文照常入库", async () => {
+	const f = fixture();
+	const activate = () => {
+		f.start();
+		f.end("", { stopReason: "toolUse", content: [{ type: "toolCall", id: "activate-call", name: "activate_tools" }] });
+		f.bridge("activate_tools", "activate-call");
+	};
+	try {
+		activate(); f.start(); f.end(""); f.finish();
+		await Promise.resolve();
+		assert.deepEqual(f.rows(), []);
+		activate(); f.bridge(); f.start(); f.end("读取完成"); f.finish();
+		await Promise.resolve();
+		const [tool, reply, ...extra] = f.rows();
+		assert.deepEqual(extra, []);
+		assert.deepEqual([tool.role, tool.status, tool.meta.toolName, tool.meta.piEntryId], ["tool", "done", "read", "bridge-call-entry"]);
+		assert.deepEqual([reply.role, reply.status, reply.content], ["assistant", "done", "读取完成"]);
 	} finally { f.unbind(); }
 });
 

@@ -137,6 +137,8 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				mapEntry(e);
 				break;
 			case "tool_start": {
+				// Model-only capability activation belongs to Pi history, not the chat timeline.
+				if (e.name === "activate_tools") break;
 				runVisible = true;
 				const m = insert({ agentId, conversationId, taskId, role: "tool", content: "", status: "running", meta: { toolName: e.name, args: e.args, toolCallId: e.id } });
 				tools.set(e.id, m.id);

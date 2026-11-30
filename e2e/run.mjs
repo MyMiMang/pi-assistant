@@ -939,11 +939,11 @@ await step("四套主题截图（桌面浅色/深色 + 手机）", async () => {
 
 await step("自定义模型服务（中转站）：自动获取模型 → 保存 → 测试连接 → 用它聊天 → 编辑 → 删除", async () => {
 	const relay = await startMockOpenAI({ key: "sk-relay-test", requiredHeader: ["x-relay-team", "e2e"] });
+	let c;
 	try {
-		const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", locale: "zh-CN" });
+		c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", locale: "zh-CN" });
 		const p = await c.newPage();
 		await p.goto(`${BASE}/?settings=models`);
-		// 当前 UI：模型服务页右上「添加服务」→ 类型选「自定义」→ 弹出自定义服务表单
 		await p.getByTestId("add-service-open").click();
 		await p.getByTestId("add-service").waitFor();
 		await p.getByTestId("add-service-kind").click();
@@ -963,9 +963,8 @@ await step("自定义模型服务（中转站）：自动获取模型 → 保存
 		await f.getByPlaceholder("手动输入模型 ID，回车添加").fill("relay-manual");
 		await f.getByPlaceholder("手动输入模型 ID，回车添加").press("Enter");
 		await f.getByRole("button", { name: "保存", exact: true }).click();
-		// 保存后添加弹窗自动关闭，回到服务列表：新中转站以服务卡片出现，展开进详情
 		await p.getByTestId("add-service").waitFor({ state: "detached" });
-		const cid = (await (await fetch(`${BASE}/api/models/custom`)).json()).providers[0].id;
+		const cid = (await (await fetch(`${BASE}/api/models/custom`)).json()).providers.find(p => p.baseUrl === relay.url).id;
 		const card = p.locator(`[data-testid=service-card][data-service="${cid}"]`);
 		await card.getByText("我的中转站").first().waitFor();
 		await card.getByTestId(`service-toggle-${cid}`).click();
@@ -987,7 +986,6 @@ await step("自定义模型服务（中转站）：自动获取模型 → 保存
 		await ed.waitFor({ state: "detached" });
 		await p.waitForFunction(async (u) => { const j = await (await fetch(u)).json(); const m = j.providers[0].models.find((x) => x.id === "relay-manual"); return m?.contextWindow >= 1_000_000 && m?.maxTokens === 16384; }, `${BASE}/api/models/custom`, { timeout: 10_000 }).catch(() => {});
 		if (!(await lt("relay-manual")).includes("1M 上下文 · 16K 输出")) throw new Error(`编辑没生效：${await lt("relay-manual")}`);
-		// 测试连接
 		await card.getByTestId(`service-test-run-${cid}`).click();
 		await card.getByTestId(`service-test-result-${cid}`).getByText(/连接成功/).waitFor();
 		// 很长的模型 ID 在各种宽度下：模型名一定看得见（截断而不是被挤没），整行不溢出
@@ -1026,13 +1024,11 @@ await step("自定义模型服务（中转站）：自动获取模型 → 保存
 		await p.screenshot({ path: join(SHOTS, "17-settings-custom-provider.png") });
 		const cfg = readFileSync(join(DATA, "models.json"), "utf8");
 		if (!cfg.includes("custom-") || cfg.includes("sk-relay-test") || cfg.includes('"e2e"')) throw new Error("models.json 内容不对（Key/请求头值不应明文出现）");
-		// 设为默认模型并用它聊天（流式经过中转站）
-		// 模型是按助理保存的（输入框工具栏的模型选择器做的就是这个 PATCH）
+		// 用中转模型测试流式聊天（助理级配置）。
 		const r = await fetch(`${BASE}/api/agents/${AGENT}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: { provider: cid, id: "relay-chat" } }) });
 		if (!r.ok) throw new Error(`切换助理模型失败 ${r.status}`);
 		await c.close();
 		await page.goto(BASE);
-		// 等输入框工具栏的模型选择器显示新模型再发
 		await page.locator("[data-testid=model-picker]").getByText("relay-chat").waitFor({ timeout: 15_000 }).catch(() => {});
 		await send("你好，中转站");
 		await page.locator("main").getByText("中转站回复（relay-chat）：收到「你好，中转站」").last().waitFor({ timeout: 30_000 });
@@ -1044,19 +1040,19 @@ await step("自定义模型服务（中转站）：自动获取模型 → 保存
 		await page.locator("[data-testid=context-ring]").click();
 		await page.locator("[data-testid=context-pop]").getByText(/\/ 65\.5k/).waitFor({ timeout: 10_000 });
 		await page.locator("[data-testid=context-ring]").click();
-		// 编辑后删除
-		const list = await (await fetch(`${BASE}/api/models/custom`)).json();
-		const id = list.providers[0].id;
-		const put = await fetch(`${BASE}/api/models/custom/${id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "中转站 B", api: "openai-completions", baseUrl: relay.url, headers: [{ name: "x-relay-team" }], models: [{ id: "relay-pro" }] }) });
+		const put = await fetch(`${BASE}/api/models/custom/${cid}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "中转站 B", api: "openai-completions", baseUrl: relay.url, headers: [{ name: "x-relay-team" }], models: [{ id: "relay-pro" }] }) });
 		if (!put.ok) throw new Error(`编辑失败 ${await put.text()}`);
-		const t = await (await fetch(`${BASE}/api/models/test`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: id, model: "relay-pro" }) })).json();
+		const t = await (await fetch(`${BASE}/api/models/test`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: cid, model: "relay-pro" }) })).json();
 		if (!t.ok) throw new Error(`编辑后测试失败：${t.message}`);
-		await fetch(`${BASE}/api/models/custom/${id}`, { method: "DELETE" });
+		await fetch(`${BASE}/api/models/custom/${cid}`, { method: "DELETE" });
 		const after = await (await fetch(`${BASE}/api/models/providers`)).json();
-		if (after.some((x) => x.id === id)) throw new Error("删除后仍在列表里");
+		if (after.some((x) => x.id === cid)) throw new Error("删除后仍在列表里");
 	} finally {
-		relay.close();
+		await c?.close().catch(() => {});
 		await fetch(`${BASE}/api/agents/${AGENT}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: { provider: "mock", id: "echo" } }) }).catch(() => {});
+		const providers = await fetch(`${BASE}/api/models/custom`).then(r => r.json()).then(j => j.providers ?? []).catch(() => []);
+		for (const p of providers.filter(p => p.baseUrl === relay.url)) await fetch(`${BASE}/api/models/custom/${p.id}`, { method: "DELETE" }).catch(() => {});
+		relay.close();
 	}
 });
 
@@ -1399,24 +1395,25 @@ await step("输入框工具栏：一个模型按钮里选模型 + 设思考强�
 
 await step("Phase 3 渠道：飞书 / 钉钉 / 企业微信 添加表单 + 分步指引；个人微信需确认风险后开启", async () => {
 	await page.getByRole("button", { name: "设置" }).first().click();
-	await page.getByRole("button", { name: "渠道" }).click();
-	await page.locator("[data-testid=add-channel-feishu]").click();
-	await page.waitForTimeout(400);
-	await page.screenshot({ path: join(SHOTS, "43-settings-channels-feishu.png") });
-	await page.getByRole("button", { name: "取消" }).first().click().catch(() => {});
-	const wx = page.locator("[data-testid=wechat-section]");
-	await wx.locator("[data-testid=wechat-warning]").waitFor();
-	if (!(await wx.locator("[data-testid=wechat-enable]").isDisabled())) throw new Error("未确认风险时不应能开启");
-	await wx.locator("[data-testid=wechat-ack]").check();
-	await wx.locator("[data-testid=wechat-enable]").click();
-	await wx.getByText("哪些助理有自己的微信").waitFor();
-	await wx.locator("button.pa-chip").first().click();
-	await wx.getByRole("button", { name: "打开微信" }).first().waitFor();
-	await wx.scrollIntoViewIfNeeded();
-	await page.waitForTimeout(400);
-	await page.screenshot({ path: join(SHOTS, "44-settings-wechat-optin.png") });
-	await fetch(`${BASE}/api/wechat`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: false, agentIds: [] }) });
-	await page.keyboard.press("Escape");
+	try {
+		await page.getByRole("button", { name: "渠道", exact: true }).click();
+		await page.locator("[data-testid=add-channel-feishu]").click();
+		await page.screenshot({ path: join(SHOTS, "43-settings-channels-feishu.png") });
+		await page.getByRole("button", { name: "取消", exact: true }).first().click();
+		const wx = page.getByTestId("wechat-section");
+		await wx.getByTestId("wechat-warning").waitFor();
+		if (!(await wx.getByTestId("wechat-enable").isDisabled())) throw new Error("未确认风险时不应能开启");
+		await wx.getByTestId("wechat-ack").check();
+		await wx.getByTestId("wechat-enable").click();
+		await wx.getByText("哪些助理有自己的微信").waitFor();
+		await wx.locator("button.pa-chip").first().click();
+		await wx.getByRole("button", { name: "打开微信" }).first().waitFor();
+		await wx.scrollIntoViewIfNeeded();
+		await page.screenshot({ path: join(SHOTS, "44-settings-wechat-optin.png") });
+	} finally {
+		await fetch(`${BASE}/api/wechat`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: false, agentIds: [] }) }).catch(() => {});
+		await page.keyboard.press("Escape");
+	}
 });
 
 await step("思考过程：App 里折叠显示「思考」（默认收起，点开可看），正文不出现 <think> 标签；桌面 + 手机宽度", async () => {
@@ -1473,7 +1470,7 @@ await step("微信 ClawBot（模拟 iLink）：扫码连接 → 二维码 → �
 	const IL = `http://127.0.0.1:${ilink.address().port}`;
 	const c = await (await fetch(`${BASE}/api/channels`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "wechat_clawbot", agentId: AGENT, name: "微信 ClawBot", config: { apiBase: IL, cdnBase: IL } }) })).json();
 	await page.getByRole("button", { name: "设置" }).first().click();
-	await page.getByRole("button", { name: "渠道" }).click();
+	await page.getByRole("button", { name: "渠道", exact: true }).click();
 	const sec = page.locator("[data-testid=clawbot-section]");
 	await sec.locator("[data-testid=clawbot-login]").click();
 	await sec.locator("[data-testid=clawbot-qr] img").waitFor();
@@ -2019,13 +2016,15 @@ await step("手机：单聊与群聊消息列左右边距对称（375/390/430）
 		}
 	}
 	log("手机边距", JSON.stringify(out));
-	// 桌面不变：仍显示头像列
 	const d = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
-	const dp = await d.newPage();
-	await dp.goto(BASE);
-	await dp.locator(".pa-bot-body").first().waitFor();
-	if (!(await dp.locator(".pa-msg.bot > .pa-av-col").first().isVisible())) throw new Error("桌面应保留头像列");
-	await d.close();
+	try {
+		const dp = await d.newPage();
+		await dp.goto(`${BASE}/?room=${ROOM}`);
+		await dp.locator('html[data-skin="warm"] [data-testid="room-bot"] > .pa-av-col').first().waitFor({ state: "visible" });
+		await dp.addInitScript(() => localStorage.setItem("pia.skin", "noir"));
+		await dp.goto(BASE);
+		await dp.locator('html[data-skin="noir"] .pa-msg.bot > .pa-av-col').first().waitFor({ state: "visible" });
+	} finally { await d.close(); }
 });
 await step("提议建群：聊天里说目标 → 可编辑的提议卡片（改名/改模型/加删成员/换管理者）→ 确认创建 → 群专属助理不在侧边栏 → 管理者提议加人 → 复制到我的助理 → 删群（保留选项）", async () => {
 	await page.goto(`${BASE}/?agent=${AGENT}`);
@@ -2095,6 +2094,7 @@ await step("组队选模型 + 用量：提议卡片按角色挑模型并给理�
 	await card.getByTestId("pm-model").nth(0).click();
 	const modelMenu = page.getByTestId("pm-model-menu");
 	await modelMenu.waitFor();
+	await modelMenu.getByTestId("pm-model-option").first().waitFor();
 	const modelOpts = await modelMenu.getByTestId("pm-model-option").all();
 	const firstModel = await modelOpts[0].getAttribute("data-model");
 	if (firstModel !== "mock/echo-think") throw new Error(`统筹应挑推理模型：${firstModel}`);

@@ -17,7 +17,7 @@ export type RRow = { kind: "user"; m: Message } | { kind: "system"; m: Message }
  */
 export const quietThinking = (m: Message) => m.role === "assistant" && !m.content.trim() && m.status === "done" && !(m.meta.attachments?.length);
 
-export const isProcess = (m: Message) => m.role === "tool" || (m.role === "assistant" && !m.content.trim() && m.status !== "error") || (m.role === "card" && m.meta.kind === "subagent");
+export const isProcess = (m: Message) => m.role === "tool" || (m.role === "assistant" && !m.content.trim() && m.status !== "error" && !(m.meta.attachments?.length)) || (m.role === "card" && m.meta.kind === "subagent");
 
 export function groupRoom(list: Message[], liveAgent: string | null = null): RRow[] {
 	const rows: RRow[] = [];

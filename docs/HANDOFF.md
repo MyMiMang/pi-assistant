@@ -3,7 +3,7 @@
 
 ## 当前状态
 - 最新已发布 [beta.88](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.88)（`b469cc24`）：通用整理断点续跑、分段预算和可见进度。发布证据见 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/46288675530)、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/46288690780)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/46288690839)。
-- 正在发布 `v0.1.0-beta.89`（合并底层重构阶段 1–4 与暖纸双模式 / 全屏左右双栏设置 / Antigravity 多账号实时额度）：详见 [0036](decisions/0036-portable-working-context.md)、[0037](decisions/0037-prompt-cache-memory-tool-packs.md)、[0038](decisions/0038-session-lifecycle-and-stability.md)、[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md) 与 [beta.89 发布说明](release-notes/v0.1.0-beta.89.md)。
+- 正在发布 `v0.1.0-beta.90`（`beta.89` 草稿因 CI 拦下群聊纯附件隐藏与内部工具落库问题未公开，跳号发布；合并底层重构阶段 1–4、暖纸双模式 / 全屏左右双栏设置 / Antigravity 多账号实时额度及上述修复）：详见 [0036](decisions/0036-portable-working-context.md)、[0037](decisions/0037-prompt-cache-memory-tool-packs.md)、[0038](decisions/0038-session-lifecycle-and-stability.md)、[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md) 与 [beta.90 发布说明](release-notes/v0.1.0-beta.90.md)。
 - 隔离基准复跑：在仓库根目录用 Node 24 执行 `bash scripts/core-arch-benchmark.sh`。证据在 `artifacts/stage4/`，仅用于本地回归，不代表真实服务的缓存命中、计费或性能。
 
 ## 接手说明
