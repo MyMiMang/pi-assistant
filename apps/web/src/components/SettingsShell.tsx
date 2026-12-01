@@ -99,7 +99,6 @@ export function SettingsShell({
 					<button
 						type="button"
 						data-testid="settings-back"
-						aria-label={t("关闭")}
 						onClick={onClose}
 						className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-mut transition-colors hover:bg-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
 					>

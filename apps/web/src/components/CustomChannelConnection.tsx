@@ -24,7 +24,7 @@ export function ConnectionAndAdvancedTab({
 	apis: { id: string; label: string }[];
 	classifierProtocols: string[];
 	images: ImageModelsData | null;
-	onReload: () => void;
+	onReload: () => Promise<void> | void;
 }) {
 	const [name, setName] = useState(meta.name);
 	const [apiType, setApiType] = useState(meta.api);
@@ -83,6 +83,7 @@ export function ConnectionAndAdvancedTab({
 					capabilityScope: nextScope,
 				}),
 			});
+			await onReload();
 			setName(saved?.name ?? name.trim());
 			setApiType(saved?.api ?? apiType);
 			setBaseUrl(saved?.baseUrl ?? baseUrl.trim());
@@ -94,7 +95,6 @@ export function ConnectionAndAdvancedTab({
 			setScope(scopeDraft(saved && "capabilityScope" in saved ? saved.capabilityScope : (nextScope ?? undefined)));
 			setSavedHint(true);
 			setTimeout(() => setSavedHint(false), 2000);
-			onReload();
 		} catch (e) {
 			setErr(e instanceof Error ? e.message : String(e));
 		} finally {

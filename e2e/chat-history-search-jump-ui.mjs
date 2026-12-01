@@ -62,6 +62,18 @@ try {
 	const isContext = (url, mid) => new URL(url).pathname === `/api/messages/${mid}/context`;
 	const offset = (loc) => loc.evaluate((el) => el.scrollTop);
 	const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	const settleScroll = (loc) => loc.evaluate((el) => new Promise((resolve) => {
+		let prev = el.scrollTop;
+		let stable = 0;
+		const tick = () => {
+			const cur = el.scrollTop;
+			stable = Math.abs(cur - prev) <= 0.5 ? stable + 1 : 0;
+			prev = cur;
+			if (stable >= 2) resolve(cur);
+			else requestAnimationFrame(tick);
+		};
+		requestAnimationFrame(tick);
+	}));
 	const contains = (loc, text) => wait(async () => (await loc.textContent()).includes(text), text);
 	const setRoom = async (name) => {
 		await roomButton(name).click();
@@ -140,8 +152,7 @@ try {
 
 	// Real independent send through the temporary server exercises WS and storage, not an injected client event.
 	await wait(() => visible(anchor(singleTarget)), 'target remains centered before live send');
-	await frames();
-	const beforeSend = await offset(scroll);
+	const beforeSend = await settleScroll(scroll);
 	const text = '真推送到达 · 定位时不抢滚动';
 	const sent = await json(`/api/agents/${agent.id}/messages`, 'POST', { conversationId: primary.id, text });
 	assert.equal(await Promise.race([arrived.promise.then(() => true), delay(5000, false, { ref: false })]), true, 'real WS event arrived');
