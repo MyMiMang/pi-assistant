@@ -19,6 +19,7 @@ export interface TokenUsage {
 }
 
 export type ClaudeEvent =
+	| { type: "rate_limit_event"; rateLimitInfo: { utilization?: number; resetsAt?: number; rateLimitType?: string; status?: string } }
 	| { type: "init"; sessionId: string; tools: string[]; model: string }
 	| { type: "message_start"; messageId: string; usage: TokenUsage }
 	| { type: "text_start" }
@@ -154,6 +155,16 @@ export function createEventConverter(): EventConverter {
 		}
 		if (!isObj(msg)) return [{ type: "unparsed", line: text }];
 		switch (msg.type) {
+			case "rate_limit_event": {
+				if (!isObj(msg.rate_limit_info)) return [];
+				const info = msg.rate_limit_info;
+				return [{ type: "rate_limit_event", rateLimitInfo: {
+					...(typeof info.utilization === "number" && Number.isFinite(info.utilization) ? { utilization: info.utilization } : {}),
+					...(typeof info.resetsAt === "number" && Number.isFinite(info.resetsAt) ? { resetsAt: info.resetsAt } : {}),
+					...(["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "overage"].includes(str(info.rateLimitType)) ? { rateLimitType: str(info.rateLimitType) } : {}),
+					...(["allowed", "allowed_warning", "rejected"].includes(str(info.status)) ? { status: str(info.status) } : {}),
+				} }];
+			}
 			case "system":
 				if (msg.subtype !== "init") return [];
 				return [{ type: "init", sessionId: str(msg.session_id), tools: Array.isArray(msg.tools) ? msg.tools.map(str) : [], model: str(msg.model) }];

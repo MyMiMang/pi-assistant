@@ -40,6 +40,7 @@ const claudeCode = createCliChannelService({
 	requireLogin: false,
 });
 
+let quotaHub: Awaited<ReturnType<typeof registerCodexProvider>>["hub"] | undefined;
 const codexManaged = managedActions("codex", "CODEX_COMMAND", () => codex.command(), () => refreshManaged(codex));
 const codex = createCliChannelService({
  ...codexManaged,
@@ -51,10 +52,29 @@ const codex = createCliChannelService({
 	find: () => nativeInstaller.installed("codex")?.command ?? null,
 	notFound: "还没在 Pi 里安装 Codex：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
 	detect: (command) => detectCodex({ command, commandArgs: managedArgs("codex", "CODEX_COMMAND"), baseEnv: managedCliEnv(config.dataDir, "codex") }),
-	register: (models, command) => registerCodexProvider(models, { dataDir: config.dataDir, command, commandArgs: () => managedArgs("codex", "CODEX_COMMAND") }),
+	register: async (models, command) => {
+		const channel = await registerCodexProvider(models, { dataDir: config.dataDir, command, commandArgs: () => managedArgs("codex", "CODEX_COMMAND") });
+		quotaHub = channel.hub;
+		return channel;
+	},
 	refresh: async (models, channel) => void (await registerCodexModels(models, channel, true)),
 	requireLogin: true, // 先要能问到模型列表才有模型可选
 });
+
+/** 额度只在请求时探测；不导入 models 单例、不提前启动渠道。 */
+export const codexQuotaRuntime = {
+	installed: () => !!codex.command(),
+	hub: () => codex.registered() ? quotaHub : undefined,
+	async probe() {
+		const command = codex.command();
+		if (!command) return { loggedIn: false };
+		const status = await detectCodex({ command, commandArgs: managedArgs("codex", "CODEX_COMMAND"), baseEnv: managedCliEnv(config.dataDir, "codex") });
+		if (!status.loggedIn) return { loggedIn: false };
+		const { models } = await import("./models.ts");
+		await codex.ensure(models);
+		return { loggedIn: true, hub: codex.registered() ? quotaHub : undefined };
+	},
+};
 
 /** 要用的 agy 命令（注册 / 刷新时问 `agy models`） */
 const agyCommand = (command: () => string | null): string => {
