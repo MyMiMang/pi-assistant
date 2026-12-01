@@ -35,6 +35,13 @@ test("解析窗口、秒级重置时间、套餐与普通额度关闭提示", ()
 	assert.match(r.message!, /不允许使用普通额度/);
 });
 
+test("真实协议顶层 ordinaryUsageAllowed=false 禁用普通额度", () => {
+	const snapshot = parseCodexRateLimits({ ...full, ordinaryUsageAllowed: false }, undefined, 123);
+	assert.equal(snapshot.status, "ok");
+	assert.ok(snapshot.windows.every(window => window.disabled === true));
+	assert.match(snapshot.message!, /普通额度/);
+});
+
 test("按 normalModelSlug 优先、limitId 次之匹配，否则兜底通用额度", () => {
 	const raw = { ...full, rateLimitsByLimitId: {
 		model: { primary: { usedPercent: 90 } },
