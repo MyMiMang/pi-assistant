@@ -374,7 +374,8 @@
 | `ModelServices.tsx` | 设置 › 模型与渠道 Master-Detail 左右分栏工作台（顶部默认模型条、左侧已配置渠道与本机工具栏、右侧渠道工作台） |
 | `OfficialChannelDetail.tsx` | 官方内置渠道与独立生图渠道右栏详情，及共用 `ServiceIcon` / 生图适配 / 语音适配组件 |
 | `CustomChannelDetail.tsx` | 自定义/中转渠道右栏（模型与能力 2 页签、多选批量原子操作、直接可点识图/思考/上下文胶囊） |
-| `CustomChannelConnection.tsx` | 自定义渠道「连接与高级」页签（地址/协议/Key 与单层折叠请求头、协议地址、生图/语音/分类器） |
+| `CustomChannelConnection.tsx` | 自定义渠道「连接与高级」页签（地址/协议/Key 与单层折叠请求头、协议地址、生图/语音/分类器及能力范围） |
+| `RelayCapabilityScope.tsx` | 渠道高级设置的能力范围、默认值及精确例外表单 |
 | `ChannelAddWizard.tsx` | 统一「+ 添加渠道」引导弹窗（自定义中转 2 步向导、常用服务商快捷模板、官方登录与独立生图入口，Onboarding 共用） |
 | `ChannelAddModels.tsx` | 模型能力预览胶囊与已有自定义渠道追加/获取模型弹窗 |
 | `CliAgentCard.tsx` | 本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`cliTitle`、`useCliStatuses`、`CLI_KINDS` 供左侧渠道栏分组） |

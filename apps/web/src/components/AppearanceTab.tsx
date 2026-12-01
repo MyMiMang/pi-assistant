@@ -127,7 +127,7 @@ export function AppearanceTab() {
 						<button
 							key={c}
 							onClick={() => setAppearance({ accent: c })}
-							className={cx("h-8 w-8 rounded-full border border-black/15 ring-offset-2 ring-offset-[var(--bg)] dark:border-white/25", c === accent && "ring-2 ring-fg")}
+							className={cx("h-8 w-8 rounded-full border-[1.5px] border-black/25 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08)] ring-offset-2 ring-offset-[var(--bg)] dark:border-white/35 dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]", c === accent && "ring-2 ring-fg")}
 							style={{ background: c }}
 							aria-label={c}
 						/>

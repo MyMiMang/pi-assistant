@@ -6,7 +6,7 @@ import { THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { THINKING_LABEL } from "../thinking-slider";
-import type { CustomModel, CustomModelPatchItem, CustomModelsPatchRequest, CustomProviderMeta, CustomProviderPreset, ProviderReferences } from "../types";
+import type { CustomModel, CustomModelPatchItem, CustomModelsPatchRequest, CustomProviderMeta, CustomProviderPreset, ProviderReferences, RelayCapabilityScope } from "../types";
 import { cx } from "./ui";
 
 export const API_SHORT: Record<string, string> = {
@@ -104,7 +104,7 @@ export function deleteImpact(r?: ProviderReferences): string {
 /** 构造 PUT /api/models/custom/:id 的完整可写载荷（去掉派生只读字段）。 */
 export function buildCustomPutBody(
 	meta: CustomProviderMeta,
-	patch: Partial<{ name: string; api: string; baseUrl: string; apiKey: string; noKey: boolean; models: CustomModel[]; headers: { name: string; value?: string }[]; classifiers: { protocol: string; modelId: string }[]; protocolUrls: Record<string, string> }> = {},
+	patch: Partial<{ name: string; api: string; baseUrl: string; apiKey: string; noKey: boolean; models: CustomModel[]; headers: { name: string; value?: string }[]; classifiers: { protocol: string; modelId: string }[]; protocolUrls: Record<string, string>; capabilityScope: RelayCapabilityScope | null }> = {},
 ) {
 	const models = (patch.models ?? meta.models).map(({ apiEffective: _a, baseUrlEffective: _b, effectiveCapability: _c, ...m }) => m);
 	return {
@@ -115,6 +115,7 @@ export function buildCustomPutBody(
 		headers: meta.headerNames.map((name) => ({ name })),
 		classifiers: meta.classifiers?.map((c) => ({ protocol: c.protocol, modelId: c.modelId })) ?? [],
 		...(meta.protocolUrls ? { protocolUrls: meta.protocolUrls } : {}),
+		...(meta.capabilityScope !== undefined ? { capabilityScope: meta.capabilityScope } : {}),
 		...patch,
 		models,
 	};

@@ -22,7 +22,7 @@ export function ThemePreviewBanner() {
 	};
 	return (
 		<div
-			className="fixed top-3 left-1/2 z-[60] flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-line bg-card/95 px-3.5 py-2 text-xs shadow-lg backdrop-blur-md"
+			className="fixed bottom-4 left-1/2 z-[60] flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-line bg-card/95 px-3.5 py-2 text-xs shadow-lg backdrop-blur-md"
 			role="status"
 			data-testid="theme-preview-banner"
 		>

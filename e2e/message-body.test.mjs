@@ -249,3 +249,18 @@ test("意外上下文溢出被自动整理接管：柔和过渡且不提示开�
 	assert.equal(plain.errorKind, "context");
 	assert.match(plain.errorText, /^上下文超出模型上限：开个新对话再试/);
 });
+
+test("思考参数被中转拒绝：优先给出设置引导中文，原文留在可展开详情", () => {
+	const effortRaw = "400 Unsupported parameter: 'reasoning_effort' is not supported with this model.";
+	const effortView = view({ status: "error", error: effortRaw });
+	assert.equal(effortView.showBubble, true);
+	assert.equal(effortView.showError, true);
+	assert.equal(effortView.errorText, "中转渠道不接受当前思考参数，请前往设置→模型与渠道，关闭思考或调整思考档位。");
+	assert.match(effortView.errorDetail, /reasoning_effort/);
+
+	const thinkingObj = { error: { message: "Invalid value for thinking_level: 'high' is not allowed", type: "invalid_request_error" } };
+	const thinkingView = view({ status: "error", error: thinkingObj });
+	assert.equal(thinkingView.showError, true);
+	assert.equal(thinkingView.errorText, "中转渠道不接受当前思考参数，请前往设置→模型与渠道，关闭思考或调整思考档位。");
+	assert.match(thinkingView.errorDetail, /thinking_level/);
+});

@@ -2,7 +2,7 @@
  * 自定义 / 中转渠道右侧工作台（零套娃，仅 2 个清爽页签：模型与能力 / 连接与高级）。
  * - 单模型直接可点「识图」胶囊开关、「思考」胶囊浮层（直接勾选档位，不强制填协议值）、「上下文/输出」快选；
  * - 多选支持批量开启思考 / 批量关闭思考 / 批量开启识图 / 批量移除（单次原子 PATCH /api/models/custom/:id/models）；
- * - 彻底去除旧版反人类「渠道能力范围 / 渠道文档来源」表单。
+ * - 「连接与高级」保留完整能力范围设置（收进已折叠的高级区）且切页签保留未保存草稿。
  */
 import { THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { Activity, Brain, Check, CheckCircle2, Eye, Loader2, Plus, RotateCcw, Search, Settings2, SlidersHorizontal, Trash2, X, XCircle } from "lucide-react";
@@ -52,6 +52,7 @@ export function CustomChannelDetail({
 		setQ("");
 		setSelected([]);
 		setOpenPanel(null);
+		setAddOpen(false);
 		setErr("");
 		setTests({});
 		setHeadTest(null);
@@ -157,43 +158,55 @@ export function CustomChannelDetail({
 			)}
 
 			{/* 仅 2 个清爽页签 */}
-			<div className="flex gap-1.5 border-b border-line pb-2.5" role="tablist">
-				<button
-					type="button"
-					role="tab"
-					aria-selected={tab === "models"}
-					onClick={() => setTab("models")}
-					data-testid="channel-tab-models"
-					className={cx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition", tab === "models" ? "bg-accent text-accent-fg" : "text-mut hover:bg-hover hover:text-fg")}
+			<div className="flex flex-wrap items-center gap-2 border-b border-line pb-2.5">
+				<div className="flex gap-1.5" role="tablist">
+					<button
+						type="button"
+						role="tab"
+						aria-selected={tab === "models"}
+						onClick={() => setTab("models")}
+						data-testid="channel-tab-models"
+						className={cx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition", tab === "models" ? "bg-accent text-accent-fg" : "text-mut hover:bg-hover hover:text-fg")}
+					>
+						<SlidersHorizontal size={13} /> 模型与能力（{meta.models.length}）
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={tab === "connection"}
+						onClick={() => setTab("connection")}
+						data-testid="channel-tab-connection"
+						className={cx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition", tab === "connection" ? "bg-accent text-accent-fg" : "text-mut hover:bg-hover hover:text-fg")}
+					>
+						<Settings2 size={13} /> 连接与高级
+					</button>
+				</div>
+				<Button
+					size="sm"
+					variant="primary"
+					className="ml-auto"
+					onClick={() => {
+						setTab("models");
+						setAddOpen(true);
+					}}
+					data-testid="relay-add-open"
 				>
-					<SlidersHorizontal size={13} /> 模型与能力（{meta.models.length}）
-				</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={tab === "connection"}
-					onClick={() => setTab("connection")}
-					data-testid="channel-tab-connection"
-					className={cx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition", tab === "connection" ? "bg-accent text-accent-fg" : "text-mut hover:bg-hover hover:text-fg")}
-				>
-					<Settings2 size={13} /> 连接与高级
-				</button>
+					<Plus size={13} /> 添加 / 获取模型
+				</Button>
 			</div>
 
 			{err && <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-600 [overflow-wrap:anywhere] dark:text-red-400" role="alert">{err}</div>}
 
-			{tab === "models" ? (
-				<div className="space-y-2.5" data-testid="relay-models">
-					{/* 工具行 */}
-					<div className="flex flex-wrap items-center gap-2">
-						<div className="relative min-w-[160px] flex-1">
-							<Search size={13} className="absolute top-2.5 left-2.5 text-mut2" />
-							<Input placeholder="搜索模型…" value={q} onChange={(e) => setQ(e.target.value)} className="!h-8 !pl-7 !text-xs" data-testid="relay-model-search" />
-						</div>
-						<Button size="sm" variant="primary" onClick={() => setAddOpen(true)} data-testid="relay-add-open">
-							<Plus size={13} /> 添加 / 获取模型
-						</Button>
+			<div className={cx("space-y-2.5", tab !== "models" && "hidden")} data-testid="relay-models">
+				{/* 工具行 */}
+				<div className="flex flex-wrap items-center gap-2">
+					<div className="relative min-w-[160px] flex-1">
+						<Search size={13} className="absolute top-2.5 left-2.5 text-mut2" />
+						<Input placeholder="搜索模型…" value={q} onChange={(e) => setQ(e.target.value)} className="!h-8 !pl-7 !text-xs" data-testid="relay-model-search" />
 					</div>
+				</div>
+
+				{addOpen && <AddModelsModal open meta={meta} onClose={() => setAddOpen(false)} onAdded={onReload} />}
 
 					{/* 多选批量操作条 */}
 					{selected.length > 0 && (
@@ -343,12 +356,11 @@ export function CustomChannelDetail({
 							);
 						})}
 					</div>
-				</div>
-			) : (
-				<ConnectionAndAdvancedTab meta={meta} provider={provider} apis={apis} classifierProtocols={classifierProtocols} images={images} onReload={onReload} />
-			)}
+			</div>
 
-			<AddModelsModal open={addOpen} meta={meta} onClose={() => setAddOpen(false)} onAdded={onReload} />
+			<div className={tab === "connection" ? undefined : "hidden"}>
+				<ConnectionAndAdvancedTab key={meta.id} meta={meta} provider={provider} apis={apis} classifierProtocols={classifierProtocols} images={images} onReload={onReload} />
+			</div>
 		</div>
 	);
 }
