@@ -45,6 +45,19 @@ test("前置准入超限时先整理，再判断包含原输入的新工作视�
 	});
 	assert.equal(calls, 2);
 	fail = true;
-	assert.equal(await admitTurn(session, oversized, () => false), false);
+	await assert.rejects(async () => admitTurn(session, oversized, () => false), /摘要失败/);
 	assert.equal(calls, 3);
+});
+
+test("SDK 未创建进度卡的整理错误不能静默吞消息", async () => {
+	for (const reason of ["Nothing to compact (session too small)", "Already compacted", "网络中断"]) {
+		const session = {
+			model: { api: "openai-completions", provider: "fixture", id: "fixture", contextWindow: 8192, maxTokens: 1024 },
+			sessionId: "preflight-errors", state: { tools: [] }, systemPrompt: "fixture", getActiveToolNames: () => [],
+			sessionManager: { buildSessionProjection: () => ({ messages: [] }) },
+			compact: async () => { throw new Error(reason); },
+		} as unknown as Parameters<typeof admitTurn>[0];
+		await assert.rejects(async () => admitTurn(session, { text: "中".repeat(20000) }, () => false),
+			reason === "网络中断" ? /网络中断/ : /尚未发送/);
+	}
 });

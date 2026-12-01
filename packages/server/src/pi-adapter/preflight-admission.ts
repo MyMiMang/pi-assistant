@@ -2,7 +2,7 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import { convertToLlm, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { estimatePayloadTokens } from "./budget-meter.ts";
 import { channelCapabilities, channelCapacity } from "./channel-capabilities.ts";
-import { compactSession } from "./compaction-fallback.ts";
+import { compactSession, CompactionCardError } from "./compaction-fallback.ts";
 import { inputChars, predictCliFrame } from "./cli-models/context-input.ts";
 import { renderFreshInput } from "./cli-models/convert.ts";
 import { archiveIdleWorkingContext } from "./working-context-extension.ts";
@@ -25,7 +25,10 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 		const tools = s.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
 		const { tokenBudget, charBudget } = channelCapacity(model);
 		const frame = { messages, tools, systemPrompt: s.systemPrompt };
-		const cli = caps.ownsContext ? predictCliFrame(model, normalizeContext(frame), {
+		// The projection already carries SDK system/tool deltas. Prepending the rendered
+		// prompt would duplicate it and change the CLI thread's composite fingerprint.
+		const transcript = normalizeContext(messages.some(message => message.role === "system") ? { messages } : frame);
+		const cli = caps.ownsContext ? predictCliFrame(model, transcript, {
 			sessionId: s.sessionId, piaCompactionEntry: s.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id,
 		}) : undefined;
 		return (cli?.tokens ?? estimatePayloadTokens(frame)) > tokenBudget
@@ -38,6 +41,14 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 			if (overBudget()) throw new Error("历史已整理，但本次输入仍超出当前模型容量，尚未发送。");
 			return true;
 		},
-		() => false, // The progress card owns the failure or interruption.
+		error => {
+			if (error instanceof CompactionCardError) return false;
+			if (error instanceof Error && /Nothing to compact|Already compacted/i.test(error.message)) {
+				if (cancelled() || s.model !== model) return false;
+				if (!overBudget()) return true;
+				throw new Error("当前历史无法继续整理，且本次输入超出当前模型容量，尚未发送。", { cause: error });
+			}
+			throw error;
+		},
 	);
 }

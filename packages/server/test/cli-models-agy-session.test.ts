@@ -118,6 +118,22 @@ test("Pi 会话端到端：Pi 执行工具并把结果交回同一个 agy 进程
 	}
 });
 
+test("连续四轮 18000 中文字符热续用不误判 fresh 或吞消息", { timeout: 60000 }, async () => {
+	setScenario("meta");
+	const session = await createAgyTestSession("agy-warm-preflight", []);
+	let compactions = 0;
+	const unsubscribe = session.subscribe(event => { if (event.type === "compaction_start") compactions++; });
+	try {
+		for (let i = 0; i < 4; i++) {
+			await promptSession(session, `${i}：${"中".repeat(18000)}`);
+			const info = JSON.parse(lastAssistantText(session)) as { seq: number };
+			assert.equal(info.seq, i + 1, "每轮都有响应且复用同一线程");
+		}
+		assert.equal(compactions, 0);
+		assert.equal(session.sessionManager.getBranch().filter(e => e.type === "compaction").length, 0);
+	} finally { unsubscribe(); await disposeSession(session); }
+});
+
 async function checkUsage(id: string, scenarios: string[], expected: number[], restartAfter?: number, expectedText?: string[]) {
 	const ran: string[] = [];
 	const session = await createAgyTestSession(id, ran);
