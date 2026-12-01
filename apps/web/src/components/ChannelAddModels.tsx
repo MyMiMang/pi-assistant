@@ -14,7 +14,7 @@ export function ModelPreviewChips({ m }: { m: CustomModel }) {
 	const vision = modelHasVision(m);
 	const { enabled, levels } = modelThinkingInfo(m);
 	const ctx = m.contextWindow ? fmtTokens(m.contextWindow) : "";
-	const levelStr = levels.length ? levels.slice(0, 4).map((l) => THINKING_LABEL[l] ?? l).join("/") : "";
+	const levelStr = levels.length ? levels.slice(0, 4).map((l) => (l === "off" ? "关" : (THINKING_LABEL[l] ?? l))).join("/") : "";
 	return (
 		<span className="flex flex-wrap items-center gap-1">
 			{vision && <Badge tone="green">识图</Badge>}

@@ -103,7 +103,7 @@ export interface SystemInfo {
 export interface Device { id: string; name: string; platform: string; status: string; created_at: number; last_seen_at: number | null; last_ip: string | null; owner?: number }
 export interface RelayCapabilityFacts { vision?: boolean; reasoning?: boolean; levels?: Record<string, string | null> }
 export interface RelayCapabilityScope { api: string; baseUrl: string; source: string; appliesTo: "all-chat" | string[]; defaults: RelayCapabilityFacts; exceptions?: Record<string, RelayCapabilityFacts> }
-export interface CustomModel { visionOverride?: boolean | null; listEvidence?: RelayCapabilityFacts & { provider?: string; model: string; api: string; baseUrl: string }; effectiveCapability?: RelayCapabilityFacts & { visionSource?: string; reasoningSource?: string; levelsSource?: string; off: "unknown" | "omit" | "value"; source?: string }; id: string; api?: string; apiEffective?: string; baseUrlEffective?: string; name?: string; reasoning?: boolean; reasoningAuto?: boolean; thinkingLevelMap?: Record<string, string | null>; thinkingLevelSource?: string; input?: ("text" | "image")[]; contextWindow?: number; maxTokens?: number; limitsSource?: "detected" | "known" | "default" | "user" | "learned"; detectedType?: "classifier"; classifierProtocol?: string }
+export interface CustomModel { visionOverride?: boolean | null; listEvidence?: RelayCapabilityFacts & { provider?: string; model: string; api: string; baseUrl: string }; effectiveCapability?: RelayCapabilityFacts & { visionSource?: string; reasoningSource?: string; levelsSource?: string; off: "unknown" | "omit" | "value"; source?: string }; id: string; api?: string; apiEffective?: string; baseUrlEffective?: string; name?: string; capabilities?: ModelCapability[]; reasoning?: boolean; reasoningAuto?: boolean; thinkingLevelMap?: Record<string, string | null>; thinkingLevelSource?: string; input?: ("text" | "image")[]; contextWindow?: number; maxTokens?: number; limitsSource?: "detected" | "known" | "default" | "user" | "learned"; detectedType?: "classifier"; classifierProtocol?: string }
 /** 声明的 classifier（协议 + 对端模型 id）；保存后由服务端在启动/reload 时重新注册。 */
 export interface CustomClassifier { protocol: string; modelId: string; name?: string; contextWindow?: number }
 export interface CustomProviderMeta { capabilityScope?: RelayCapabilityScope; id: string; name: string; api: string; baseUrl: string; headerNames: string[]; noKey: boolean; models: CustomModel[]; classifiers?: CustomClassifier[]; discoveredClassifiers?: CustomClassifier[]; protocolUrls?: Record<string, string>; configured: boolean; references?: ProviderReferences }
@@ -190,21 +190,19 @@ export interface CustomProviderPreset {
 	api: string;
 	baseUrl: string;
 	noKey?: boolean;
+	description?: string;
 	tagline?: string;
 }
 export interface CustomModelPatchItem {
 	id: string;
-	api?: string;
-	name?: string;
-	input?: ("text" | "image")[];
-	visionOverride?: boolean | null;
+	vision?: boolean | null;
 	reasoning?: boolean | null;
-	reasoningAuto?: boolean;
+	thinkingLevels?: string[] | null;
 	thinkingLevelMap?: Record<string, string | null> | null;
-	thinkingLevelSource?: string | null;
 	contextWindow?: number | null;
 	maxTokens?: number | null;
-	limitsSource?: CustomModel["limitsSource"] | null;
+	api?: string | null;
+	capabilities?: ModelCapability[] | null;
 }
 export interface CustomModelsPatchRequest {
 	updates?: CustomModelPatchItem[];

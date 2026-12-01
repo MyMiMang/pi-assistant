@@ -19,8 +19,8 @@ export const API_SHORT: Record<string, string> = {
 
 export const RELAY_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
 
-export const DEFAULT_LEVEL_VALUES: Record<string, string> = {
-	off: "none",
+export const DEFAULT_LEVEL_VALUES: Record<string, string | null> = {
+	off: null,
 	minimal: "minimal",
 	low: "low",
 	medium: "medium",
@@ -31,16 +31,16 @@ export const DEFAULT_LEVEL_VALUES: Record<string, string> = {
 
 /** 常用服务商快捷模板（后端 /api/models/custom/presets 未就绪或离线时的静态兜底）。 */
 export const FALLBACK_PRESETS: CustomProviderPreset[] = [
-	{ id: "deepseek", name: "DeepSeek", api: "openai-completions", baseUrl: "https://api.deepseek.com/v1", tagline: "高性价比对话与推理" },
-	{ id: "openrouter", name: "OpenRouter", api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", tagline: "聚合全球主流模型" },
-	{ id: "siliconflow", name: "硅基流动", api: "openai-completions", baseUrl: "https://api.siliconflow.cn/v1", tagline: "国内高速开源模型" },
-	{ id: "zhipu", name: "智谱 GLM", api: "openai-completions", baseUrl: "https://open.bigmodel.cn/api/paas/v4", tagline: "GLM 系列旗舰模型" },
-	{ id: "kimi", name: "Kimi", api: "openai-completions", baseUrl: "https://api.moonshot.cn/v1", tagline: "月之暗面长上下文" },
-	{ id: "dashscope", name: "阿里云百炼", api: "openai-completions", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", tagline: "通义千问全系列" },
-	{ id: "volcengine", name: "火山引擎", api: "openai-completions", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", tagline: "豆包与方舟接入点" },
-	{ id: "minimax", name: "MiniMax", api: "openai-completions", baseUrl: "https://api.minimax.chat/v1", tagline: "MiniMax 系列模型" },
-	{ id: "ollama", name: "Ollama", api: "openai-completions", baseUrl: "http://127.0.0.1:11434/v1", noKey: true, tagline: "本机私有开源模型" },
-	{ id: "lmstudio", name: "LM Studio", api: "openai-completions", baseUrl: "http://127.0.0.1:1234/v1", noKey: true, tagline: "本机桌面推理服务" },
+	{ id: "deepseek", name: "DeepSeek", api: "openai-completions", baseUrl: "https://api.deepseek.com/v1", description: "高性价比对话与推理" },
+	{ id: "openrouter", name: "OpenRouter", api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", description: "聚合全球主流模型" },
+	{ id: "siliconflow", name: "硅基流动", api: "openai-completions", baseUrl: "https://api.siliconflow.cn/v1", description: "国内高速开源模型" },
+	{ id: "zhipu", name: "智谱 GLM", api: "openai-completions", baseUrl: "https://open.bigmodel.cn/api/paas/v4", description: "GLM 系列旗舰模型" },
+	{ id: "kimi", name: "Kimi", api: "openai-completions", baseUrl: "https://api.moonshot.cn/v1", description: "月之暗面长上下文" },
+	{ id: "dashscope", name: "阿里云百炼", api: "openai-completions", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", description: "通义千问全系列" },
+	{ id: "volcengine", name: "火山引擎", api: "openai-completions", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", description: "豆包与方舟接入点" },
+	{ id: "minimax", name: "MiniMax", api: "openai-completions", baseUrl: "https://api.minimax.chat/v1", description: "MiniMax 系列模型" },
+	{ id: "ollama", name: "Ollama", api: "openai-completions", baseUrl: "http://127.0.0.1:11434/v1", noKey: true, description: "本机私有开源模型" },
+	{ id: "lmstudio", name: "LM Studio", api: "openai-completions", baseUrl: "http://127.0.0.1:1234/v1", noKey: true, description: "本机桌面推理服务" },
 ];
 
 export function useCustomProviders() {
@@ -120,20 +120,57 @@ export function buildCustomPutBody(
 	};
 }
 
-/** 应用单条模型增量补丁到旧模型对象（供 PUT 兜底路径复用）。 */
+/** 应用单条模型增量补丁到旧模型对象（供 404/405 降级到 PUT 时复用）。 */
 function applyModelPatch(m: CustomModel, p: CustomModelPatchItem): CustomModel {
 	const next: CustomModel = { ...m };
 	if (p.api !== undefined) next.api = p.api || undefined;
-	if (p.name !== undefined) next.name = p.name || undefined;
-	if (p.input !== undefined) next.input = p.input;
-	if (p.visionOverride !== undefined) next.visionOverride = p.visionOverride;
-	if (p.reasoning !== undefined) next.reasoning = p.reasoning === null ? undefined : p.reasoning;
-	if (p.reasoningAuto !== undefined) next.reasoningAuto = p.reasoningAuto;
-	if (p.thinkingLevelMap !== undefined) next.thinkingLevelMap = p.thinkingLevelMap === null ? undefined : p.thinkingLevelMap;
-	if (p.thinkingLevelSource !== undefined) next.thinkingLevelSource = p.thinkingLevelSource === null ? undefined : p.thinkingLevelSource;
+	if (p.capabilities !== undefined) next.capabilities = p.capabilities === null ? undefined : p.capabilities;
+	if (p.vision !== undefined) {
+		next.visionOverride = p.vision;
+		if (p.vision === true) next.input = ["text", "image"];
+		else if (p.vision === false) next.input = ["text"];
+		else delete next.input;
+	}
+	if (p.reasoning !== undefined) {
+		if (p.reasoning === null) {
+			delete next.reasoning;
+			delete next.reasoningAuto;
+			delete next.thinkingLevelMap;
+			delete next.thinkingLevelSource;
+		} else if (p.reasoning === false) {
+			next.reasoning = false;
+			next.reasoningAuto = false;
+			delete next.thinkingLevelMap;
+			delete next.thinkingLevelSource;
+		} else {
+			next.reasoning = true;
+			next.reasoningAuto = false;
+		}
+	}
+	if (p.thinkingLevels !== undefined) {
+		if (p.thinkingLevels === null) {
+			delete next.thinkingLevelMap;
+			delete next.thinkingLevelSource;
+		} else {
+			const map: Record<string, string | null> = {};
+			for (const lv of p.thinkingLevels) map[lv] = lv === "off" ? null : (DEFAULT_LEVEL_VALUES[lv] ?? lv);
+			next.thinkingLevelMap = map;
+			next.thinkingLevelSource = "user";
+		}
+	}
+	if (p.thinkingLevelMap !== undefined) {
+		if (p.thinkingLevelMap === null) {
+			delete next.thinkingLevelMap;
+			delete next.thinkingLevelSource;
+		} else {
+			next.thinkingLevelMap = p.thinkingLevelMap;
+			next.thinkingLevelSource = "user";
+		}
+	}
 	if (p.contextWindow !== undefined) next.contextWindow = p.contextWindow === null ? undefined : p.contextWindow;
 	if (p.maxTokens !== undefined) next.maxTokens = p.maxTokens === null ? undefined : p.maxTokens;
-	if (p.limitsSource !== undefined) next.limitsSource = p.limitsSource === null ? undefined : p.limitsSource;
+	if (p.contextWindow === null && p.maxTokens === null) delete next.limitsSource;
+	else if (p.contextWindow !== undefined || p.maxTokens !== undefined) next.limitsSource = "user";
 	return next;
 }
 
@@ -143,7 +180,8 @@ function applyModelPatch(m: CustomModel, p: CustomModelPatchItem): CustomModel {
  */
 export async function patchCustomModels(meta: CustomProviderMeta, req: CustomModelsPatchRequest): Promise<CustomProviderMeta> {
 	try {
-		return await api<CustomProviderMeta>(`/api/models/custom/${encodeURIComponent(meta.id)}/models`, { method: "PATCH", json: req });
+		const res = await api<CustomProviderMeta | { provider: CustomProviderMeta }>(`/api/models/custom/${encodeURIComponent(meta.id)}/models`, { method: "PATCH", json: req });
+		return "provider" in res ? res.provider : res;
 	} catch (e) {
 		if (!(e instanceof ApiError && (e.status === 404 || e.status === 405))) throw e;
 		const removeSet = new Set(req.remove ?? []);
@@ -159,6 +197,13 @@ export async function patchCustomModels(meta: CustomProviderMeta, req: CustomMod
 	}
 }
 
+/** 判断思考档位映射中某档是否启用：off 省略参数（null）或字符串均为启用，仅 undefined 为禁用。 */
+export function isThinkingLevelEnabled(map: Record<string, string | null> | undefined, lv: string): boolean {
+	if (!map) return false;
+	if (lv === "off") return map.off === null || typeof map.off === "string";
+	return typeof map[lv] === "string";
+}
+
 /** 计算某个自定义模型当前的识图能力（优先手动设置，其次有效能力，再次 input）。 */
 export function modelHasVision(m: CustomModel): boolean {
 	if (m.visionOverride === true) return true;
@@ -171,7 +216,7 @@ export function modelHasVision(m: CustomModel): boolean {
 export function modelThinkingInfo(m: CustomModel): { enabled: boolean; levels: string[]; sourceLabel: string } {
 	const enabled = m.reasoning !== undefined ? m.reasoning : !!m.effectiveCapability?.reasoning;
 	const map = m.thinkingLevelMap ?? m.effectiveCapability?.levels;
-	const levels = THINKING_LEVEL_ORDER.filter((lv) => typeof map?.[lv] === "string");
+	const levels = THINKING_LEVEL_ORDER.filter((lv) => isThinkingLevelEnabled(map, lv));
 	const sourceLabel = m.thinkingLevelSource === "user" || m.visionOverride != null || m.limitsSource === "user"
 		? "手动"
 		: m.listEvidence
@@ -186,7 +231,7 @@ export function thinkingSummaryText(m: CustomModel): string {
 	const { enabled, levels } = modelThinkingInfo(m);
 	if (!enabled) return "思考 · 未开启";
 	if (!levels.length) return "思考 · 已开启";
-	const short = levels.map((lv) => THINKING_LABEL[lv] ?? lv).join("/");
+	const short = levels.map((lv) => (lv === "off" ? "关" : (THINKING_LABEL[lv] ?? lv))).join("/");
 	return `思考 · ${short}`;
 }
 

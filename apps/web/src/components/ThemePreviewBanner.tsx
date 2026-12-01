@@ -12,7 +12,7 @@ export function ThemePreviewBanner() {
 	const [err, setErr] = useState("");
 	if (!preview) return null;
 	const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-	const sourceLabel = preview.source === "assistant" ? "助理" : preview.source || "预览";
+	const sourceLabel = preview.source === "agent" || preview.source === "assistant" ? "助理" : preview.source === "user" ? "本地预览" : preview.source || "预览";
 	const save = async () => {
 		setBusy(true);
 		setErr("");

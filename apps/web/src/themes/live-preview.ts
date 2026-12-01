@@ -123,21 +123,22 @@ export async function commitGlobalThemePreview(): Promise<{ ok: true; manifest: 
 }
 
 /** 处理服务端推送的 themes.changed / themes.preview / themes.apply 事件。 */
-export function handleThemeEvent(e: { type: string; manifest?: unknown; clear?: boolean; source?: string; skin?: string; theme?: "light" | "dark" | "system"; accent?: string }) {
+export function handleThemeEvent(e: { type: string; manifest?: unknown; clear?: boolean; source?: string; skin?: string; mode?: "light" | "dark" | "system"; theme?: "light" | "dark" | "system"; accent?: string }) {
 	if (e.type === "themes.changed") {
 		void useThemeLibrary.getState().refresh();
 		return;
 	}
 	if (e.type === "themes.preview") {
 		if (e.clear || !e.manifest) clearGlobalThemePreview(true);
-		else startGlobalThemePreview(e.manifest, e.source ?? "助理");
+		else startGlobalThemePreview(e.manifest, e.source ?? "agent");
 		return;
 	}
 	if (e.type === "themes.apply" && bridge) {
 		clearGlobalThemePreview(false);
+		const nextMode = e.mode ?? e.theme;
 		bridge.applyPersistent({
 			...(e.skin ? { skin: e.skin } : {}),
-			...(e.theme ? { theme: e.theme } : {}),
+			...(nextMode ? { theme: nextMode } : {}),
 			...(e.accent !== undefined ? { accent: e.accent } : {}),
 		});
 	}

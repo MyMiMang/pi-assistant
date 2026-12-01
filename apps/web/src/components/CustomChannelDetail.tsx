@@ -12,7 +12,7 @@ import { THINKING_LABEL } from "../thinking-slider";
 import type { CustomModel, CustomModelPatchItem, CustomProviderMeta, RegistryProvider } from "../types";
 import { AddModelsModal } from "./ChannelAddModels";
 import { ConnectionAndAdvancedTab } from "./CustomChannelConnection";
-import { API_SHORT, CTX_PRESETS, DEFAULT_LEVEL_VALUES, fmtTokens, LimitField, modelHasVision, modelThinkingInfo, OUT_PRESETS, patchCustomModels, RELAY_APIS, thinkingSummaryText } from "./CustomProvider";
+import { API_SHORT, CTX_PRESETS, DEFAULT_LEVEL_VALUES, fmtTokens, isThinkingLevelEnabled, LimitField, modelHasVision, modelThinkingInfo, OUT_PRESETS, patchCustomModels, RELAY_APIS, thinkingSummaryText } from "./CustomProvider";
 import type { ImageModelsData } from "./ImageModels";
 import { ServiceIcon } from "./OfficialChannelDetail";
 import { Button, cx, Input, Select } from "./ui";
@@ -78,27 +78,18 @@ export function CustomChannelDetail({
 
 	const toggleVision = (m: CustomModel) => {
 		const next = !modelHasVision(m);
-		const input: ("text" | "image")[] = next ? ["text", "image"] : ["text"];
-		void runPatch({ updates: [{ id: m.id, input, visionOverride: next }] });
+		void runPatch({ updates: [{ id: m.id, vision: next }] });
 	};
 
 	const batchThinking = (on: boolean) => {
 		const updates: CustomModelPatchItem[] = selected.map((id) =>
-			on
-				? {
-						id,
-						reasoning: true,
-						reasoningAuto: false,
-						thinkingLevelSource: "user",
-						thinkingLevelMap: { off: "none", low: "low", medium: "medium", high: "high" },
-					}
-				: { id, reasoning: false, reasoningAuto: false, thinkingLevelMap: null, thinkingLevelSource: null },
+			on ? { id, reasoning: true, thinkingLevels: ["off", "low", "medium", "high"] } : { id, reasoning: false },
 		);
 		void runPatch({ updates }).then(() => setSelected([]));
 	};
 
 	const batchVision = () => {
-		const updates: CustomModelPatchItem[] = selected.map((id) => ({ id, input: ["text", "image"], visionOverride: true }));
+		const updates: CustomModelPatchItem[] = selected.map((id) => ({ id, vision: true }));
 		void runPatch({ updates }).then(() => setSelected([]));
 	};
 
@@ -366,41 +357,63 @@ export function CustomChannelDetail({
 function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel; busy: boolean; onSave: (patch: Omit<CustomModelPatchItem, "id">) => void; onClose: () => void }) {
 	const init = modelThinkingInfo(model);
 	const [enabled, setEnabled] = useState(init.enabled);
-	const [map, setMap] = useState<Record<string, string | null>>(() => {
-		const src = model.thinkingLevelMap ?? model.effectiveCapability?.levels ?? {};
-		const out: Record<string, string | null> = {};
-		for (const lv of THINKING_LEVEL_ORDER) out[lv] = typeof src[lv] === "string" ? src[lv] : null;
-		// 开启思考但目前没有已勾选非 off 档位时，默认给常用 4 档
-		if (init.enabled && !THINKING_LEVEL_ORDER.some((lv) => lv !== "off" && typeof out[lv] === "string")) {
-			out.off = "none";
-			out.low = "low";
-			out.medium = "medium";
-			out.high = "high";
+	const [levelsOn, setLevelsOn] = useState<Record<string, boolean>>(() => {
+		const src = model.thinkingLevelMap ?? model.effectiveCapability?.levels;
+		const out: Record<string, boolean> = {};
+		for (const lv of THINKING_LEVEL_ORDER) out[lv] = isThinkingLevelEnabled(src, lv);
+		if (init.enabled && !THINKING_LEVEL_ORDER.some((lv) => lv !== "off" && out[lv])) {
+			out.off = true;
+			out.low = true;
+			out.medium = true;
+			out.high = true;
+		}
+		return out;
+	});
+	const [values, setValues] = useState<Record<string, string>>(() => {
+		const src = model.thinkingLevelMap ?? model.effectiveCapability?.levels;
+		const out: Record<string, string> = {};
+		for (const lv of THINKING_LEVEL_ORDER) {
+			out[lv] = typeof src?.[lv] === "string" ? src[lv] : (DEFAULT_LEVEL_VALUES[lv] ?? "");
 		}
 		return out;
 	});
 
 	const toggleLevel = (lv: string) => {
-		setMap((cur) => ({ ...cur, [lv]: typeof cur[lv] === "string" ? null : (DEFAULT_LEVEL_VALUES[lv] ?? lv) }));
+		setLevelsOn((cur) => {
+			const next = !cur[lv];
+			if (next && lv !== "off") setValues((vals) => (vals[lv]?.trim() ? vals : { ...vals, [lv]: DEFAULT_LEVEL_VALUES[lv] ?? lv }));
+			return { ...cur, [lv]: next };
+		});
 	};
 
-	const activeCount = THINKING_LEVEL_ORDER.filter((lv) => lv !== "off" && typeof map[lv] === "string").length;
+	const enabledLevels = THINKING_LEVEL_ORDER.filter((lv) => levelsOn[lv]);
+	const activeCount = enabledLevels.filter((lv) => lv !== "off").length;
 
 	const save = () => {
 		if (!enabled) {
-			onSave({ reasoning: false, reasoningAuto: false, thinkingLevelMap: null, thinkingLevelSource: null });
+			onSave({ reasoning: false });
 			return;
 		}
-		const cleanMap: Record<string, string | null> = {};
-		for (const lv of THINKING_LEVEL_ORDER) {
-			const v = map[lv];
-			cleanMap[lv] = typeof v === "string" && v.trim() ? v.trim() : null;
+		const hasCustomValue = enabledLevels.some((lv) => {
+			const trimmed = (values[lv] ?? "").trim();
+			if (lv === "off") return trimmed.length > 0;
+			return trimmed.length > 0 && trimmed !== (DEFAULT_LEVEL_VALUES[lv] ?? lv);
+		});
+		if (!hasCustomValue) {
+			onSave({ reasoning: true, thinkingLevels: enabledLevels });
+			return;
 		}
-		onSave({ reasoning: true, reasoningAuto: false, thinkingLevelMap: cleanMap, thinkingLevelSource: "user" });
+		const customMap: Record<string, string | null> = {};
+		for (const lv of enabledLevels) {
+			const trimmed = (values[lv] ?? "").trim();
+			if (lv === "off") customMap.off = trimmed ? trimmed : null;
+			else customMap[lv] = trimmed || (DEFAULT_LEVEL_VALUES[lv] ?? lv);
+		}
+		onSave({ reasoning: true, thinkingLevelMap: customMap });
 	};
 
 	const resetAuto = () => {
-		onSave({ reasoning: null, reasoningAuto: undefined, thinkingLevelMap: null, thinkingLevelSource: null });
+		onSave({ reasoning: null, thinkingLevels: null });
 	};
 
 	return (
@@ -413,7 +426,7 @@ function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel;
 						onChange={(e) => {
 							const next = e.target.checked;
 							setEnabled(next);
-							if (next && activeCount === 0) setMap((cur) => ({ ...cur, off: cur.off ?? "none", low: "low", medium: "medium", high: "high" }));
+							if (next && activeCount === 0) setLevelsOn((cur) => ({ ...cur, off: true, low: true, medium: true, high: true }));
 						}}
 						data-testid="thinking-toggle"
 					/>
@@ -428,7 +441,7 @@ function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel;
 				<>
 					<div className="flex flex-wrap gap-1.5">
 						{THINKING_LEVEL_ORDER.map((lv) => {
-							const on = typeof map[lv] === "string";
+							const on = !!levelsOn[lv];
 							return (
 								<button
 									key={lv}
@@ -446,11 +459,17 @@ function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel;
 
 					<details className="text-[11px] text-mut">
 						<summary className="cursor-pointer select-none hover:text-fg">非标中转自定义协议值（一般无需修改）</summary>
+						<p className="mt-1.5 text-[11px] text-mut2">「关闭」留空即省略参数（兼容绝大多数中转），仅非标中转才需手填如 none。</p>
 						<div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-							{THINKING_LEVEL_ORDER.filter((lv) => typeof map[lv] === "string").map((lv) => (
+							{enabledLevels.map((lv) => (
 								<label key={lv} className="flex items-center gap-1.5">
 									<span className="w-8 shrink-0 text-mut2">{THINKING_LABEL[lv]}</span>
-									<Input value={map[lv] ?? ""} onChange={(e) => setMap((cur) => ({ ...cur, [lv]: e.target.value }))} className="!h-7 !text-xs font-mono" />
+									<Input
+										value={values[lv] ?? ""}
+										placeholder={lv === "off" ? "留空即省略" : lv}
+										onChange={(e) => setValues((cur) => ({ ...cur, [lv]: e.target.value }))}
+										className="!h-7 !text-xs font-mono"
+									/>
 								</label>
 							))}
 						</div>
@@ -492,12 +511,12 @@ function LimitsPopover({ model, auto, busy, onSave, onClose }: { model: CustomMo
 				</label>
 			)}
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<button type="button" onClick={() => onSave({ contextWindow: null, maxTokens: null, limitsSource: null, ...(auto ? { api: "" } : {}) })} className="inline-flex items-center gap-1 text-[11px] text-mut hover:text-fg">
+				<button type="button" onClick={() => onSave({ contextWindow: null, maxTokens: null, ...(auto ? { api: null } : {}) })} className="inline-flex items-center gap-1 text-[11px] text-mut hover:text-fg">
 					<RotateCcw size={11} /> 恢复自动
 				</button>
 				<div className="flex gap-2">
 					<Button size="sm" variant="ghost" onClick={onClose}>取消</Button>
-					<Button size="sm" variant="primary" disabled={busy} onClick={() => onSave({ contextWindow: ctx, maxTokens: out, limitsSource: "user", ...(auto ? { api: apiOverride } : {}) })} data-testid="limits-save">
+					<Button size="sm" variant="primary" disabled={busy} onClick={() => onSave({ contextWindow: ctx, maxTokens: out, ...(auto ? { api: apiOverride || null } : {}) })} data-testid="limits-save">
 						<Check size={13} /> 应用
 					</Button>
 				</div>

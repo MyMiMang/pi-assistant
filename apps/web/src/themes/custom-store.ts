@@ -260,9 +260,9 @@ export async function saveThemeToServer(input: unknown, isUpdate = false): Promi
 		installCustomThemes();
 		return { ok: true, manifest: saved };
 	} catch (e) {
+		// PUT 目标在服务端尚不存在（例如仅在本地缓存的旧主题）时优先改走 POST 创建
+		if (isUpdate && e instanceof ApiError && e.status === 404) return saveThemeToServer(r.manifest, false);
 		if (!isMissingEndpoint(e)) {
-			// PUT 目标在服务端尚不存在（例如仅在本地缓存的旧主题）时改走 POST 创建
-			if (isUpdate && e instanceof ApiError && e.status === 404) return saveThemeToServer(r.manifest, false);
 			return { ok: false, errors: [{ path: "", message: e instanceof Error ? e.message : String(e) }] };
 		}
 		const local = saveCustomTheme(r.manifest);

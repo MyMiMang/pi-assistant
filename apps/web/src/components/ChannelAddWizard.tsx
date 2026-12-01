@@ -362,7 +362,7 @@ export function AddChannelModal({
 										className="flex min-w-0 flex-col rounded-xl border border-line bg-card px-3 py-2.5 text-left transition hover:border-accent hover:bg-hover/50"
 									>
 										<span className="truncate text-xs font-semibold text-fg">{p.name}</span>
-										<span className="mt-0.5 truncate text-[11px] text-mut2">{p.tagline ?? (p.noKey ? "本机免 Key" : "填 Key 即用")}</span>
+										<span className="mt-0.5 truncate text-[11px] text-mut2">{p.description ?? p.tagline ?? (p.noKey ? "本机免 Key" : "填 Key 即用")}</span>
 									</button>
 								))}
 							</div>

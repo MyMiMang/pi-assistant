@@ -334,7 +334,7 @@ export function ModelServicesPanel() {
 											className="rounded-xl border border-line p-2.5 text-left transition hover:border-accent hover:bg-hover/50"
 										>
 											<div className="truncate text-xs font-semibold text-fg">{p.name}</div>
-											<div className="truncate text-[11px] text-mut2">{p.tagline ?? p.baseUrl}</div>
+											<div className="truncate text-[11px] text-mut2">{p.description ?? p.tagline ?? p.baseUrl}</div>
 										</button>
 									))}
 								</div>
