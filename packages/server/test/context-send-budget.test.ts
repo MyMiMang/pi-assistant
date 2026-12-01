@@ -41,7 +41,7 @@ test("Google 最终编码 config 纳入预算，Vertex 同形；超限零发送"
 	let sends = 0;
 	globalThis.fetch = async () => { sends++; return new Response("fixture", { status: 400 }); };
 	try {
-		for (const config of [{ systemInstruction: "x".repeat(100_000) }, { tools: [{ functionDeclarations: [{ description: "x".repeat(100_000) }] }] }, { maxOutputTokens: 31_000 }, {}]) {
+		for (const config of [{ systemInstruction: "x".repeat(130_000) }, { tools: [{ functionDeclarations: [{ description: "x".repeat(130_000) }] }] }, { maxOutputTokens: 31_000 }, {}]) {
 			const stream = await streamSimple(gemini, { messages: [{ role: "user", content: "short", timestamp: 1 }] }, {
 				apiKey: "synthetic", maxRetries: 0, maxTokens: 1000,
 				onPayload: p => { const wire = p as { config: object }; return summaryPayload(gemini, { ...wire, config: { ...wire.config, ...config } }, 1000); },

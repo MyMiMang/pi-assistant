@@ -95,7 +95,7 @@ test("四个编程工具来回切换：各自分段停止续跑、传递摘要�
 		selectScenario("summary");
 		if (i < targets.length) {
 			// Public session entries seed large *offline* history without spending model calls.
-			session.sessionManager.appendMessage({ role: "user", content: "完整代码记录\n" + "x".repeat(Math.ceil((session.model!.contextWindow - session.model!.maxTokens) * 2.5)), timestamp: Date.now() });
+			session.sessionManager.appendMessage({ role: "user", content: "完整代码记录\n" + "中".repeat(Math.ceil(session.model!.contextWindow * 0.8)), timestamp: Date.now() });
 			session.sessionManager.appendMessage({ role: "user", content: "最新待办：继续验收", timestamp: Date.now() });
 			session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
 			stopAfterFirst = true;
@@ -243,10 +243,10 @@ test("四个编程工具来回切换：各自分段停止续跑、传递摘要�
 				const received = JSON.parse(lastAssistantText(members[i])) as {first?:string;input?:string;thread?:string};
 				return {text:received.first ?? received.input ?? "",thread:received.thread};
 			};
-			assert.match((await send(0,"管理者核对清单")).text,/进行中的项目[^]*合成交付/);
+			assert.match((await send(0,"管理者核对清单")).text,/<active_projects>[^]*主聚焦项目：[^]*合成交付（进行中[^]*对齐交付清单/);
 			const managerPid=trace().findLast(r=>r.event==="turn")!.pid;
 			const memberFirst=await send(1,"成员验收第一版");
-			assert.match(memberFirst.text,/进行中的项目[^]*合成交付/);
+			assert.match(memberFirst.text,/<active_projects>[^]*主聚焦项目：[^]*合成交付（进行中[^]*对齐交付清单/);
 			await applyModelSettings(members[1],models,targets[2],"off");
 			assert.match((await send(1,"成员切到另一个引擎核对")).text,/成员验收第一版/);
 			finishProject(room.id,project.id,"清单已核验");

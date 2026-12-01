@@ -117,10 +117,8 @@ export function attachSendIntent(session: AgentSession, lookup: (model: Model<Ap
 		if (bound) validateRecipient(model);
 		if (strict && !restore) {
 			const retry = session.autoRetryEnabled;
-			const compact = session.autoCompactionEnabled;
-			restore = () => { session.setAutoRetryEnabled(retry); session.setAutoCompactionEnabled(compact); };
+			restore = () => session.setAutoRetryEnabled(retry);
 			session.setAutoRetryEnabled(false);
-			session.setAutoCompactionEnabled(false);
 		} else if (!strict) reset();
 		if (!capability && !bound) return stream(model, { ...context, messages }, options);
 		let sent = false;

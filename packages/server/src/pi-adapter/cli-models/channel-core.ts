@@ -9,12 +9,12 @@ import { channelCapabilities } from "../channel-capabilities.ts";
  */
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type Api, type AssistantMessageEventStream, type Message, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { estimatedPayloadTokens, estimatedSummaryTokens, inputBudget, SUMMARY_INPUT_TOO_LARGE } from "../compaction-budget.ts";
-import { inputChars, splitTurnMemory, summaryOf, withTurnMemory } from "./context-input.ts";
+import { inputChars, leadingCliTurnContext, projectCliTurnState, splitTurnMemory, summaryOf, unknownTurnState, withTurnMemory, type CliFrameOptions, type CliFramePrediction, type TurnStateBaseline } from "./context-input.ts";
 import type { TokenUsage } from "../../cli-agents/events.ts";
 import type { Tool } from "../../cli-agents/tool-bridge.ts";
-import { conversationOf, matchContinuation, renderFreshInput, thinkingToEffort, toolDefOf, type ClaudeBlock, type Continuation } from "./convert.ts";
+import { conversationOf, matchContinuation, renderFreshInput, thinkingToEffort, toolDefOf, userMessagesToClaude, type ClaudeBlock, type Continuation } from "./convert.ts";
 import { SegmentBuilder, type SegmentEvent } from "./segment.ts";
-import { channelSummaryHash, makeSyncEntry, messageHash, planTurn, type SyncStore, type TurnPlan } from "./sync-map.ts";
+import { channelSummaryHash, makeSyncEntry, messageHash, planTurn, type SyncEntry, type SyncStore, type TurnPlan } from "./sync-map.ts";
 
 /** 发给命令行工具的用户输入：纯文字或统一的内容块（文字 / base64 图片） */
 export type CliInput = string | ClaudeBlock[];
@@ -103,6 +103,10 @@ export interface CliBackend<L extends CliLive> {
 
 export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, store: SyncStore) {
 	const live = new Map<string, L>();
+	// The exact sync entry scopes state to a confirmed thread/composite/anchor. Never persist
+	// these hashes or inherit them across a reopen (even if a backend reuses an ID).
+	const threadState = new WeakMap<SyncEntry, TurnStateBaseline>();
+	const pendingState = new WeakMap<L, (sessionId: string) => TurnStateBaseline>();
 
 	/** 一个运行不再进行：从表里去掉、不再被续接、执行清理 */
 	function finish(l: L, oneShot = !l.key): void {
@@ -189,7 +193,12 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						if (s.fallbackUsage) b.useFallbackUsage(s.fallbackUsage);
 						if (s.remainderUsage) b.addUsage(s.remainderUsage);
 						b.finish(s.reason);
-						if (l.key && s.sessionId) store.set(l.key, makeSyncEntry(s.sessionId, l.composite, ctx.messages, b.message, undefined, l.summaryHash));
+						if (l.key && s.sessionId) {
+							const entry = makeSyncEntry(s.sessionId, l.composite, ctx.messages, b.message, undefined, l.summaryHash);
+							const accepted = pendingState.get(l)?.(s.sessionId);
+							if (accepted) threadState.set(entry, accepted);
+							store.set(l.key, entry);
+						}
 						return;
 					case "fail":
 						finish(l);
@@ -204,22 +213,17 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		}
 	}
 
-	async function drive(model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined, stream: AssistantMessageEventStream): Promise<void> {
+	function prepare(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined) {
 		const piTools = getCurrentTools(context.messages);
-		const b = new SegmentBuilder(model, stream, new Set(piTools.map((t) => t.name)));
 		const account = backend.accountScope?.();
-		if (account === null) return b.fail("error", "Antigravity 当前账号尚未核对，暂不能启动任务。");
 		const messages = conversationOf(context.messages);
 		const oneShot = piTools.length === 0;
 		const key = oneShot ? undefined : (options?.sessionId ?? `h:${messages[0] ? messageHash(messages[0]) : "empty"}`);
-		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
-
 		const capabilities = channelCapabilities(model);
 		const effort = capabilities.rawEffort ? options && "agyEffort" in options ? (options as SimpleStreamOptions & { agyEffort?: string }).agyEffort : options?.reasoning : thinkingToEffort(options?.reasoning);
 		const tools = piTools.map(toolDefOf);
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
-		const intent = options as (SimpleStreamOptions & { piaContextRecovery?: object; piaContextSummary?: boolean; piaModelSelection?: AbortSignal; piaCompactionEntry?: string }) | undefined;
-		if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，未向旧模型发送请求。");
+		const intent = options;
 		const recovery = intent?.piaContextRecovery;
 		const previous = key ? store.get(key) : undefined;
 		const summaryHash = capabilities.tracksCompactionEntry ? channelSummaryHash(messages, intent?.piaCompactionEntry) : undefined;
@@ -227,13 +231,61 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const summaryChanged = Boolean(summaryHash && summaryHash !== previous?.summaryHash);
 		const existing = key ? live.get(key) : undefined;
 		const matched = existing && !existing.dead ? matchContinuation(messages, existing.pendingIds) : null;
-		let toolPackHandoff = false;
+		const baseComposite = account === null || options?.signal?.aborted || intent?.piaModelSelection?.aborted ? undefined : backend.composite(model.id, tools, systemPrompt, key);
+		const composite = account && account !== "legacy" ? JSON.stringify([account, baseComposite]) : baseComposite;
+		const toolPackHandoff = !!existing && existing.composite !== composite && [...(matched?.results.values() ?? [])].some(result => result.toolName === "activate_tools" && !result.isError);
+		const cont = existing && existing.composite === composite && (existing.summary ?? "") === summaryOf(messages) && existing.summaryHash === summaryHash ? matched : null;
 		const protectedSend = () => recovery || summaryChanged || toolPackHandoff || intent?.piaContextSummary === true;
 		const trimLimit = () => protectedSend() || hasSummary ? undefined : backend.freshInputMaxChars;
 		const freshInput = () => {
 			const limit = trimLimit();
 			return withTurnMemory(renderFreshInput(messages, limit === undefined ? undefined : Math.max(0, limit - memory.length), toolPackHandoff), memory);
 		};
+		const leading = leadingCliTurnContext(messages);
+		const project = (plan: TurnPlan) => plan.mode === "fresh"
+			? projectCliTurnState(freshInput(), leading)
+			: projectCliTurnState(withTurnMemory(plan.input, memory), leading, { baseline: (previous && threadState.get(previous)) ?? (capabilities.nativeExecution ? undefined : unknownTurnState) });
+		const choosePlan = (): TurnPlan => {
+			const plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: freshInput() } : planTurn(summaryChanged || toolPackHandoff ? undefined : previous, composite!, messages);
+			if (!recovery && plan.mode === "resume" && backend.freshInputMaxChars !== undefined && inputChars(project(plan).input) > backend.freshInputMaxChars) {
+				return { mode: "fresh", reason: "本轮状态和补发内容超过渠道上限", input: freshInput() };
+			}
+			return plan;
+		};
+		const payloadFor = (plan: TurnPlan, input: CliInput): Payload => ({ model: model.id, effort, systemPrompt, resumeSessionId: plan.mode === "resume" ? plan.claudeSessionId : undefined, input, tools: tools.map(t => t.name) });
+		const oversizedFresh = () => {
+			if (!oneShot && !hasSummary && backend.freshInputMaxChars !== undefined) {
+				const input = withTurnMemory(renderFreshInput(messages, undefined, toolPackHandoff), memory);
+				if (inputChars(input) > backend.freshInputMaxChars) return input;
+			}
+		};
+		return { piTools, account, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
+	}
+
+	function predictFrame(model: Model<Api>, context: TranscriptContext, options?: CliFrameOptions): CliFramePrediction | undefined {
+		if (options?.signal?.aborted || options?.piaModelSelection?.aborted) return;
+		const p = prepare(model, context, options);
+		if (p.account === null || p.existing?.modelSelection?.aborted) return;
+		const measure = options?.piaContextSummary ? estimatedSummaryTokens : estimatedPayloadTokens;
+		if (p.cont) {
+			if (p.existing?.recoveryGeneration !== p.recovery) return;
+			const input = userMessagesToClaude([...Array.from(p.cont.results.values(), result => ({ ...result, role: "user" as const })), ...p.cont.extras]);
+			const frame = { messages: p.messages, systemPrompt: p.systemPrompt, tools: p.tools };
+			return { mode: "continuation", chars: inputChars(input), tokens: measure(frame), frame };
+		}
+		const plan = p.choosePlan();
+		const input = (plan.mode === "fresh" ? p.oversizedFresh() : undefined) ?? p.project(plan).input;
+		const frame = { ...p.payloadFor(plan, input), tools: p.tools };
+		return { mode: plan.mode, chars: inputChars(input), tokens: measure(frame), frame };
+	}
+
+	async function drive(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined, stream: AssistantMessageEventStream): Promise<void> {
+		const p = prepare(model, context, options);
+		const { piTools, account, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading } = p;
+		const b = new SegmentBuilder(model, stream, new Set(piTools.map(t => t.name)));
+		if (account === null) return b.fail("error", "Antigravity 当前账号尚未核对，暂不能启动任务。");
+		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
+		if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，未向旧模型发送请求。");
 		const check = (input: CliInput, framing: unknown, allowRecovery = messages.at(-1)?.role === "user") => {
 			options?.signal?.throwIfAborted();
 			const chars = typeof input === "string" ? input.length : inputChars(input);
@@ -245,18 +297,12 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				throw new Error(intent?.piaContextSummary ? SUMMARY_INPUT_TOO_LARGE : recovery ? "历史已整理，本次输入仍超出模型容量，尚未发送。" : `本次发送上下文超出模型容量，尚未发送。${overflow}`);
 			}
 		};
-		const baseComposite = backend.composite(model.id, tools, systemPrompt, key);
-		// 切换账号后把账号作用域放进指纹，自动新开会话，不复用旧账号的 conversationId；系统提示、记忆和对话历史照常保留。
-		const composite = account && account !== "legacy" ? JSON.stringify([account, baseComposite]) : baseComposite;
-
 		// 同一轮续接也先核对宿主上下文与指纹，避免把结果交给已换工作目录的进程。
 		if (key && existing) {
 			if (existing.modelSelection?.aborted) {
 				kill(key);
 				return b.fail("aborted", "模型已切换，未向旧模型回填工具结果。");
 			}
-			toolPackHandoff = existing.composite !== composite && [...(matched?.results.values() ?? [])].some(result => result.toolName === "activate_tools" && !result.isError);
-			const cont = existing.composite !== composite || ((existing.summary ?? "") !== summaryOf(messages) || existing.summaryHash !== summaryHash) ? null : matched;
 			if (cont) {
 				if (existing.recoveryGeneration !== recovery) {
 					kill(key);
@@ -276,6 +322,9 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				try {
 					const ensureActive = () => { existing.modelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); };
 					ensureActive();
+					// Some backends send steering best-effort. Don't claim receipt of a new snapshot
+					// delivered as steering, and don't alter tool result/steering ordering.
+					if (leadingCliTurnContext(cont.extras)) pendingState.set(existing, () => unknownTurnState);
 					await backend.resume(existing, cont, ids, (input, frame) => {
 						ensureActive();
 						if (protectContinuation) check(input, frame, false);
@@ -288,24 +337,23 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			kill(key); // 对不上（Pi 重试 / 分支 / 进程已死）：丢掉旧的，当新的一轮
 		}
 
-		let plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: freshInput() } : planTurn(summaryChanged || toolPackHandoff ? undefined : previous, composite, messages, trimLimit());
-		if (!recovery && plan.mode === "resume" && backend.freshInputMaxChars !== undefined && inputChars(withTurnMemory(plan.input, memory)) > backend.freshInputMaxChars) {
-			plan = { mode: "fresh", reason: "本轮记忆和补发内容超过渠道上限", input: freshInput() };
-		}
+		let plan = choosePlan();
 		let started = false;
 		for (let attempt = 0; attempt < 2; attempt++) {
-			if (!oneShot && plan.mode === "fresh" && backend.freshInputMaxChars !== undefined) {
-				const chars = inputChars(renderFreshInput(messages)) + memory.length;
-				if (!hasSummary && chars > backend.freshInputMaxChars) return b.fail("error", `重开会话的历史超过 ${backend.freshInputMaxChars} 字，先整理上下文再继续（context window exceeded）`);
-			}
-			const base: Payload = { model: model.id, effort, systemPrompt, resumeSessionId: plan.mode === "resume" ? plan.claudeSessionId : undefined, input: plan.mode === "fresh" ? freshInput() : withTurnMemory(plan.input, memory), tools: tools.map((t) => t.name) };
+			if (plan.mode === "fresh" && oversizedFresh()) return b.fail("error", `重开会话的历史超过 ${backend.freshInputMaxChars} 字，先整理上下文再继续（context window exceeded）`);
+			const projection = project(plan);
+			const base = payloadFor(plan, projection.input);
+			const expectedWire = options?.onPayload ? JSON.stringify(base) : undefined;
 			const protectProjection = toolPackHandoff || (hasSummary && (plan.mode === "fresh" || backend.checkContinuationComposite));
 			const originalInput = protectProjection && plan.mode === "fresh" ? JSON.stringify(base.input) : undefined;
 			const payload = applyPayload(base, await options?.onPayload?.(base, model));
+			const unchangedWire = expectedWire === undefined || JSON.stringify(payload) === expectedWire;
 			let l: L;
+			let freshHashes: TurnStateBaseline | undefined;
 			try {
 				if (account !== backend.accountScope?.()) return b.fail("error", "Antigravity 账号已变化，请重新发送。");
 				const fresh = freshInput();
+				if (payload.resumeSessionId && backend.checkContinuationComposite) freshHashes = projectCliTurnState(fresh, leading).hashes;
 				intent?.piaModelSelection?.throwIfAborted();
 				if (protectedSend() || protectProjection) {
 					if (originalInput !== undefined && (payload.resumeSessionId !== undefined || JSON.stringify(payload.input) !== originalInput))
@@ -314,7 +362,18 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 					check(payload.input, { ...payload, tools });
 					if (backend.checkContinuationComposite) check(fresh, { ...payload, input: fresh, tools });
 				}
-				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection) check(input, frame); }, tools, oneShot, composite, forget: (x) => finish(x as L) });
+				// Once a resume enters the backend it may have been partially accepted even
+				// if it later fails. Keep unchanged hashes, but retry ambiguous sections.
+				if (previous && payload.resumeSessionId === previous.claudeSessionId) {
+					const before = threadState.get(previous) ?? {};
+					const after = projection.hashes;
+					threadState.set(previous, after && unchangedWire ? {
+						active_projects: before.active_projects === after.active_projects ? before.active_projects : null,
+						runtime_handles: before.runtime_handles === after.runtime_handles ? before.runtime_handles : null,
+						memory: before.memory === after.memory ? before.memory : null,
+					} : unknownTurnState);
+				}
+				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection) check(input, frame); }, tools, oneShot, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);
@@ -329,6 +388,14 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				started = true;
 				b.start();
 			}
+			pendingState.set(l, sessionId => {
+				if (!unchangedWire) return unknownTurnState;
+				if (payload.resumeSessionId && sessionId !== payload.resumeSessionId) {
+					// Native ACP can fall back to full freshInput without returning to the core.
+					return backend.checkContinuationComposite ? freshHashes ?? unknownTurnState : unknownTurnState;
+				}
+				return projection.hashes ?? unknownTurnState;
+			});
 			l.summary = summaryOf(messages);
 			l.summaryHash = summaryHash;
 			l.recoveryGeneration = recovery;
@@ -357,7 +424,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		backend.dispose?.();
 	}
 
-	return { streamSimple, disposeAll, liveCount: () => live.size, store };
+	return { streamSimple, predictFrame, disposeAll, liveCount: () => live.size, store };
 }
 
 /** 发给命令行工具的请求内容（`onPayload` 可看可换） */
@@ -385,3 +452,5 @@ function applyPayload(payload: Payload, replaced: unknown): Payload {
 }
 
 export type CliChannel = ReturnType<typeof createCliChannel>;
+
+export { predictCliFrame, registerCliFramePredictor, type CliFrameOptions, type CliFramePrediction, type CliFramePredictor } from "./context-input.ts";

@@ -43,7 +43,7 @@ test("长代码采用带余量的 token 预算，全文保留且每段含前摘�
 	const source = "const value = 'abc123'; // complete record\n".repeat(20_000);
 	const plan = summaryPlan(model, [user(source)], "", "");
 	assert.ok(plan.parts.join("").includes(source));
-	assert.ok(plan.parts.length < Buffer.byteLength(source) / 25_000, "不再按每个英文字节消耗一个 token");
+	assert.ok(plan.parts.length < Buffer.byteLength(source) / plan.budget, "不再按每个英文字节消耗一个 token");
 	await runSummaryPlan(plan, new AbortController().signal, async context => {
 		assert.ok(requestSize(context) < plan.budget);
 		return reply("中".repeat(2000));
@@ -97,7 +97,7 @@ test("真实 Pi 文件和 Codex 登录编码：额度失败后重开会话只发
 	assert.equal(session.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
 	assert.equal(session.sessionManager.getEntries().filter(e => e.type === "custom" && e.customType === CHECKPOINT_TYPE).length, 2);
 	assert.equal(progress.at(-1)?.completed, 2);
-	assert.equal(progress.at(-1)?.status, "interrupted");
+	assert.equal(progress.at(-1)?.status, "error");
 	const firstInputs = server.seen.slice(0, 2).map(r => JSON.stringify(r.input));
 	await disposeSession(session);
 	session = await open();

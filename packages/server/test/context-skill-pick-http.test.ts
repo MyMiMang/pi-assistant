@@ -148,11 +148,9 @@ test("整理上下文：instructions 类型 / 长度 / 缺省及带重点的摘�
 	const plain = await req(`/api/conversations/${cid}/compact`, { method: "POST" });
 	assert.ok(plain.status === 200 || /Nothing to compact/.test(String(plain.body.error)), JSON.stringify(plain.body));
 
-	// 灌足够内容，让会话超过 Pi 的 keepRecentTokens（默认 20k），compact 才有可总结的早期消息
-	for (let i = 0; i < 6; i++) {
-		const ctx = await req(`/api/conversations/${cid}/context`);
-		if ((ctx.body.tokens ?? 0) > 45000) break;
-		const sent = await req(`/api/agents/${a.id}/messages`, { method: "POST", body: { text: `第${i}段命令。` + "甲".repeat(40000) } });
+	// 固定合成历史，不依赖 Mock 回报与前置准入估算相等。
+	for (let i = 0; i < 7; i++) {
+		const sent = await req(`/api/agents/${a.id}/messages`, { method: "POST", body: { text: `第${i}段命令。` + "x".repeat(25000) } });
 		assert.equal(sent.status, 200, JSON.stringify(sent.body));
 		await waitFor(() => sessionHas(a.id, `第${i}段命令。`), 30_000);
 		await waitAgentIdle(a.id);

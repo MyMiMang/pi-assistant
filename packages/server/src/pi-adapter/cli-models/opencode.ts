@@ -35,6 +35,7 @@ export async function registerOpencodeModels(models: PiModels, channel: Opencode
 		api: OPENCODE_API,
 		baseUrl: "opencode://local",
 		streamSimple: channel.streamSimple as never,
+		predictFrame: channel.predictFrame,
 		models: list.map((m) => {
 			const map = opencodeThinkingMap(m.efforts);
 			return { id: m.id, name: m.name, reasoning: !!map && Object.values(map).some(Boolean), thinkingLevelMap: map, image: m.image, contextWindow: m.contextWindow, maxTokens: m.maxTokens };

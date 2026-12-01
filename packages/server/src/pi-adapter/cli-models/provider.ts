@@ -3,6 +3,7 @@
  * 渠道不需要密钥：给个占位让 Pi 把渠道算作可用，登录状态由设置卡片的检测负责；用量 cost 一律 0（订阅不显示钱）。
  */
 import type { PiModels } from "../index.ts";
+import { registerCliFramePredictor, type CliFramePredictor } from "./context-input.ts";
 import { modelDb } from "../../model-db.ts";
 import { matchingModels, resolveLimits, type DbEntry } from "../model-limits.ts";
 
@@ -31,6 +32,7 @@ export interface CliProviderSpec {
 	api: string;
 	baseUrl: string;
 	streamSimple: (...args: never[]) => unknown;
+	predictFrame?: CliFramePredictor;
 	models: CliModelSpec[];
 }
 
@@ -64,6 +66,7 @@ export async function registerCliProvider(models: PiModels, spec: CliProviderSpe
 			...cliModelLimits(m, catalog),
 		})),
 	});
+	if (spec.predictFrame) registerCliFramePredictor(spec.api, spec.predictFrame);
 	await models.setRuntimeApiKey(spec.id, "local");
 }
 

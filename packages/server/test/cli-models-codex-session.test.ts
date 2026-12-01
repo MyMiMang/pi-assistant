@@ -39,7 +39,7 @@ test("当前 Codex 无工具整理后，携带 115 个工具及中文历史在�
 	const cwd = join(config.workspaceRoot, "codex-current-summary"); mkdirSync(cwd, { recursive: true });
 	const window = models.getModel(CODEX_PROVIDER, "gpt-6.1-sol")!.contextWindow;
 	const customTools = Array.from({ length: 114 }, (_, i) => defineTool({
-		name: `fixture_${i}`, label: `测试 ${i}`, description: "测".repeat(Math.ceil(window / 114)),
+		name: `fixture_${i}`, label: `测试 ${i}`, description: "测".repeat(Math.ceil(window / (114 * 2.5))),
 		parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text" as const, text: "fixture" }], details: {} }),
 	}));
 	const toolNames = ["read", ...customTools.map(t => t.name)];
@@ -50,6 +50,7 @@ test("当前 Codex 无工具整理后，携带 115 个工具及中文历史在�
 	try {
 		const id = session.sessionId;
 		for (let i = 0; i < 5; i++) await promptSession(session, `保留待验收事项${i}：` + "a".repeat(18_000));
+		assert.equal(session.sessionManager.getBranch().filter(e => e.type === "message" && e.message.role === "user").length, 5);
 		setScenario("summary");
 		const result = await compactSession(session);
 		assert.match(result.summary, /当前 Codex 的摘要/);

@@ -59,11 +59,11 @@ test("文档抽取：PDF / 扫描 PDF / DOCX / PPTX / XLSX / 文本", async () =
 });
 
 test("token 估算与截断", () => {
-	assert.equal(estimateTokens("你好"), 2);
-	assert.equal(estimateTokens("abcdefgh"), 2);
+	assert.equal(estimateTokens("你好"), 3);
+	assert.equal(estimateTokens("abcdefgh"), 3);
 	const c = clipTokens("字".repeat(1000), 100);
 	assert.equal(c.clipped, true);
-	assert.equal(c.text.length, 100);
+	assert.equal(c.text.length, 66);
 });
 
 test("prepareAttachments：看图模型收到图片；不看图的给说明；文档附摘录并截断", async () => {

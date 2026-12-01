@@ -1,4 +1,5 @@
 import type { Model } from "@earendil-works/pi-ai";
+import { reservedOutputTokens } from "./budget-meter.ts";
 import { CLI_PROVIDER_IDS } from "./cli-models/provider.ts";
 
 export const AGY_INPUT_MAX_CHARS = 60_000;
@@ -29,9 +30,9 @@ export function observeInputLimit(model: Model<string>, error: string) {
 	}
 }
 
-export function channelCapacity(model: Model<string>, reserveOutput = Math.min(model.maxTokens, 4096)) {
+export function channelCapacity(model: Model<string>, plannedOutput?: number) {
 	return {
-		tokenBudget: Math.floor(Math.min(model.contextWindow - reserveOutput, caps.get(key(model)) ?? Infinity) - WRAPPER_RESERVE),
+		tokenBudget: Math.floor(Math.min(model.contextWindow - reservedOutputTokens(model, plannedOutput), caps.get(key(model)) ?? Infinity) - WRAPPER_RESERVE),
 		charBudget: channelCapabilities(model).freshInputMaxChars ?? Infinity,
 	};
 }

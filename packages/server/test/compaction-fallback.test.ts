@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { SessionManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { boundedCompaction, explicitContextOverflow } from "../src/pi-adapter/compaction-fallback.ts";
+import { boundedCompaction, explicitContextOverflow, type CompactionProgress } from "../src/pi-adapter/compaction-fallback.ts";
 import { requestSize, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
 
 const model = (provider: string, api = "openai-completions", contextWindow = 32_000) => ({ provider, id: "summary", api, contextWindow, maxTokens: 1000, baseUrl: `mock://${provider}` }) as Model<string>;
@@ -49,6 +49,33 @@ for (const api of ["openai-completions", "openai-responses", "anthropic-messages
 	});
 }
 
+test("第 1 段暂停或失败可继续整理，原生 ACP 和无模型不可继续", async () => {
+	for (const state of ["paused", "network", "native", "no-model"] as const) {
+		const target = state === "no-model" ? undefined : state === "native"
+			? model("native-fixture", "native-fixture-acp-native") : model("primary");
+		const manager = SessionManager.inMemory();
+		const tail = manager.appendMessage(user("近期消息"));
+		const controller = new AbortController();
+		const updates: CompactionProgress[] = [];
+		const hook = getHook(boundedCompaction({ progress: p => updates.push(p) }), manager);
+		let requests = 0;
+		assert.deepEqual(await hook({ reason: "manual", signal: controller.signal, preparation: {
+			messagesToSummarize: [user("历史消息")], turnPrefixMessages: [], firstKeptEntryId: tail, tokensBefore: 500,
+		} }, { model: target, sessionManager: manager, getSystemPrompt: () => "", abort: () => {}, modelRegistry: {
+			find: () => target, hasConfiguredAuth: () => true, streamSimple: () => ({ result: async () => {
+				requests++;
+				if (state === "paused") controller.abort();
+				throw new Error("临时网络错误");
+			} }),
+		} }), { cancel: true }, state);
+		const canResume = state === "paused" || state === "network";
+		assert.equal(requests, Number(canResume), state);
+		assert.equal(updates.at(-1)?.completed, 0, state);
+		assert.equal(updates.at(-1)?.status, state === "paused" ? "interrupted" : "error", state);
+		assert.equal(updates.at(-1)?.canResume, canResume, state);
+	}
+});
+
 test("UTF-8 分批保留旧摘要和长消息，图片按模态而非 base64，超过八段仍按历史生成有限计划", () => {
 	const text = '中文😀\\"\n'.repeat(5_000);
 	const plan = summaryPlan(model("primary"), [user(text)], "停止部署；保留文件 a.ts", "保留待办");
@@ -82,7 +109,7 @@ test("长工具输出不被 SDK 摘要截断；AGY 字符约束进入分批", ()
 test("不同调用 ID 交换后摘要输入不同，巨大调用参数跨批仍带配对和顺序", () => {
 	const history = (a: string, b: string): Parameters<typeof summaryPlan>[1] => [
 		{ ...reply(""), role: "assistant", timestamp: 1, content: [
-			{ type: "toolCall", id: a, name: "write", arguments: { path: "a.ts", content: "x".repeat(50_000) + "末尾" } },
+			{ type: "toolCall", id: a, name: "write", arguments: { path: "a.ts", content: "x".repeat(120_000) + "末尾" } },
 			{ type: "toolCall", id: b, name: "write", arguments: { path: "b.ts" } },
 		] },
 		{ role: "toolResult", timestamp: 2, toolCallId: "A", toolName: "write", isError: true, content: [{ type: "text", text: "failed" }] },
@@ -94,7 +121,7 @@ test("不同调用 ID 交换后摘要输入不同，巨大调用参数跨批仍�
 	const first = frames.filter(f => f.role === "assistant" && f.toolCallId === "A");
 	assert.ok(first.length > 1);
 	assert.ok(first.every(f => f.toolName === "write" && f.messageIndex === 0 && f.blockIndex === 0));
-	assert.deepEqual(JSON.parse(first.map(f => f.text).join("")), { path: "a.ts", content: "x".repeat(50_000) + "末尾" });
+	assert.deepEqual(JSON.parse(first.map(f => f.text).join("")), { path: "a.ts", content: "x".repeat(120_000) + "末尾" });
 });
 
 function recordWrite(manager: SessionManager, path: string) {

@@ -98,7 +98,8 @@ test("群整理先归档并保留工具原文，有效体积仍大才请求摘�
  const {rt,sm,payload,tidy}=await tidyFixture("room-tidy");
  const previous=process.env.PIA_TIDY_MIN_TOKENS;
  t.after(()=>{ if(previous===undefined) delete process.env.PIA_TIDY_MIN_TOKENS; else process.env.PIA_TIDY_MIN_TOKENS=previous; });
- process.env.PIA_TIDY_MIN_TOKENS="29000";
+ // 四组近期工具结果保留，每组 16000 个汉字约 24000 tokens。
+ process.env.PIA_TIDY_MIN_TOKENS="105000";
  const calls=t.mock.method(rt,"compact",async (_instructions?: string)=>({tokensBefore:0,summary:"fixture"}));
  await tidy();
  assert.equal(calls.mock.callCount(),0);
