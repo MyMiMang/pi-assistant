@@ -9,7 +9,7 @@
  *  A) 操作这台电脑 / 助理电脑 / 渠道：失败显示「载入失败 + 重试」、重试成功；挂起显示「正在载入…」（不空白）；
  *     已加载后刷新失败保留旧内容并给非阻塞提示。
  *  B) 「助理自己的电脑」审批只在 ?settings=computer 出现，?settings=host 不再出现；三档保存后刷新仍在。
- *  C) 模型服务折叠计数 = 实际可见服务卡数（不再是 registry.length+1）；ASR 小节「声明 ≠ 启用」只留标题 Help 一处。
+ *  C) 已配置渠道计数 = 常驻导航条目数，未配置渠道不占导航；ASR 小节「声明 ≠ 启用」只留标题 Help 一处。
  *  D) 关闭态自动保存文案为「已保存草稿（未开启）」；开启计划 → ack → 确认流程仍在。
  *  E) 下载来源两个技术输入默认收进单个 details；有自定义值 / 下载失败时默认展开；390 窄屏不溢出。
  *  F) 「操作这台电脑」底部操作条不再 sticky 浮层：真实 DOM 滚动（桌面 / 390）下随内容移动、不覆盖下方提示，
@@ -293,20 +293,24 @@ try {
 		const { ctx, page } = await newPage(browser, {});
 		await open(page, "models");
 		await page.getByTestId("model-services").waitFor();
-		await page.getByTestId("service-list-toggle").click();
-		await page.getByTestId("service-grid").waitFor();
-		const cards = await page.locator('[data-testid="service-card"]').count();
-		const badge = (await page.getByTestId("model-services-toggle").locator("span.rounded-full").innerText()).trim();
-		check(`折叠计数 = 实际卡片数（${badge} / ${cards}）`, badge === String(cards), `badge=${badge} cards=${cards}`);
-		check("搜索占位同一口径", (await page.getByTestId("service-search").getAttribute("placeholder")) === `搜索 ${cards} 个模型服务…`);
-		await page.getByTestId("service-toggle-openai").click();
+		const sidebar = page.getByTestId("channel-sidebar");
+		await sidebar.waitFor();
+		const channels = await sidebar.locator('[data-testid^="service-toggle-"]').count();
+		check("已配置渠道计数等于导航条目数", await sidebar.getByText(`已配置渠道（${channels}）`, { exact: true }).isVisible());
+		check("夹具只有一个已配置渠道", channels === 1, String(channels));
+		check("未配置渠道不占导航", await sidebar.getByTestId("service-toggle-deepseek").count() === 0);
+		check("少量渠道不显示过滤框", await page.getByTestId("service-search").count() === 0);
+		await sidebar.getByTestId("service-toggle-openai").click();
+		check("选中导航有当前态", await sidebar.getByTestId("service-toggle-openai").getAttribute("aria-current") === "true");
+		check("桌面详情与导航同时可见", await sidebar.isVisible() && await page.getByTestId("channel-detail-pane").isVisible());
 		await page.getByTestId("asr-adapter-section-openai").waitFor();
 		const asr = page.getByTestId("asr-adapter-section-openai");
 		const asrText = await asr.innerText();
-		check("ASR 空态为短句「尚未添加语音模型」", asrText.includes("尚未添加语音模型"), asrText.replace(/\n/g, " "));
+		check("ASR 空态为短句「尚未添加语音识别模型」", asrText.includes("尚未添加语音识别模型"), asrText.replace(/\n/g, " "));
 		check("删掉底部重复灰字", !asrText.includes("声明只表示"));
 		check("ASR 小节只留一处 Help", (await asr.getByTestId("help").count()) === 1, String(await asr.getByTestId("help").count()));
-		check("保留协议选择", (await page.getByTestId("asr-protocol-openai").count()) === 1);
+		// 严格保留能力门禁：当前单协议夹具下 UI 不显示协议选择，不改成跳过。
+		check("保留协议选择", (await asr.getByRole("button", { name: "语音协议", exact: true }).count()) === 1);
 		check("保留模型选择/输入", (await asr.locator('[data-testid^="asr-model"]').count()) >= 1);
 		await page.screenshot({ path: join(OUT, "C-model-services.png") });
 		await ctx.close();

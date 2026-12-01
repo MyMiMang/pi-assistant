@@ -51,7 +51,8 @@ try {
 
 	// ---- 1) 模型服务页卡片：没装 → 装好没登录（照样可用）→ 登录凭据在
 	await page.goto(`${base}/?settings=models`);
-	await page.getByTestId("cli-agents-toggle").click(); // 编程工具默认折叠
+	await page.getByTestId("more-cli-fold-toggle").click();
+	await page.getByTestId("cli-nav-opencode-cli").click();
 	const card = page.getByTestId("opencode-cli-card");
 	await card.waitFor();
 	await page.getByTestId("opencode-cli-status").getByText("没装").waitFor();
@@ -74,9 +75,9 @@ try {
 	assert.match(await page.getByTestId("opencode-cli-status").innerText(), /已登录/);
 	assert.equal(await page.getByTestId("opencode-cli-hint").count(), 0);
 	await card.screenshot({ path: join(OUT, "03-card-ready.png") });
-	await page.getByTestId("service-list-toggle").click();
-	await page.getByTestId("service-grid").waitFor();
-	assert.equal(await page.locator('[data-testid=service-card][data-service="opencode-cli"]').count(), 0, "不重复成普通服务卡片");
+	await page.getByTestId("channel-sidebar").waitFor();
+	assert.equal(await page.getByTestId("cli-nav-opencode-cli").count(), 1, "本机工具只有一个入口");
+	assert.equal(await page.getByTestId("service-toggle-opencode-cli").count(), 0, "不重复成普通渠道");
 	await noOverflow(page, "桌面设置页");
 
 	// ---- 2) 模型列表：不支持工具调用的没有；名字标明来源；没有 Fast；没有 variants 的没有思考强度
@@ -124,7 +125,7 @@ try {
 	// ---- 5) 390 宽
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(`${base}/?settings=models`);
-	await page.getByTestId("cli-agents-toggle").click(); // 编程工具默认折叠
+	await page.getByTestId("cli-nav-opencode-cli").click();
 	await page.getByTestId("opencode-cli-card").waitFor();
 	await page.getByTestId("opencode-cli-status").getByText("已登录").waitFor();
 	await noOverflow(page, "390 设置页");

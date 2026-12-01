@@ -130,17 +130,17 @@ try {
 		assert.equal((await agentNow()).conversation_id, cid);
 		await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-continue.png"));
 		// Chinese history + default tools: handoff bytes exceed the window while tokens fit.
-		await j(`/api/agents/${agent.id}/messages`, "POST", { text: "继续验收：本机交接标记" + "中".repeat(60_000), conversationId: cid });
+		await j(`/api/agents/${agent.id}/messages`, "POST", { text: "继续验收：本机交接标记" + "中".repeat(20_000), conversationId: cid });
 		await wait(async () => (await agentNow()).status === "idle", "登录渠道补充中文历史");
 		const handoff = await j(`/api/agents/${agent.id}/messages?conversation=${cid}&limit=6`);
 		writeFileSync(join(out, 'handoff-source.json'), JSON.stringify(handoff.map(m => ({role:m.role,status:m.status,chars:m.content?.length,head:m.content?.slice(0,120),meta:m.meta})),null,2));
-		assert.ok(!handoff.some(m => m.role === 'user' && m.content?.includes('本机交接标记') && m.meta?.delivery === 'failed'), '60K 中文交接输入必须成功发送，不能以 delivery:failed 继续执行后续交接断言');
+		assert.ok(!handoff.some(m => m.role === 'user' && m.content?.includes('本机交接标记') && m.meta?.delivery === 'failed'), '登录中文交接输入必须成功发送，不能以 delivery:failed 继续执行后续交接断言');
 		const cliMenu = await openModelMenu(page);
 		await page.getByTestId("model-search").fill("gpt-6.1-sol");
 		await cliMenu.locator('[data-testid=model-option][data-model="codex/gpt-6.1-sol"]').first().click();
 		await wait(async () => (await agentNow()).model.provider === "codex", "切换本机 Codex");
 		await closeModelPanel(page);
-		await box.fill("本机 Codex 继续验收"); await box.press("Enter");
+		await box.fill("本机 Codex 继续验收" + "中".repeat(70_000)); await box.press("Enter");
 		await page.getByTestId("main-conversation").getByText("本机 Codex 已接手，继续验收。", { exact: true }).waitFor();
 		await wait(async () => (await agentNow()).status === "idle", "本机 Codex 完成");
 		const wire = readFileSync(wireFile, "utf8").trim().split("\n").map(line => JSON.parse(line));

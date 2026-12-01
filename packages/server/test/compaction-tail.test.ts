@@ -5,6 +5,10 @@ import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
 import { extractFileOps, planCompactionSlice, verifyCompactedContextFit } from "../src/pi-adapter/compaction-tail.ts";
 
+import { estimateMessageTokens } from "../src/pi-adapter/budget-meter.ts";
+import { channelCapacity } from "../src/pi-adapter/channel-capabilities.ts";
+import { admitTurn } from "../src/pi-adapter/preflight-admission.ts";
+
 type Message = ProjectedSessionEntry["messages"][number];
 const entry = (id: string, message: Message): ProjectedSessionEntry => ({ sourceEntry: { type:"message", id, parentId:null, timestamp:"2026-11-30T00:00:00Z", message }, messages:[message] });
 const user = (content: string): Message => ({role:"user", content, timestamp:1});
@@ -42,6 +46,42 @@ test("末条用户之后的长工具轮可继续缩尾，移出的文件事实�
  const planned=planCompactionSlice(projection,"moved",tail=>tail.length===1);
  assert.equal(planned?.firstKeptEntryId,"end");
  assert.deepEqual([...extractFileOps(raw.map(e=>e.sourceEntry),"end").editedFiles],["archived.ts","moved.ts"]);
+});
+
+test("150K 中文整理优先压低完整尾轮，60K 新输入仍可发送而不再整理", async () => {
+ const model = {...agy,provider:"openai-codex",api:"openai-codex-responses",contextWindow:150_000,maxTokens:32_768};
+ const {tokenBudget}=channelCapacity(model), limit=Math.min(20_000,Math.floor(tokenBudget*0.35));
+ const entries=[entry("u1",user("中".repeat(18_000))),entry("a1",assistant([{type:"text",text:"文".repeat(18_000)}])),entry("u2",user("中".repeat(18_000))),entry("a2",assistant([{type:"text",text:"文".repeat(18_000)}])),entry("u3",user("中".repeat(18_000))),entry("a3",assistant([{type:"text",text:"完成，保留停止部署"}]))];
+ const fits=(tail:Message[])=>verifyCompactedContextFit(model,"已整理所有任务",tail,"系统规则",[]);
+ const plan=planCompactionSlice(entries,"a1",fits,limit);
+ assert.ok(plan); assert.equal(plan.firstKeptEntryId,"a3");
+ assert.ok(plan.tail.reduce((n,m)=>n+estimateMessageTokens(m),0)<=limit);
+ assert.ok(fits([...plan.tail,user("中".repeat(60_000))]));
+ assert.equal(plan.moved.length,4);
+ let compactCalls=0;
+ const session={model,sessionId:"chinese-tail",state:{tools:[]},systemPrompt:"系统规则",getActiveToolNames:()=>[],
+  sessionManager:{buildSessionProjection:()=>({messages:[{role:"compactionSummary",summary:"已整理所有任务",tokensBefore:100_000,timestamp:1},...plan.tail]})},
+  compact:async()=>{compactCalls++;throw new Error("Nothing to compact (session too small)");}} as unknown as Parameters<typeof admitTurn>[0];
+ assert.equal(await admitTurn(session,{text:"中".repeat(60_000)},()=>false),true); assert.equal(compactCalls,0);
+});
+
+test("软上限不能拒绝不可分的大消息；未完成的新用户输入不得移入摘要", () => {
+ const entries=[entry("u",user("中".repeat(20_000))),entry("a",assistant([{type:"text",text:"文".repeat(20_000)}]))];
+ const first=planCompactionSlice(entries,"u",()=>true,20_000);
+ assert.equal(first?.firstKeptEntryId,"a");
+ assert.equal(first?.tail.reduce((n,m)=>n+estimateMessageTokens(m),0),estimateMessageTokens(entries[1].messages[0]));
+ const pending=[...entries,entry("pending",user("新".repeat(30_000)))];
+ const plan=planCompactionSlice(pending,"u",tail=>tail.length===1,20_000);
+ assert.equal(plan?.firstKeptEntryId,"pending");
+ assert.equal(planCompactionSlice(pending,"u",()=>false,20_000),undefined);
+});
+
+test("软上限推进完成尾轮时也不拆跨切点工具配对", () => {
+ const call=entry("call",assistant([{type:"toolCall",id:"x",name:"read",arguments:{}}]));
+ const result=entry("result",{role:"toolResult",toolCallId:"x",toolName:"read",timestamp:4,isError:false,content:[{type:"text",text:"中".repeat(20_000)}]});
+ const entries=[entry("u",user("任务")),call,entry("mid",assistant([{type:"text",text:"处理中"}])),result,entry("end",assistant([{type:"text",text:"完成"}]))];
+ const plan=planCompactionSlice(entries,"u",()=>true,20_000);
+ assert.equal(plan?.firstKeptEntryId,"end"); assert.ok(plan?.moved.includes(call.messages[0])); assert.ok(plan?.moved.includes(result.messages[0]));
 });
 
 test("AGY 容量包含每张图片占位及块间换行", () => {

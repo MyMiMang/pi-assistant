@@ -21,7 +21,7 @@ export function verifyCompactedContextFit(model: Model<string>, summary: string,
 }
 
 /** Cuts cannot split a tool group, even when results are separated by other entries. */
-export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], firstKeptEntryId: string, fits: (tail: Message[], movedEntries: readonly ProjectedSessionEntry[], tailEntries: readonly ProjectedSessionEntry[]) => boolean) {
+export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], firstKeptEntryId: string, fits: (tail: Message[], movedEntries: readonly ProjectedSessionEntry[], tailEntries: readonly ProjectedSessionEntry[]) => boolean, tailTokenLimit = Infinity) {
 	const start = entries.findIndex(e => e.sourceEntry.id === firstKeptEntryId);
 	if (start < 0) return;
 	const groups = new Map<string, [number, number]>();
@@ -31,15 +31,25 @@ export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], f
 		if (m.role === "assistant") for (const b of m.content) if (b.type === "toolCall") mark(b.id, i);
 	}));
 	const lastUser = entries.findLastIndex(e => e.sourceEntry.type === "message" && e.messages.some(m => m.role === "user"));
-	const lastCut = lastUser >= start ? lastUser : entries.length - 1;
+	const last = entries.at(-1)?.messages.at(-1);
+	const completedTurn = last?.role === "assistant" && last.stopReason === "stop" && !last.content.some(b => b.type === "toolCall");
+	const lastCut = Number.isFinite(tailTokenLimit) && completedTurn ? entries.length - 1 : lastUser >= start ? lastUser : entries.length - 1;
+	let fallback: { firstKeptEntryId: string; tail: Message[]; moved: Message[]; tailEntries: readonly ProjectedSessionEntry[]; movedEntries: readonly ProjectedSessionEntry[] } | undefined;
 	for (let i = start; i <= lastCut; i++) {
 		const first = entries[i].messages[0];
 		if (first?.role !== "user" && first?.role !== "assistant") continue;
 		if ([...groups.values()].some(([lo, hi]) => lo < i && hi >= i)) continue;
 		const tailEntries = entries.slice(i), movedEntries = entries.slice(start, i);
 		const tail = tailEntries.flatMap(e => e.messages);
-		if (fits(tail, movedEntries, tailEntries)) return { firstKeptEntryId: entries[i].sourceEntry.id, tail, moved: movedEntries.flatMap(e => e.messages), tailEntries, movedEntries };
+		if (!fits(tail, movedEntries, tailEntries)) continue;
+		const slice = { firstKeptEntryId: entries[i].sourceEntry.id, tail, moved: movedEntries.flatMap(e => e.messages), tailEntries, movedEntries };
+		// For a completed turn with an oversized final reply, retain the shortest safe
+		// tail rather than the SDK's near-full first candidate. Pending input stays kept.
+		fallback = slice;
+		if (tail.reduce((n, m) => n + estimateMessageTokens(m), 0) <= tailTokenLimit) return slice;
 	}
+	// A huge indivisible message may exceed the soft target, never the hard wire budget.
+	return fallback;
 }
 
 /** Only record completed, unambiguous file operations; read originals even if context_edit hides them. */

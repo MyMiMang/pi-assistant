@@ -54,6 +54,19 @@ async function waitFor(fn, ms = 15_000) {
 // 下面的步骤都作用在本轮的 page 上：保留 `infoTab("资料")` / `taskTab("routines")` 这种短写法。
 const infoTab = async (name) => { await openInfoPane(page); await selectInfoTab(page, name); };
 const taskTab = (name) => selectTaskTab(page, name);
+// 复用 UX v2 专项的服务端起点模板；矩阵独立运行也有真实持久化 DIY，不依赖前序步骤。
+const themeLibrary = async () => { const r = await fetch(`${BASE}/api/themes`); if (!r.ok) throw new Error(`主题库 ${r.status}`); return (await r.json()).themes; };
+async function themeVariants() {
+	const id = "e2e-matrix-diy";
+	if (!(await themeLibrary()).some((m) => m.id === id)) {
+		const schema = await (await fetch(`${BASE}/api/themes/schema`)).json();
+		const manifest = { ...schema.starterTemplate, id, name: "矩阵 DIY" };
+		manifest.modes.light["--bg"] = "#eef6ff"; manifest.modes.dark["--bg"] = "#101827";
+		const r = await fetch(`${BASE}/api/themes`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ manifest }) });
+		if (!r.ok) throw new Error(`创建矩阵主题失败：${await r.text()}`);
+	}
+	return ["default", `custom-${id}`].flatMap((skin) => ["light", "dark"].map((mode) => [skin, mode]));
+}
 const results = [];
 let AGENT = "";
 async function step(name, fn) {
@@ -464,30 +477,33 @@ await step("设置窗口固定尺寸：切换所有标签，窗口/标签栏/每
 	}
 });
 
-await step("外观：4 套主题 + 浅色/深色/跟随系统 + 强调色，按设备持久化", async () => {
-	const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", locale: "zh-CN" });
-	const p = await c.newPage();
-	await p.goto(`${BASE}/?settings=appearance`);
-	await p.getByRole("button", { name: "跟随系统" }).waitFor();
-	const radios = p.getByRole("radio");
-	if ((await radios.count()) < 4) throw new Error("应至少有 4 套主题");
-	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== "warm") throw new Error("默认主题应为 warm");
+await step("外观：唯一 default 主题 + 浅色/深色/跟随系统 + 强调色，按设备持久化", async () => {
+	const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", locale: "zh-CN" }), p = await c.newPage();
+	await p.goto(`${BASE}/?settings=appearance`); await p.getByRole("button", { name: "跟随系统" }).waitFor();
+	const builtins = await p.locator('[data-theme-id]:not([data-theme-id^="custom-"])').evaluateAll((els) => els.map((e) => e.dataset.themeId));
+	if (JSON.stringify(builtins) !== '["default"]') throw new Error(`内置主题必须只有 default：${builtins}`);
+	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== "default") throw new Error("默认主题应为 default");
 	await p.waitForTimeout(400);
 	await p.screenshot({ path: join(SHOTS, "16-settings-appearance.png") });
-	await p.getByRole("radio", { name: "暖纸" }).click();
-	await p.getByRole("button", { name: "深色", exact: true }).click();
-	await p.getByLabel("#4f6b5a").click();
+	await p.locator('[data-theme-id="default"]').click();
+	for (const [mode, bg] of [["light", "rgb(255, 255, 255)"], ["dark", "rgb(0, 0, 0)"]]) {
+		await p.getByTestId(`appearance-mode-${mode}`).click(); await p.reload();
+		await p.waitForFunction(({ mode, bg }) => document.documentElement.dataset.mode === mode && getComputedStyle(document.body).backgroundColor === bg, { mode, bg });
+	}
+	await p.getByLabel("#2563eb", { exact: true }).click();
 	await p.waitForTimeout(300);
-	await p.screenshot({ path: join(SHOTS, "16b-settings-appearance-warm-dark.png") });
+	await p.screenshot({ path: join(SHOTS, "16b-settings-appearance-default-dark.png") });
 	await p.goto(BASE);
 	await p.locator("main textarea").waitFor();
 	const st = await p.evaluate(() => ({ skin: document.documentElement.dataset.skin, mode: document.documentElement.dataset.mode, dark: document.documentElement.classList.contains("dark"), accent: document.documentElement.style.getPropertyValue("--user-acc") }));
-	if (st.skin !== "warm" || st.mode !== "dark" || !st.dark || st.accent !== "#4f6b5a") throw new Error(`未持久化：${JSON.stringify(st)}`);
+	if (st.skin !== "default" || st.mode !== "dark" || !st.dark || st.accent !== "#2563eb") throw new Error(`未持久化：${JSON.stringify(st)}`);
 	// 跟随系统：系统为浅色时应为浅色
-	await p.evaluate(() => localStorage.setItem("pia.theme", "system"));
+	await p.goto(`${BASE}/?settings=appearance`); await p.getByTestId("appearance-mode-system").click();
 	await p.reload();
-	await p.locator("main textarea").waitFor();
-	if (await p.evaluate(() => document.documentElement.dataset.mode !== "light")) throw new Error("跟随系统未生效");
+	await p.getByTestId("appearance-mode-system").waitFor();
+	await p.waitForFunction(() => document.documentElement.dataset.mode === "light");
+	await p.emulateMedia({ colorScheme: "dark" }); await p.waitForFunction(() => document.documentElement.dataset.mode === "dark");
+	if (await p.evaluate(() => localStorage.getItem("pia.theme") !== "system" || localStorage.getItem("pia.accent") !== "#2563eb")) throw new Error("系统模式或强调色未持久化");
 	await c.close();
 });
 await step("外观 DIY：AI 生成/继续改/保存/另存 + 导入校验 + 全应用预览 + 取消恢复 + 390", async () => {
@@ -499,96 +515,91 @@ await step("外观 DIY：AI 生成/继续改/保存/另存 + 导入校验 + 全�
 	}
 	const REQUIRED = { "--bg": "#fffdf8", "--side": "#f6f1e6", "--panel": "#f6f1e6", "--card": "#ffffff", "--fg": "#2a251f", "--mut": "#5f564b", "--mut2": "#9a8f80", "--line": "#e4dccd", "--line-strong": "#cfc4b1", "--hover": "#ebe4d6", "--active": "#e6dccb", "--user-bg": "#ece4d4", "--user-fg": "#2a251f", "--acc": "#8fd3c1", "--acc-fg": "#123123", "--acc-soft": "rgba(143,211,193,.12)", "--ok": "#5f8a5a", "--warn": "#c08a2c", "--z-light": "#ffffff", "--z-dark": "#2a251f" };
 	const mk = (id, name) => ({ manifestVersion: 1, id, name, modes: { light: { ...REQUIRED }, dark: { ...REQUIRED, "--bg": "#141218", "--fg": "#f3eee6", "--z-light": "#f3eee6", "--z-dark": "#141218" } }, createdAt: "2026-10-22T00:00:00.000Z", updatedAt: "2026-10-22T00:00:00.000Z" });
-	const importFile = (p, obj) => p.getByTestId("theme-import-input").setInputFiles({ name: "t.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(obj)) });
+	const importFile = async (p, obj) => {
+		await p.getByTestId("theme-studio-tab-json").click(); await p.getByTestId("theme-import-input").setInputFiles({ name: "t.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(obj)) });
+		await p.waitForFunction((raw) => document.querySelector('[data-testid="theme-json-editor"]')?.value === raw, JSON.stringify(obj));
+	};
 
 	const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", locale: "zh-CN" });
 	const p = await c.newPage();
 	await p.goto(`${BASE}/?settings=appearance`);
 	await p.getByTestId("open-theme-designer").waitFor();
-	const before = await p.evaluate(() => document.documentElement.dataset.skin);
-
-	// 主入口打开设计面板；已接真实后端（Mock 模型）→ AI 生成进入全应用临时预览，但不写 localStorage
+	const before = await p.evaluate(() => document.documentElement.dataset.skin), initialLibrary = await themeLibrary();
+	const stored = () => p.evaluate(() => JSON.stringify(["pia.skin", "pia.theme", "pia.accent", "pia.customThemes"].map((k) => localStorage.getItem(k))));
+	const baselineStored = await stored();
+	const save = async (method, id = "", button = "theme-apply") => {
+		const [r] = await Promise.all([p.waitForResponse((r) => new URL(r.url()).pathname === `/api/themes${id ? `/${id}` : ""}` && r.request().method() === method), p.getByTestId(button).click()]);
+		if (!r.ok()) throw new Error(`保存主题失败：${await r.text()}`);
+		await p.getByTestId("theme-designer").waitFor({ state: "detached" });
+		const library = await (await fetch(`${BASE}/api/themes`)).json();
+		if (!library.themesDir.startsWith(`${DATA}/`)) throw new Error("主题必须落在临时目录");
+		for (const m of library.themes) if (JSON.stringify(JSON.parse(readFileSync(join(library.themesDir, `${m.id}.json`), "utf8"))) !== JSON.stringify(m)) throw new Error(`主题落盘不一致：${m.id}`);
+	};
+	const generate = async () => {
+		const [r] = await Promise.all([p.waitForResponse((r) => new URL(r.url()).pathname === "/api/themes/draft" && r.request().method() === "POST", { timeout: 60000 }), p.getByTestId("theme-generate").click()]);
+		const result = await r.json(); if (!r.ok() || !result.ok) throw new Error(`AI 生成失败：${JSON.stringify(result)}`);
+		await p.waitForFunction((id) => document.documentElement.dataset.skin === `custom-${id}`, result.manifest.id);
+		await p.waitForFunction(() => !document.querySelector('[data-testid="theme-generate"]').disabled);
+	};
+	// 复用 UX v2 的显式 AI 页签、真实 HTTP 完成信号与非破坏预览断言。
 	await p.getByTestId("open-theme-designer").click();
-	await p.getByTestId("theme-prompt").fill("奶油底色加淡紫点缀，圆角小一点");
-	await p.getByTestId("theme-generate").click();
-	await p.getByTestId("theme-apply").waitFor({ timeout: 60000 });
+	await p.getByTestId("theme-studio-tab-ai").click(); await p.getByTestId("theme-prompt").fill("奶油底色加淡紫点缀，圆角小一点");
+	await generate();
 	const aiSkin = await p.evaluate(() => document.documentElement.dataset.skin);
 	if (!aiSkin.startsWith("custom-")) throw new Error(`AI 生成后应进入预览：${aiSkin}`);
 	if ((await p.evaluate(() => localStorage.getItem("pia.skin"))) === aiSkin) throw new Error("AI 预览不应写 localStorage");
 	// 继续修改：仍保持预览
-	await p.getByTestId("theme-generate").click();
-	await p.getByTestId("theme-apply").waitFor({ timeout: 60000 });
+	await generate();
+	if (await stored() !== baselineStored) throw new Error("继续预览改变已保存外观");
 	// 取消：完整恢复（AI 预览不落库）
 	await p.getByTestId("theme-cancel").click();
 	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== before) throw new Error("取消应恢复原主题");
-	if ((await p.evaluate(() => JSON.parse(localStorage.getItem("pia.customThemes") || "[]").length)) !== 0) throw new Error("取消后不应留下 AI 主题");
-
-	// AI 生成 → 应用并保存 → 出现「我的主题」卡片
-	await p.getByTestId("open-theme-designer").click();
-	await p.getByTestId("theme-prompt").fill("薄荷清爽一点");
-	await p.getByTestId("theme-generate").click();
-	await p.getByTestId("theme-apply").waitFor({ timeout: 60000 });
-	await p.getByTestId("theme-apply").click();
-	await p.getByTestId("theme-designer").waitFor({ state: "detached" });
-	const aiIds = await p.evaluate(() => JSON.parse(localStorage.getItem("pia.customThemes") || "[]").map((m) => m.id));
+	if (await stored() !== baselineStored || JSON.stringify(await themeLibrary()) !== JSON.stringify(initialLibrary)) throw new Error("取消后外观或服务端主题库被改变");
+	await p.getByTestId("open-theme-designer").click(); // AI 生成并 POST 保存
+	await p.getByTestId("theme-studio-tab-ai").click(); await p.getByTestId("theme-prompt").fill("薄荷清爽一点");
+	await generate(); await save("POST");
+	const aiIds = (await themeLibrary()).filter((m) => !initialLibrary.some((old) => old.id === m.id)).map((m) => m.id);
 	if (aiIds.length !== 1) throw new Error(`AI 保存应产生 1 条自定义主题：${JSON.stringify(aiIds)}`);
 	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== `custom-${aiIds[0]}`) throw new Error("保存后应切到 AI 主题");
 	await p.getByTestId(`edit-${aiIds[0]}`).waitFor();
-
-	// 「编辑 / 用 AI 改」：继续改已保存主题 → 保存回同一 id（不新增）
-	await p.getByTestId(`edit-${aiIds[0]}`).click();
-	await p.getByTestId("theme-prompt").fill("再暖一点，奶油紫");
-	await p.getByTestId("theme-generate").click();
-	await p.getByTestId("theme-apply").waitFor({ timeout: 60000 });
-	await p.getByTestId("theme-apply").click();
-	await p.getByTestId("theme-designer").waitFor({ state: "detached" });
-	const afterEdit = await p.evaluate(() => JSON.parse(localStorage.getItem("pia.customThemes") || "[]").map((m) => m.id));
+	await p.getByTestId(`edit-${aiIds[0]}`).click(); // PUT 更新同一主题
+	await p.getByTestId("theme-studio-tab-ai").click(); await p.getByTestId("theme-prompt").fill("再暖一点，奶油紫");
+	await generate(); await save("PUT", aiIds[0]);
+	const afterEdit = (await themeLibrary()).filter((m) => !initialLibrary.some((old) => old.id === m.id)).map((m) => m.id);
 	if (afterEdit.length !== 1 || afterEdit[0] !== aiIds[0]) throw new Error(`AI 继续修改应更新同一主题：${JSON.stringify(afterEdit)}`);
-
-	// 恶意 JSON：报错、不改变当前主题
-	await p.getByTestId("open-theme-designer").click();
+	await p.getByTestId("open-theme-designer").click(); // 恶意 JSON 必须拒绝
 	await importFile(p, { manifestVersion: 1, id: "../etc/passwd", name: "x", modes: { light: { "--bg": "url(https://evil/x.png)" }, dark: {} } });
 	await p.getByTestId("theme-errors").waitFor();
+	if (!(await p.getByTestId("theme-apply").isDisabled())) throw new Error("坏 JSON 必须禁用保存");
 	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== `custom-${aiIds[0]}`) throw new Error("坏 JSON 不应改变当前主题");
 
-	// 合法 JSON：进入全应用临时预览，但不写 localStorage
+	// 导入只更新草稿；显式全屏预览才套用，不写设备外观或主题库。
+	const savedBeforeImport = await stored(), libraryBeforeImport = JSON.stringify(await themeLibrary());
 	await importFile(p, mk("11111111-2222-3333-4444-555555555555", "测试奶油"));
-	await p.getByTestId("theme-apply").waitFor();
+	await p.getByTestId("theme-errors").waitFor({ state: "hidden" });
+	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== `custom-${aiIds[0]}`) throw new Error("导入不能自动套用");
+	await p.getByTestId("theme-full-preview").click(); await p.getByTestId("theme-preview-banner").waitFor();
 	const previewSkin = await p.evaluate(() => document.documentElement.dataset.skin);
 	if (previewSkin !== "custom-11111111-2222-3333-4444-555555555555") throw new Error(`预览 skin 不对：${previewSkin}`);
-	if ((await p.evaluate(() => localStorage.getItem("pia.skin"))) === previewSkin) throw new Error("预览不应写 localStorage");
-
-	// 取消：完整恢复
-	await p.getByTestId("theme-cancel").click();
+	if (await stored() !== savedBeforeImport || JSON.stringify(await themeLibrary()) !== libraryBeforeImport) throw new Error("预览不应写设备外观或服务端主题库");
+	await p.getByTestId("theme-cancel").click(); // 取消完整恢复
 	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== `custom-${aiIds[0]}`) throw new Error("取消应恢复原主题");
-
-	// 再导入并「应用并保存」
-	await p.getByTestId("open-theme-designer").click();
-	await importFile(p, mk("11111111-2222-3333-4444-555555555555", "测试奶油"));
-	await p.getByTestId("theme-apply").click();
-	await p.getByTestId("theme-designer").waitFor({ state: "detached" });
+	await p.getByTestId("open-theme-designer").click(); // 再导入并保存
+	await importFile(p, mk("11111111-2222-3333-4444-555555555555", "测试奶油")); await save("POST");
 	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== "custom-11111111-2222-3333-4444-555555555555") throw new Error("保存后应切到自定义主题");
 	await p.getByTestId("edit-11111111-2222-3333-4444-555555555555").waitFor();
-
-	// 刷新后仍生效（注册表在 store 初始化前安装）
-	await p.reload();
-	await p.getByTestId("open-theme-designer").waitFor();
-	if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== "custom-11111111-2222-3333-4444-555555555555") throw new Error("刷新后自定义主题丢失");
-
-	// 编辑 → 另存为新主题 → 新 id、原主题保留
-	await p.getByTestId("edit-11111111-2222-3333-4444-555555555555").click();
+	await p.reload(); // 服务端主题库异步加载后恢复当前 DIY
+	await p.waitForFunction(() => document.documentElement.dataset.skin === "custom-11111111-2222-3333-4444-555555555555");
+	await p.getByTestId("edit-11111111-2222-3333-4444-555555555555").click(); // 另存保留原主题
 	await importFile(p, mk("11111111-2222-3333-4444-555555555555", "测试奶油"));
-	await p.getByTestId("theme-save-as").click();
-	await p.getByTestId("theme-designer").waitFor({ state: "detached" });
-	const ids = await p.evaluate(() => JSON.parse(localStorage.getItem("pia.customThemes") || "[]").map((m) => m.id));
+	await save("POST", "", "theme-save-as");
+	const ids = (await themeLibrary()).filter((m) => !initialLibrary.some((old) => old.id === m.id)).map((m) => m.id);
 	if (ids.length !== 3 || new Set(ids).size !== 3) throw new Error(`另存为新主题应产生新 id：${JSON.stringify(ids)}`);
 	const activeId = (await p.evaluate(() => document.documentElement.dataset.skin)).replace("custom-", "");
 	if (!ids.includes(activeId)) throw new Error("另存后应切到新主题");
-
-	// 390 宽度下面板可用、不横向溢出
-	await p.setViewportSize({ width: 390, height: 780 });
+	await p.setViewportSize({ width: 390, height: 780 }); // 手机工作台不溢出
 	await p.getByTestId("open-theme-designer").click();
-	await p.getByTestId("theme-prompt").waitFor();
+	await p.getByTestId("theme-studio-tab-ai").click(); await p.getByTestId("theme-prompt").waitFor();
 	const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 	if (overflow > 2) throw new Error(`390 下面板横向溢出 ${overflow}px`);
 	await p.screenshot({ path: join(SHOTS, "16c-theme-designer-390.png") });
@@ -914,11 +925,10 @@ await step("Phase 2：多对话（新对话 → 切回旧对话历史仍在）",
 	await page.locator("main").getByText("我喜欢简洁的回答").first().waitFor();
 });
 
-await step("四套主题截图（桌面浅色/深色 + 手机）", async () => {
+await step("default 与 DIY 主题截图（桌面与手机各浅色/深色）", async () => { await fetch(`${BASE}/api/agents/${AGENT}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "统计工作区文件" }) }); await waitFor(async () => (await (await fetch(`${BASE}/api/agents/${AGENT}/messages`)).json()).some((m) => m.content?.includes("命令执行完成")));
 	mkdirSync(join(SHOTS, "themes"), { recursive: true });
-	for (const skin of ["glass", "warm", "pixel", "noir"]) {
-		for (const [mode, vp] of [["light", { width: 1440, height: 900 }], ["dark", { width: 1440, height: 900 }], ["mobile", { width: 390, height: 844 }]]) {
-			const m = mode === "mobile" ? (skin === "noir" ? "dark" : "light") : mode;
+	for (const [skin, m] of await themeVariants()) {
+		for (const [mode, vp] of [["desktop", { width: 1440, height: 900 }], ["mobile", { width: 390, height: 844 }]]) {
 			const c = await browser.newContext({ viewport: vp, deviceScaleFactor: mode === "mobile" ? 2 : 1, colorScheme: m, locale: "zh-CN", isMobile: mode === "mobile", hasTouch: mode === "mobile" });
 			await c.addInitScript(([s, t]) => {
 				localStorage.setItem("pia.skin", s);
@@ -926,74 +936,68 @@ await step("四套主题截图（桌面浅色/深色 + 手机）", async () => {
 				localStorage.removeItem("pia.accent");
 			}, [skin, m]);
 			const p = await c.newPage();
-			await p.goto(`${BASE}/?agent=${AGENT}`);
+			await p.goto(`${BASE}/?agent=${AGENT}&settings=appearance`); await p.locator(`[data-theme-id="${skin}"]`).click(); await p.getByTestId(`appearance-mode-${m}`).click(); await p.goto(`${BASE}/?agent=${AGENT}`);
 			await p.locator("main textarea").waitFor();
 			await p.locator("main").getByText("命令执行完成").last().waitFor();
-			if ((await p.evaluate(() => document.documentElement.dataset.skin)) !== skin) throw new Error(`主题未生效：${skin}`);
+			await p.waitForFunction(([skin, mode]) => document.documentElement.dataset.skin === skin && document.documentElement.dataset.mode === mode, [skin, m]);
 			await p.waitForTimeout(700);
-			await p.screenshot({ path: join(SHOTS, "themes", `${skin}-${mode === "mobile" ? "mobile" : `desktop-${mode}`}.png`) });
+			await p.screenshot({ path: join(SHOTS, "themes", `${skin}-${mode}-${m}.png`) });
 			await c.close();
 		}
 	}
 });
 
-await step("自定义模型服务（中转站）：自动获取模型 → 保存 → 测试连接 → 用它聊天 → 编辑 → 删除", async () => {
+await step("自定义模型服务（中转站）：两步向导 → 连接请求头 → 自动获取模型 → 测试连接 → 用它聊天 → 编辑 → 删除", async () => {
 	const relay = await startMockOpenAI({ key: "sk-relay-test", requiredHeader: ["x-relay-team", "e2e"] });
 	let c;
 	try {
 		c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", locale: "zh-CN" });
 		const p = await c.newPage();
 		await p.goto(`${BASE}/?settings=models`);
-		await p.getByTestId("add-service-open").click();
-		await p.getByTestId("add-service").waitFor();
-		await p.getByTestId("add-service-kind").click();
-		await p.getByRole("option", { name: /自定义/ }).click();
-		const f = p.getByTestId("custom-provider-form");
-		await f.waitFor();
-		await f.getByPlaceholder("例如：我的中转站").fill("我的中转站");
-		await f.getByLabel("API 类型").selectOption("openai-completions");
-		await f.getByPlaceholder("https://api.example.com/v1").fill(relay.url);
-		await f.getByPlaceholder("sk-…").fill("sk-relay-test");
-		await f.getByRole("button", { name: "添加", exact: true }).first().click();
-		await f.getByPlaceholder("Header 名称").fill("x-relay-team");
-		await f.getByPlaceholder("值").fill("e2e");
-		await f.getByRole("button", { name: "自动获取" }).click();
-		await f.getByText("获取到 2 个模型").waitFor();
-		await f.getByRole("button", { name: "relay-chat", exact: true }).click();
-		await f.getByPlaceholder("手动输入模型 ID，回车添加").fill("relay-manual");
-		await f.getByPlaceholder("手动输入模型 ID，回车添加").press("Enter");
-		await f.getByRole("button", { name: "保存", exact: true }).click();
+		await p.getByTestId("add-service-open").click(); await p.getByTestId("add-custom-relay").click();
+		await p.getByTestId("custom-wizard-step1").waitFor();
+		await p.getByTestId("wizard-name").fill("我的中转站"); await p.getByTestId("wizard-url").fill(relay.url);
+		await p.getByTestId("wizard-key").fill("sk-relay-test");
+		// Header 必填的网关先手动建渠道，再在连接页保存 Header，之后真实获取目录（不放宽 Mock 鉴权）。
+		await p.getByTestId("wizard-manual").click(); await p.getByTestId("custom-wizard-step2").waitFor();
+		await p.getByTestId("wizard-paste-input").fill("relay-manual"); await p.getByTestId("wizard-finish").click();
 		await p.getByTestId("add-service").waitFor({ state: "detached" });
 		const cid = (await (await fetch(`${BASE}/api/models/custom`)).json()).providers.find(p => p.baseUrl === relay.url).id;
-		const card = p.locator(`[data-testid=service-card][data-service="${cid}"]`);
-		await card.getByText("我的中转站").first().waitFor();
-		await card.getByTestId(`service-toggle-${cid}`).click();
-		const det = card.getByTestId(`relay-detail-${cid}`);
-		await det.waitFor();
+		await p.getByTestId(`service-toggle-${cid}`).click();
+		const det = p.getByTestId("relay-detail"); await det.waitFor();
+		if (await det.getByRole("tab").count() !== 2) throw new Error("渠道详情必须只有两页签");
+		await det.getByTestId("channel-tab-connection").click();
+		await det.getByTestId("relay-advanced-fold-toggle").click(); await det.getByRole("button", { name: "添加请求头" }).click();
+		await det.getByPlaceholder("Header 名称").fill("x-relay-team"); await det.getByPlaceholder("Header 值").fill("e2e");
+		const [saved] = await Promise.all([p.waitForResponse((r) => r.url().endsWith(`/api/models/custom/${cid}`) && r.request().method() === "PUT"), det.getByTestId("relay-connection-save").click()]);
+		if (!saved.ok()) throw new Error(`保存连接失败：${await saved.text()}`); await det.getByPlaceholder("已保存，留空不改").waitFor();
+		await det.getByTestId("channel-tab-models").click(); await det.getByTestId("relay-add-open").click();
+		const catalog = p.getByTestId("relay-fetched"); await catalog.getByText("relay-chat", { exact: true }).waitFor();
+		if (await catalog.getByTestId("relay-add-directory-row").count() !== 2) throw new Error("目录应有 2 个模型");
+		await catalog.locator('[data-model="relay-chat"]').getByRole("checkbox").check(); await p.getByTestId("relay-add-save").click();
+		if (!relay.seen.some((r) => r.url === "/v1/models" && r.headers["x-relay-team"] === "e2e")) throw new Error("获取目录缺少自定义请求头");
 		const row = (id) => det.locator(`[data-testid=service-model][data-model="${id}"]`);
 		// 每个模型显示上下文 / 最大输出：relay-chat 由模型列表接口识别（64K），手动加的 relay-manual 用默认（256K / 128K）
-		const lt = async (id) => (await row(id).getByTestId("relay-model-toggle").innerText()).replace(/\s+/g, " ");
+		const lt = async (id) => (await row(id).getByTestId(`model-limits-${id}`).innerText()).replace(/\s+/g, " ");
 		await row("relay-chat").waitFor();
-		if (!(await lt("relay-chat")).includes("64K 上下文 · 4K 输出")) throw new Error(`relay-chat 上下文没识别出来：${await lt("relay-chat")}`);
-		if (!(await lt("relay-manual")).includes("256K 上下文 · 128K 输出")) throw new Error(`默认不是 256K / 128K：${await lt("relay-manual")}`);
+		if (!(await lt("relay-chat")).includes("64K / 4K")) throw new Error(`relay-chat 上下文没识别出来：${await lt("relay-chat")}`);
+		if (!(await lt("relay-manual")).includes("256K / 128K")) throw new Error(`默认不是 256K / 128K：${await lt("relay-manual")}`);
 		// 展开模型编辑：带单位输入（1m）+ 预设（16K），保存后来源变“手动”
-		await row("relay-manual").getByTestId("relay-model-toggle").click();
-		const ed = row("relay-manual").getByTestId("relay-model-editor");
-		await ed.getByTestId("ctx-input").fill("1m");
-		await ed.getByTestId("ctx-input").press("Enter");
+		await row("relay-manual").getByTestId("model-limits-relay-manual").click();
+		const ed = row("relay-manual").getByTestId("limits-inline-panel");
+		await ed.getByTestId("ctx-input").fill("1m"); await ed.getByTestId("ctx-input").press("Enter");
 		await ed.getByTestId("out-input").locator("xpath=..").getByRole("button", { name: "16K", exact: true }).click();
-		await ed.getByTestId("relay-model-save").click();
-		await ed.waitFor({ state: "detached" });
-		await p.waitForFunction(async (u) => { const j = await (await fetch(u)).json(); const m = j.providers[0].models.find((x) => x.id === "relay-manual"); return m?.contextWindow >= 1_000_000 && m?.maxTokens === 16384; }, `${BASE}/api/models/custom`, { timeout: 10_000 }).catch(() => {});
-		if (!(await lt("relay-manual")).includes("1M 上下文 · 16K 输出")) throw new Error(`编辑没生效：${await lt("relay-manual")}`);
-		await card.getByTestId(`service-test-run-${cid}`).click();
-		await card.getByTestId(`service-test-result-${cid}`).getByText(/连接成功/).waitFor();
+		await ed.getByTestId("limits-save").click(); await ed.waitFor({ state: "detached" });
+		await p.waitForFunction(async ({ u, cid }) => { const j = await (await fetch(u)).json(); const m = j.providers.find((p) => p.id === cid)?.models.find((x) => x.id === "relay-manual"); return m?.contextWindow >= 1_000_000 && m?.maxTokens === 16384; }, { u: `${BASE}/api/models/custom`, cid }, { timeout: 10_000 });
+		if (!(await lt("relay-manual")).includes("1M / 16K")) throw new Error(`编辑没生效：${await lt("relay-manual")}`);
+		await det.getByTestId(`service-test-run-${cid}`).click();
+		await det.getByTestId(`service-test-result-${cid}`).getByText(/连接正常/).waitFor();
 		// 很长的模型 ID 在各种宽度下：模型名一定看得见（截断而不是被挤没），整行不溢出
 		const longIds = ["deepseek-ai/DeepSeek-V4.1-Flash-Vision-Experimental-2026-10-01-extra-long-suffix", "accounts/fireworks/models/qwen3p8-2p4t-a95b-instruct-preview"];
 		for (const id of longIds) {
-			await det.getByTestId("relay-add-open").click(); await det.getByTestId("relay-add-manual").click();
-			await det.getByTestId("relay-add-input").fill(id);
-			await det.getByTestId("relay-add-save").click();
+			await det.getByTestId("relay-add-open").click(); await p.getByTestId("relay-add-manual").click();
+			await p.getByTestId("relay-add-input").fill(id);
+			await p.getByTestId("relay-add-save").click();
 			await row(id).waitFor();
 		}
 		for (const w of [1440, 1024, 760, 390]) {
@@ -1004,7 +1008,7 @@ await step("自定义模型服务（中转站）：自动获取模型 → 保存
 				const out = [];
 				if (list.scrollWidth > list.clientWidth + 1) out.push("列表横向溢出");
 				for (const r of list.querySelectorAll("[data-testid=service-model]")) {
-					const n = r.querySelector("[data-testid=relay-model-toggle] > span").getBoundingClientRect();
+					const n = r.querySelector("span[title]").getBoundingClientRect();
 					if (n.width < 60 || n.height < 10) out.push(`${r.dataset.model} 名字宽 ${n.width}`);
 					if (n.right > lr.right + 1 || r.getBoundingClientRect().right > lr.right + 1) out.push(`${r.dataset.model} 超出`);
 				}
@@ -1016,8 +1020,7 @@ await step("自定义模型服务（中转站）：自动获取模型 → 保存
 		}
 		await p.setViewportSize({ width: 1440, height: 900 });
 		for (const id of longIds) {
-			await row(id).getByTestId("relay-model-toggle").click();
-			await row(id).getByTestId("relay-model-remove").click();
+			await row(id).getByTestId(`model-remove-${id}`).click();
 			await row(id).waitFor({ state: "detached" });
 		}
 		await p.waitForTimeout(300);
@@ -1627,7 +1630,7 @@ await step("左侧助理列表：右键 → 编辑 / 删除助理（确认框）
 	void b;
 });
 
-await step("弹出菜单不溢出：权限 / 主动性 / 模型 / 思考 / 上下文菜单在 4 套主题、桌面和手机宽度下内容都在菜单内、菜单在屏幕内", async () => {
+await step("弹出菜单不溢出：权限 / 主动性 / 模型 / 思考 / 上下文菜单在 default 与 DIY 浅深模式、桌面和手机宽度下内容都在菜单内、菜单在屏幕内", async () => {
 	const vp0 = page.viewportSize();
 	const menus = [["model-picker", "model-menu"], ["context-ring", "context-pop"]];
 	const problems = [];
@@ -1644,8 +1647,9 @@ await step("弹出菜单不溢出：权限 / 主动性 / 模型 / 思考 / 上�
 			await ov.dispatchEvent("click").catch(() => {});
 			await page.waitForTimeout(300);
 		}
-		for (const skin of ["glass", "warm", "pixel", "noir"]) {
-			await page.evaluate((s) => (document.documentElement.dataset.skin = s), skin);
+		for (const [skin, mode] of await themeVariants()) {
+			await page.goto(`${BASE}/?settings=appearance`); await page.locator(`[data-theme-id="${skin}"]`).click();
+			await page.getByTestId(`appearance-mode-${mode}`).click(); await page.getByRole("button", { name: "返回对话", exact: true }).click();
 			for (const [btn, menu] of menus) {
 				const b = page.locator(`main [data-testid=${btn}]`).first();
 				if (!(await b.isVisible().catch(() => false))) continue;
@@ -1657,7 +1661,7 @@ await step("弹出菜单不溢出：权限 / 主动性 / 模型 / 思考 / 上�
 				const bad = await m.evaluate(menuOverflowProblems);
 				if (bad.length) problems.push(`${vp.width}px ${skin} ${menu}: ${bad.join("；")}`);
 				checked++;
-				if (skin === "warm" && menu === "model-menu") await page.screenshot({ path: join(SHOTS, `69-popover-${vp.width}.png`) });
+				if (skin === "default" && mode === "light" && menu === "model-menu") await page.screenshot({ path: join(SHOTS, `69-popover-${vp.width}.png`) });
 				// 关菜单：点菜单外面（手机上菜单固定在输入框上方，可能盖住按钮）
 				await page.evaluate(() => {
 					for (const t of ["pointerdown", "mousedown", "click"]) document.querySelector("main")?.dispatchEvent(new MouseEvent(t, { bubbles: true }));
@@ -1668,7 +1672,8 @@ await step("弹出菜单不溢出：权限 / 主动性 / 模型 / 思考 / 上�
 			}
 		}
 	}
-	await page.evaluate(() => (document.documentElement.dataset.skin = localStorage.getItem("pia.skin") || "noir"));
+	await page.goto(`${BASE}/?settings=appearance`); await page.locator('[data-theme-id="default"]').click();
+	await page.getByTestId("appearance-mode-light").click(); await page.keyboard.press("Escape");
 	if (vp0) await page.setViewportSize(vp0);
 	if (checked < menus.length * 4 * 2) throw new Error(`检查到的菜单太少（${checked}）`);
 	if (problems.length) throw new Error(problems.join("\n"));
@@ -1945,7 +1950,7 @@ await step("群聊附件：发图片+文件 → @A 看到路径和图片 → 管
 	await roomIdle();
 	await page.screenshot({ path: join(SHOTS, "83-room-attachments.png") });
 });
-await step("群聊：手机宽度 @ 底部面板、整页不横向滚动；4 套主题下群聊界面不溢出", async () => {
+await step("群聊：手机宽度 @ 底部面板、整页不横向滚动；default 与 DIY 浅深模式下群聊界面不溢出", async () => {
 	const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: "zh-CN" });
 	const pp = await phone.newPage();
 	await pp.goto(`${BASE}/?room=${ROOM}`);
@@ -1962,13 +1967,13 @@ await step("群聊：手机宽度 @ 底部面板、整页不横向滚动；4 套
 	if (m.doc > m.vw || m.sc > 1) throw new Error(`手机上群聊被撑宽：${JSON.stringify(m)}`);
 	await pp.screenshot({ path: join(SHOTS, "81-room-phone.png") });
 	await phone.close();
-	for (const skin of ["glass", "warm", "pixel", "noir"]) {
-		const c = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: "zh-CN", colorScheme: skin === "noir" ? "dark" : "light" });
-		await c.addInitScript((s) => localStorage.setItem("pia.skin", s), skin);
+	for (const [skin, mode] of await themeVariants()) {
+		const c = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: "zh-CN", colorScheme: mode });
+		await c.addInitScript(([s, m]) => { localStorage.setItem("pia.skin", s); localStorage.setItem("pia.theme", m); }, [skin, mode]);
 		const p = await c.newPage();
 		await p.goto(`${BASE}/?room=${ROOM}`);
 		await p.getByTestId("room-chat").waitFor();
-		await p.waitForTimeout(500);
+		await p.waitForFunction(([s, m]) => document.documentElement.dataset.skin === s && document.documentElement.dataset.mode === m, [skin, mode]);
 		const bad = await p.evaluate(() => {
 			const out = [];
 			for (const sel of [".pa-chat-head", ".pa-room-status", ".pa-composer-bar"]) {
@@ -1978,7 +1983,7 @@ await step("群聊：手机宽度 @ 底部面板、整页不横向滚动；4 套
 			return out;
 		});
 		if (bad.length) throw new Error(`${skin} 主题溢出：${bad.join(",")}`);
-		await p.screenshot({ path: join(SHOTS, "themes", `${skin}-room.png`) });
+		await p.screenshot({ path: join(SHOTS, "themes", `${skin}-${mode}-room.png`) });
 		await c.close();
 	}
 });
@@ -2020,10 +2025,10 @@ await step("手机：单聊与群聊消息列左右边距对称（375/390/430）
 	try {
 		const dp = await d.newPage();
 		await dp.goto(`${BASE}/?room=${ROOM}`);
-		await dp.locator('html[data-skin="warm"] [data-testid="room-bot"] > .pa-av-col').first().waitFor({ state: "visible" });
-		await dp.addInitScript(() => localStorage.setItem("pia.skin", "noir"));
+		await dp.locator('html[data-skin="default"] [data-testid="room-bot"] > .pa-av-col').first().waitFor({ state: "visible" });
+		await dp.addInitScript(() => { localStorage.setItem("pia.skin", "default"); localStorage.setItem("pia.theme", "dark"); });
 		await dp.goto(BASE);
-		await dp.locator('html[data-skin="noir"] .pa-msg.bot > .pa-av-col').first().waitFor({ state: "visible" });
+		await dp.locator('html[data-skin="default"][data-mode="dark"] .pa-msg.bot').first().waitFor(); if (await dp.locator('.pa-msg.bot > .pa-av-col').first().isVisible()) throw new Error("default 单聊不应保留左侧头像列");
 	} finally { await d.close(); }
 });
 await step("提议建群：聊天里说目标 → 可编辑的提议卡片（改名/改模型/加删成员/换管理者）→ 确认创建 → 群专属助理不在侧边栏 → 管理者提议加人 → 复制到我的助理 → 删群（保留选项）", async () => {
@@ -2152,17 +2157,17 @@ await step("组队选模型 + 用量：提议卡片按角色挑模型并给理�
 	await page.getByTestId("usage-currency").selectOption("CNY");
 	// 模型能力（擅长）：在统一面板的服务卡片展开后的模型行里编辑，点标签开关、恢复默认
 	await page.goto(`${BASE}/?agent=${AGENT}&settings=models`);
-	await page.getByTestId("service-list-toggle").click();
+	await page.getByTestId("channel-sidebar").waitFor();
 	await page.getByTestId("service-toggle-mock").click();
 	const pmRow = page.getByTestId("service-models-mock").getByTestId("service-model").first();
 	await pmRow.waitFor();
-	await pmRow.getByTestId("model-strength-toggle").click();
+	await pmRow.getByRole("button", { name: /^擅长/ }).click();
 	const t = page.getByTestId("strength-row").first().getByTestId("tag-coding");
 	await t.waitFor();
 	const was = await t.getAttribute("aria-pressed");
 	await t.click();
 	await page.waitForFunction((w) => document.querySelector("[data-testid=strength-row] [data-testid=tag-coding]")?.getAttribute("aria-pressed") !== w, was);
-	await page.getByTestId("service-grid").scrollIntoViewIfNeeded();
+	await page.getByTestId("channel-detail-pane").scrollIntoViewIfNeeded();
 	await page.getByTestId("settings-dialog").screenshot({ path: join(SHOTS, "93-model-strengths.png") });
 	await page.getByTestId("strength-row").first().getByText("恢复默认").click();
 	// 手机宽度：用量页不横向溢出
@@ -2183,16 +2188,11 @@ await step("图片生成：设置里添加图片服务（自动获取识别图�
 		const p = await c.newPage();
 		await p.goto(`${BASE}/?settings=models`);
 		// 统一面板里添加生图服务（不再有独立的「图片生成」区块）
-		await p.getByTestId("add-service-open").click();
-		await p.getByTestId("add-service").waitFor();
-		await p.getByTestId("add-service-kind").click();
-		await p.getByRole("option", { name: /生图服务/ }).click();
+		await p.getByTestId("add-service-open").click(); await p.getByTestId("add-standalone-image").click();
 		const f = p.getByTestId("image-provider-form");
 		await f.waitFor();
 		await f.locator("[data-kind=openai]").click();
-		await f.getByTestId("image-name").fill("画图中转");
-		await f.getByTestId("image-base-url").fill(img.url);
-		await f.getByTestId("image-key").fill("sk-img-e2e");
+		await f.getByTestId("image-name").fill("画图中转"); await f.getByTestId("image-base-url").fill(img.url); await f.getByTestId("image-key").fill("sk-img-e2e");
 		await f.getByTestId("image-fetch").click();
 		// 自动识别出图片模型并默认勾上（聊天模型 / 向量模型不算）
 		await f.locator("[data-model=gpt-image-1]").filter({ hasText: "✓" }).waitFor();
@@ -2204,7 +2204,7 @@ await step("图片生成：设置里添加图片服务（自动获取识别图�
 		// 外层行和里面的下拉按钮共用这个 testid：取外层整行（含当前选中项文字）
 		const defImg = p.getByTestId("default-image-model").first();
 		await defImg.waitFor();
-		const opt = await defImg.innerText();
+		await waitFor(async () => /画图中转 \/ (gpt-image-1|flux-dev)/.test(await defImg.innerText())); const opt = await defImg.innerText();
 		// 默认取刚加的服务里识别出的图片模型（具体哪一个按目录排序，不在这里写死）
 		if (!/画图中转 \/ (gpt-image-1|flux-dev)/.test(opt)) throw new Error(`默认图片模型显示不对：${opt}`);
 		await c.close();
