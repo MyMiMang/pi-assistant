@@ -1,15 +1,9 @@
-import { Bell, Check, CheckCircle2, Copy, Info, Loader2, Monitor, Moon, QrCode, Smartphone, Sparkles, Sun, Trash2, XCircle } from "lucide-react";
+import { Bell, CheckCircle2, Copy, Info, Loader2, QrCode, Smartphone, Trash2, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { stripReferenceImages, type ThemeDraftRequest, type ThemeDraftResult, type ThemeManifestV1 } from "@pi-assistant/shared";
-import { api, upload, type UploadFn } from "../api";
+import { api } from "../api";
 import { copyText } from "../clipboard";
-import { getLang, setLang } from "../i18n";
-import { setAppearance, useStore } from "../store";
-import { DEFAULT_THEME, getTheme, type Mode, type ThemeDef, THEMES } from "../themes/registry";
-import { builtinManifestFromComputed, customSkinId, themeDefFromManifest } from "../themes/manifest";
-import { exportCustomTheme, installCustomThemes, loadCustomThemes, removeCustomThemeEverywhere, saveCustomTheme } from "../themes/custom-store";
-import { ThemeDesigner } from "./ThemeDesigner";
-import { ThemePreview } from "./ThemePreview";
+import { useStore } from "../store";
+import { AppearanceTab } from "./AppearanceTab";
 import { MemorySettings, SkillsTab } from "./SkillsTab";
 import { ExtensionsTab } from "./ExtensionsTab";
 import { HostControlSettings } from "./HostControl";
@@ -17,7 +11,6 @@ import { ChannelsSettings } from "./Channels";
 import { EmailSettings } from "./Email";
 import { DesktopSettings } from "./DesktopSettings";
 import type { Device, PermCheck } from "../types";
-import { DefaultModelPicker } from "./Models";
 import { ModelServicesPanel } from "./ModelServices";
 import { SETTINGS_ALIAS, SettingsShell } from "./SettingsShell";
 import { Badge, Button, cx, fmtTime, Help, Input, useConfirm } from "./ui";
@@ -93,17 +86,7 @@ const H = ({ children, desc }: { children: React.ReactNode; desc?: React.ReactNo
 );
 
 function ModelsTab() {
-	return (
-		<div className="space-y-6">
-			<section>
-				<H desc="新助理默认用这个模型；已经建好的助理不受影响，它们各自的模型在「助理设置」里改。点按钮可同时改模型和思考强度；模型不支持的思考档位会自动就近调整，每个助理也可以单独切换。">新助理默认模型</H>
-				<DefaultModelPicker compact />
-			</section>
-			{/* 统一模型服务：服务卡片 / 添加服务 / 官方登录 / 自定义 CRUD / 生图适配 / 实际操作测试，见 docs/design/model-settings-unified.md。
-			    子代理任务参数、本地 Laya / SenseVoice 不在这里。 */}
-			<ModelServicesPanel />
-		</div>
-	);
+	return <ModelServicesPanel />;
 }
 
 function RemoteTab() {
@@ -516,161 +499,6 @@ function NamedTunnelSection({ defaultZone, hasToken }: { defaultZone: string; ha
 				</ul>
 			)}
 		</section>
-	);
-}
-
-function AppearanceTab() {
-	const { theme, accent, skin } = useStore();
-	const def = getTheme(skin);
-	const sysDark = matchMedia("(prefers-color-scheme: dark)").matches;
-	const mode: Mode = theme === "system" ? (sysDark ? "dark" : "light") : theme;
-	const [customs, setCustoms] = useState<ThemeManifestV1[]>(() => loadCustomThemes());
-	const [designer, setDesigner] = useState<{ open: boolean; initial: ThemeManifestV1 | null }>({ open: false, initial: null });
-	const agentId = useStore((s) => s.current ?? s.agents[0]?.id);
-	const [confirmNode, confirm] = useConfirm();
-	const refresh = () => setCustoms(loadCustomThemes());
-	const uploadFn: UploadFn | undefined = agentId ? (f, progress, signal) => upload(agentId, f, progress, signal) : undefined;
-	// 真实 AI 创作：走后端 /api/themes/draft（当前助理的模型 + 临时专用会话）；支持取消（abort）。
-	const onThemeDraft = agentId
-		? (req: ThemeDraftRequest, opts?: { signal?: AbortSignal }) => api<ThemeDraftResult>("/api/themes/draft", { method: "POST", json: { ...req, agentId }, signal: opts?.signal })
-		: undefined;
-	const openDesigner = (initial: ThemeManifestV1 | null) => setDesigner({ open: true, initial });
-
-	// 内置主题不能覆盖 / 删除，只能「另存为我的主题」（读真实 CSS 变量转成 manifest）。
-	const copyBuiltin = (th: ThemeDef) => {
-		const m = builtinManifestFromComputed(th.id, `${th.name} 副本`);
-		if (!m) return;
-		const r = saveCustomTheme(m);
-		if (!r.ok) return;
-		installCustomThemes();
-		refresh();
-		setAppearance({ skin: customSkinId(r.manifest.id), accent: "" });
-		openDesigner(r.manifest);
-	};
-
-	const removeCustom = async (m: ThemeManifestV1) => {
-		if (!(await confirm({ title: `删除「${m.name}」？`, body: "删除后无法恢复；如果正在使用会切回暗夜。", ok: "删除", danger: true }))) return;
-		const wasActive = skin === customSkinId(m.id);
-		removeCustomThemeEverywhere(m.id);
-		refresh();
-		if (wasActive) setAppearance({ skin: DEFAULT_THEME, accent: "" });
-	};
-
-	const exportOne = (m: ThemeManifestV1) => {
-		const json = exportCustomTheme(stripReferenceImages(m));
-		const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = `theme-${m.name}.json`;
-		a.click();
-		setTimeout(() => URL.revokeObjectURL(url), 30_000);
-	};
-
-	const cardCls = (active: boolean) => cx("group min-w-0 w-full whitespace-normal [overflow-wrap:anywhere] rounded-2xl border p-2 text-left transition", active ? "border-accent ring-2 ring-accent/30" : "border-line hover:border-zinc-400");
-	const actions = "mt-1 flex flex-wrap gap-1 px-1";
-
-	return (
-		<div className="space-y-6">
-			{confirmNode}
-			<section>
-				<div className="flex flex-wrap items-center gap-3">
-					<H>主题</H>
-					<Button variant="primary" className="ml-auto" onClick={() => openDesigner(null)} data-testid="open-theme-designer">
-						<Sparkles size={15} /> 用 AI 设计主题
-					</Button>
-				</div>
-				<p className="mb-3 text-xs text-mut2">说一句想要的感觉，AI 会生成一套主题并在整个界面实时预览；不满意继续提意见或回上一版，满意再保存。也可以导入 / 导出 JSON。</p>
-				<div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="主题">
-					{THEMES.map((th) => (
-						<div key={th.id} className="min-w-0">
-							<button role="radio" aria-checked={th.id === skin} aria-label={th.name} data-theme-id={th.id} onClick={() => setAppearance({ skin: th.id })} className={cardCls(th.id === skin)}>
-								<ThemePreview theme={th} mode={mode} accent={th.id === skin ? accent || undefined : undefined} />
-								<div className="flex min-w-0 items-center gap-2 px-1.5 pt-2">
-									<span className="min-w-0 font-medium">{th.name}</span>
-									<span className="shrink-0 text-xs text-mut2">{th.id}</span>
-									{th.id === skin && <Check size={15} className="ml-auto shrink-0 text-accent" />}
-								</div>
-								<div className="px-1.5 pb-1 text-xs text-mut">{th.tagline}</div>
-							</button>
-							<div className={actions}>
-								<Button size="sm" variant="ghost" onClick={() => copyBuiltin(th)} data-testid={`copy-${th.id}`}>
-									另存为我的主题
-								</Button>
-							</div>
-						</div>
-					))}
-					{customs.map((m) => {
-						const sid = customSkinId(m.id);
-						const td = themeDefFromManifest(m);
-						return (
-							<div key={m.id} className="min-w-0">
-								<button role="radio" aria-checked={sid === skin} aria-label={m.name} data-theme-id={sid} onClick={() => setAppearance({ skin: sid, accent: "" })} className={cardCls(sid === skin)}>
-									<ThemePreview theme={td} mode={mode} accent={sid === skin ? accent || undefined : undefined} />
-									<div className="flex min-w-0 items-center gap-2 px-1.5 pt-2">
-										<span className="min-w-0 font-medium">{m.name}</span>
-										<Badge tone="accent">我的</Badge>
-										{sid === skin && <Check size={15} className="ml-auto shrink-0 text-accent" />}
-									</div>
-									<div className="px-1.5 pb-1 text-xs text-mut">{td.tagline}</div>
-								</button>
-								<div className={actions}>
-									<Button size="sm" variant="outline" onClick={() => openDesigner(m)} data-testid={`edit-${m.id}`}>
-										编辑 / 用 AI 改
-									</Button>
-									<Button size="sm" variant="ghost" onClick={() => exportOne(m)}>
-										导出
-									</Button>
-									<Button size="sm" variant="ghost" onClick={() => void removeCustom(m)}>
-										<Trash2 size={13} /> 删除
-									</Button>
-								</div>
-							</div>
-						);
-					})}
-				</div>
-			</section>
-			<section>
-				<H>明暗</H>
-				<div className="flex flex-wrap gap-2">
-					{(
-						[
-							["light", "浅色", Sun],
-							["dark", "深色", Moon],
-							["system", "跟随系统", Monitor],
-						] as const
-					).map(([k, label, Icon]) => (
-						<Button key={k} variant={theme === k ? "primary" : "outline"} onClick={() => setAppearance({ theme: k })}>
-							<Icon size={15} /> {label}
-						</Button>
-					))}
-				</div>
-			</section>
-			<section>
-				<H>强调色</H>
-				<div className="flex flex-wrap items-center gap-2">
-					<button onClick={() => setAppearance({ accent: "" })} className={cx("h-8 rounded-full border px-3 text-xs transition", !accent ? "border-accent text-accent" : "border-line text-mut hover:border-zinc-400")} aria-label="主题默认">
-						<span className="mr-1.5 inline-block h-3 w-3 rounded-full align-[-2px]" style={{ background: def.accent[mode] }} />
-						主题默认
-					</button>
-					{def.accents.map((c) => (
-						<button key={c} onClick={() => setAppearance({ accent: c })} className={cx("h-8 w-8 rounded-full border border-black/10 ring-offset-2 ring-offset-[var(--card)] dark:border-white/25", c === accent && "ring-2 ring-zinc-400")} style={{ background: c }} aria-label={c} />
-					))}
-				</div>
-				<p className="mt-2 text-xs text-mut2">主题、明暗与强调色只保存在这台设备上（每台手机/电脑可以不同）。</p>
-			</section>
-			<section>
-				<H>语言 / Language</H>
-				<div className="flex gap-2">
-					<Button variant={getLang() === "zh" ? "primary" : "outline"} onClick={() => setLang("zh")}>
-						简体中文
-					</Button>
-					<Button variant={getLang() === "en" ? "primary" : "outline"} onClick={() => setLang("en")}>
-						English
-					</Button>
-				</div>
-			</section>
-			<ThemeDesigner open={designer.open} initial={designer.initial} agentId={agentId} onThemeDraft={onThemeDraft} onOpenModels={() => useStore.getState().set({ settings: "models" })} onClose={() => setDesigner({ open: false, initial: null })} uploadFn={uploadFn} onSaved={() => refresh()} />
-		</div>
 	);
 }
 

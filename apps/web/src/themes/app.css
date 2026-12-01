@@ -2,17 +2,11 @@
 .pa-bg-layer { display: none; }
 
 /* Tailwind zinc 灰阶的两端锚点：zinc-50…950 = 在两者之间按比例混合，让旧组件自动带上主题的冷暖与明暗。 */
-[data-skin=glass][data-mode=light]  { --z-light: #f7f8fc; --z-dark: #1d1d1f; }
-[data-skin=glass][data-mode=dark]   { --z-light: #f5f5f7; --z-dark: #0b0d1a; }
-[data-skin=warm][data-mode=light]   { --z-light: #faf9f5; --z-dark: #1c1b18; }
-[data-skin=warm][data-mode=dark]    { --z-light: #eeece5; --z-dark: #21201d; }
-[data-skin=pixel][data-mode=light]  { --z-light: #fffdf8; --z-dark: #3a3340; }
-[data-skin=pixel][data-mode=dark]   { --z-light: #f0ecf7; --z-dark: #181524; }
-[data-skin=noir][data-mode=light]   { --z-light: #ffffff; --z-dark: #0c0c10; }
-[data-skin=noir][data-mode=dark]    { --z-light: #f4f4f5; --z-dark: #09090b; }
+[data-skin=default][data-mode=light] { --z-light: #ffffff; --z-dark: #0a0a0a; }
+[data-skin=default][data-mode=dark]  { --z-light: #ffffff; --z-dark: #000000; }
 
-/* 用户自选强调色（覆盖主题默认）：由 applyTheme 写到 <html> 的 --user-acc 上 */
-html[data-user-accent] { --acc: var(--user-acc); --acc-soft: color-mix(in srgb, var(--user-acc) 12%, transparent); }
+/* 用户自选强调色（覆盖主题默认）：由 applyTheme 写到 <html> 的 --user-acc / --user-acc-fg 上 */
+html[data-user-accent] { --acc: var(--user-acc); --acc-fg: var(--user-acc-fg, #ffffff); --acc-soft: color-mix(in srgb, var(--user-acc) 12%, transparent); }
 
 /* ---- App shell 占满「看得见的」viewport，只有聊天内容滚动（主会话 / 群聊 / 子代理共用同一套） ----
    手机浏览器里 100% / 100vh 取的是地址栏收起后的高度，比可见区域高，整页因此能上下拖，
@@ -32,7 +26,6 @@ body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--fo
 .pa-sidebar { overflow: hidden; }
 .pa-chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pa-app.side-drawer > .pa-drawer { position: fixed; z-index: 50; inset: 0 auto 0 0; width: min(300px, 85vw); }
-[data-skin=glass] .pa-app.side-drawer > .pa-drawer { inset: 8px auto 8px 8px; }
 @keyframes pa-slide-in { from { transform: translateX(24px); opacity: .6; } to { transform: none; opacity: 1; } }
 /* 拖动手柄：贴在栏的边缘，悬停时显示一条强调色细线 */
 .pa-resizer { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 5; cursor: col-resize; touch-action: none; }
@@ -79,8 +72,6 @@ body.pa-resizing .pa-chat, body.pa-resizing .pa-pane { pointer-events: none; }
 /* 全屏设置页：只做轻微透明度渐入（不做位移/缩放，保持首帧坐标稳定）；玻璃主题用深一度细线分隔左右栏。 */
 .pa-settings-page { animation: pa-settings-in var(--pa-dur, .18s) var(--pa-ease-out, cubic-bezier(.2,.8,.2,1)) both; }
 @keyframes pa-settings-in { from { opacity: 0; } to { opacity: 1; } }
-[data-skin=glass] .pa-settings-side { border-color: var(--line-strong); }
-[data-skin=glass] .pa-modal { backdrop-filter: blur(40px) saturate(170%); -webkit-backdrop-filter: blur(40px) saturate(170%); background: color-mix(in srgb, var(--bg) 70%, transparent); border: 1px solid var(--line); }
 
 .caret::after { content: "▍"; animation: pa-blink 1s steps(1) infinite; margin-left: 1px; color: var(--acc); }
 @media (max-width: 820px) {
@@ -101,13 +92,9 @@ body.pa-resizing .pa-chat, body.pa-resizing .pa-pane { pointer-events: none; }
 /* Button / Avatar 跟随主题 */
 .pa-ui-btn { border-radius: var(--r-btn, 999px); }
 .pa-ui-btn.h-9.w-9, .pa-ui-btn.h-8.w-8 { border-radius: var(--r-sm); }
-.pa-ui-primary { background: var(--acc); color: var(--acc-fg); box-shadow: var(--btn-shadow, none); }
-.pa-ui-primary:hover:not(:disabled) { filter: brightness(1.08); }
-[data-skin=warm] .pa-ui-primary { background: var(--fg); color: var(--bg); }
-[data-skin=warm] .pa-ui-primary:hover:not(:disabled) { background: var(--acc); color: var(--acc-fg); filter: none; }
-[data-skin=noir] .pa-ui-primary { background: linear-gradient(135deg, var(--acc), color-mix(in srgb, var(--acc) 60%, var(--acc2))); color: #fff; }
-[data-skin=glass] .pa-ui-primary { background: linear-gradient(160deg, color-mix(in srgb, var(--acc) 80%, #fff), var(--acc)); }
-html[data-user-accent] .pa-ui-primary { background: var(--acc); color: #fff; }
+.pa-ui-primary { background: var(--acc); color: var(--acc-fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 14%, transparent), var(--btn-shadow, none); }
+.pa-ui-primary:hover:not(:disabled) { opacity: .88; }
+html[data-user-accent] .pa-ui-primary { background: var(--acc); color: var(--acc-fg); }
 .pa-avatar { border-radius: var(--r-av, 50%); }
 .pa-av-dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; background: var(--ok, #22c55e); box-shadow: 0 0 0 2px var(--side); animation: pa-pulse 2s infinite; }
 .pa-stats div { align-items: center; text-align: center; }
@@ -118,7 +105,6 @@ html[data-user-accent] .pa-ui-primary { background: var(--acc); color: #fff; }
 .pa-preview .pa-bg-layer { position: absolute; }
 .pa-preview .pa-chat { position: relative; }
 .pa-preview .pa-app { background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 14px; }
-[data-skin=glass] .pa-preview-inner, .pa-preview[data-skin=glass] .pa-preview-inner { padding: 10px; gap: 10px; }
 .pa-side-collapse { margin-left: 2px; }
 .pa-app.side-drawer .pa-side-collapse { display: none; }
 .pa-brand .pa-theme-toggle { margin-left: auto; }
@@ -300,9 +286,6 @@ input[type="checkbox"].pa-switch:checked::after { transform: translateX(14px); }
 .pa-think-fast:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 /* 气泡里的短行（复用 .pa-help-pop 的气泡本体） */
 .pa-tip-line { margin-top: 4px; }
-[data-skin=glass] .pa-think-fast.on { box-shadow: 0 0 calc(12px * var(--mo-glow, 1)) color-mix(in srgb, var(--acc) 35%, transparent); }
-[data-skin=pixel] .pa-think-fast { border-radius: 0; }
-[data-skin=pixel] .pa-think-fast.on { box-shadow: 2px 2px 0 var(--acc-soft); }
 
 /* 轨道：粗胶囊（36px）+ 实心高对比圆钮（40px，命中区仍是整条 44px 高轨道）；
    滑钮在最左 / 最右都完整落在轨道内，不越出弹层。 */
@@ -363,26 +346,7 @@ input[type="checkbox"].pa-switch:checked::after { transform: translateX(14px); }
 @keyframes pa-think-fine { 0% { opacity: calc(var(--o, .8) * .4) } 18% { opacity: 1 } 38% { opacity: calc(var(--o, .8) * .62) } 58% { opacity: .95 } 100% { opacity: calc(var(--o, .8) * .82); transform: translate3d(calc(var(--dx, 1) * .8px), calc(var(--dy, 1) * .8px), 0) } }
 @keyframes pa-think-rich { 0% { opacity: calc(var(--o, .8) * .3); transform: scale(.9) } 22% { opacity: 1; transform: scale(1.08) } 48% { opacity: calc(var(--o, .8) * .66) } 72% { opacity: .95; transform: scale(1.03) } 100% { opacity: var(--o, .8); transform: translate3d(calc(var(--dx, 1) * 1.6px), calc(var(--dy, 1) * 1.6px), 0) scale(1) } }
 
-/* 主题差异（仅表现层）：同一组件 + 每主题覆盖 --mo-* / 既有颜色 token，不 JS 写死颜色 */
-[data-skin=glass] .pa-think { --mo-glow: 1.6; }
-[data-skin=glass] .pa-think-rail { background: var(--pa-think-rail, color-mix(in srgb, var(--fg) 10%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 16%, transparent); }
-[data-skin=glass] .pa-think-fill { background: var(--pa-think-fill, linear-gradient(90deg, color-mix(in srgb, var(--acc) 42%, transparent), color-mix(in srgb, var(--acc2, var(--acc)) 78%, transparent))); }
-[data-skin=glass] .pa-think-pop { backdrop-filter: blur(12px) saturate(140%); }
-[data-skin=warm] .pa-think { --mo-glow: .6; }
-[data-skin=warm] .pa-think-handle { box-shadow: 0 2px 5px rgba(0, 0, 0, .18); }
-[data-skin=noir] .pa-think { --mo-glow: 1.4; }
-[data-skin=noir] .pa-think-rail { background: var(--pa-think-rail, color-mix(in srgb, var(--fg) 6%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent); }
-[data-skin=noir] .pa-think-pop { box-shadow: 0 0 0 1px var(--line), 0 14px 40px rgba(0, 0, 0, .5); }
-/* pixel：内置也声明 --mo-style: steps，组件读到的就是 steps，走同一 data 属性分支（不把 CSS 字符串当缓动） */
-[data-skin=pixel] .pa-think { --mo-glow: .4; --mo-style: steps; }
-[data-skin=pixel] .pa-think-rail, [data-skin=pixel] .pa-think-fill, [data-skin=pixel] .pa-think-energy { border-radius: 3px; }
-[data-skin=pixel] .pa-think-handle { border-radius: 0; clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px); transition: none; box-shadow: 0 3px 0 var(--acc-soft); }
-[data-skin=pixel] .pa-think-tick, [data-skin=pixel] .pa-think-star { border-radius: 0; }
-[data-skin=pixel] .pa-think-model, [data-skin=pixel] .pa-think-cur { font-family: var(--mono); }
-[data-skin=pixel] .pa-think-energy.pa-think-pulse .pa-think-star { animation-timing-function: steps(3, end); }
-
-/* --mo-style: steps → 真实 data 属性（组件从主题定义读出后设置）；离散成步、不做连续位移。
-   同时覆盖 DIY 主题（manifest 里 style=steps）和内置 pixel 的兜底。 */
+/* --mo-style: steps → 真实 data 属性（组件从主题定义读出后设置）；离散成步、不做连续位移。 */
 [data-pa-mo-style=steps] .pa-think-handle { transition: none; }
 [data-pa-mo-style=steps] .pa-think-fill { transition: none; }
 [data-pa-mo-style=steps] .pa-think-energy.pa-think-pulse .pa-think-star { animation-timing-function: steps(3, end); }

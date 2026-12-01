@@ -2,7 +2,8 @@ import { useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
 import type { Provider } from "../types";
-import { CustomProviderForm, useCustomProviders } from "./CustomProvider";
+import { CustomChannelWizard } from "./ChannelAddWizard";
+import { useCustomProviders } from "./CustomProvider";
 import { DefaultModelPicker, ProviderList, ProviderSetup, useProviders } from "./Models";
 import { Plus } from "lucide-react";
 import { AgentEditor } from "./AgentEditor";
@@ -72,12 +73,11 @@ export default function Onboarding() {
 					)}
 					{step === 2 && customMode && (
 						<div className="space-y-3">
-							<h2 className="text-lg font-semibold">{current ? "编辑" : "添加"}自定义模型服务</h2>
-							<p className="text-sm text-zinc-500">中转站、第三方或本地模型。 <Help>填写接口地址和 Key，模型列表可以自动获取或手动输入。</Help></p>
-							<CustomProviderForm
+							<h2 className="text-lg font-semibold">添加自定义模型服务</h2>
+							<p className="text-sm text-zinc-500">中转站、第三方或本地模型。 <Help>填写接口地址和 Key，模型列表可以自动获取或批量粘贴。</Help></p>
+							<CustomChannelWizard
 								apis={custom.apis}
-								initial={current ? custom.providers.find((m) => m.id === current.id) : undefined}
-								onSaved={(m) => (setProvider({ id: m.id, name: m.name } as Provider), void reload(), void custom.reload())}
+								onSaved={(m) => (setProvider({ id: m.id, name: m.name, configured: true } as Provider), void reload(), void custom.reload())}
 							/>
 						</div>
 					)}

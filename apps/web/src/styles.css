@@ -10,6 +10,7 @@
 /* Tailwind 接主题 token：语义色 + zinc 灰阶按主题锚点混合 + 圆角/字体跟随主题 */
 @theme inline {
   --color-accent: var(--acc);
+  --color-accent-fg: var(--acc-fg);
   --color-accent-soft: var(--acc-soft);
   --color-bg: var(--bg);
   --color-fg: var(--fg);

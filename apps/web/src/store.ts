@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { getTheme } from "./themes/registry";
+import { contrastFgForColor } from "./themes/manifest";
+import { bindAppearanceBridge, handleThemeEvent } from "./themes/live-preview";
 import { api } from "./api";
 import { loadLayout, type LayoutPrefs, saveLayout } from "./layout";
 import { loadSelection, mergeMessages, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
@@ -137,24 +139,13 @@ function newRequest(agentId: string): Request {
 	return { gen: (reqGen[agentId] = (reqGen[agentId] ?? 0) + 1), signal: c.signal };
 }
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-/**
- * 向更早分页的查询串：优先用服务端给的稳定游标 `(before=created_at, beforeSeq=rowid)`，
- * 避免同一毫秒的多条消息在边界被跳过 / 重复；旧服务端没返回 seq 时退回 `before=created_at`。
- */
-function olderParams(limit: number, conv: string, oldest: { created_at: number; seq?: number | null }): string {
-	const q = new URLSearchParams({ limit: String(limit), conversation: conv, before: String(oldest.created_at) });
-	if (typeof oldest.seq === "number") q.set("beforeSeq", String(oldest.seq));
+function pageParams(limit: number, conv: string, dir: "before" | "after", edge: { created_at: number; seq?: number | null }): string {
+	const q = new URLSearchParams({ limit: String(limit), conversation: conv, [dir]: String(edge.created_at) });
+	if (typeof edge.seq === "number") q.set(dir === "before" ? "beforeSeq" : "afterSeq", String(edge.seq));
 	return q.toString();
 }
-/**
- * 向更新分页的查询串（历史窗口「加载较新消息」）：与 olderParams 对称的复合游标 `(after=created_at, afterSeq=rowid)`，
- * 保证同一毫秒的多条消息在窗口前向分页时也不跳不重；旧服务端没返回 seq 时退回 `after=created_at`。
- */
-function newerParams(limit: number, conv: string, newest: { created_at: number; seq?: number | null }): string {
-	const q = new URLSearchParams({ limit: String(limit), conversation: conv, after: String(newest.created_at) });
-	if (typeof newest.seq === "number") q.set("afterSeq", String(newest.seq));
-	return q.toString();
-}
+const olderParams = (limit: number, conv: string, oldest: { created_at: number; seq?: number | null }) => pageParams(limit, conv, "before", oldest);
+const newerParams = (limit: number, conv: string, newest: { created_at: number; seq?: number | null }) => pageParams(limit, conv, "after", newest);
 /** 只写公开 id；不存消息、不存 token / 凭据 */
 function persistSelection(key: string, patch: { agentId?: string | null; conv?: { agentId: string; convId: string } }) {
 	if (!key) return;
@@ -561,50 +552,31 @@ export const useStore = create<State>((set, get) => ({
 					});
 				break;
 			}
-			case "memory.changed":
-				set({ memoryVersion: get().memoryVersion + 1 });
-				break;
-			case "proactive.changed":
-				set({ proactiveVersion: get().proactiveVersion + 1 });
-				break;
-			case "channels.changed":
-			case "email.changed":
-				set({ channelsVersion: get().channelsVersion + 1 });
-				break;
-			case "host.changed":
-				set({ hostVersion: get().hostVersion + 1 });
-				break;
-			case "action.logged":
-				set({ actionsVersion: get().actionsVersion + 1 });
-				break;
+			case "memory.changed": set({ memoryVersion: get().memoryVersion + 1 }); break;
+			case "proactive.changed": set({ proactiveVersion: get().proactiveVersion + 1 }); break;
+			case "channels.changed": case "email.changed": set({ channelsVersion: get().channelsVersion + 1 }); break;
+			case "host.changed": set({ hostVersion: get().hostVersion + 1 }); break;
+			case "action.logged": set({ actionsVersion: get().actionsVersion + 1 }); break;
 			case "downloads.changed": {
 				const it = (e as unknown as { item: { id: string } | null }).item;
 				if (it) set({ downloads: { ...get().downloads, [it.id]: it as never } });
 				break;
 			}
-			case "memory.hindsight":
-			case "memory.sync": {
-				// 健康变化顺手更新设置入口的小圆点（启动时由 /api/system 带上）
+			case "memory.hindsight": case "memory.sync": {
 				const h = (e as unknown as { health?: { level: "ok" | "slow" | "failing"; summary: string } }).health;
 				const sys = get().system;
 				set({ hindsightVersion: get().hindsightVersion + 1, ...(h && sys ? { system: { ...sys, memoryHealth: { level: h.level, summary: h.summary } } } : {}) });
 				break;
 			}
-			case "routines.changed":
-				set({ routinesVersion: get().routinesVersion + 1 });
-				break;
-			case "skills.changed":
-				set({ skillsVersion: get().skillsVersion + 1 });
-				break;
-			case "mcp.changed":
-			case "packages.changed":
-				set({ extVersion: get().extVersion + 1 });
-				break;
+			case "routines.changed": set({ routinesVersion: get().routinesVersion + 1 }); break;
+			case "skills.changed": set({ skillsVersion: get().skillsVersion + 1 }); break;
+			case "mcp.changed": case "packages.changed": set({ extVersion: get().extVersion + 1 }); break;
+			case "themes.changed": case "themes.preview": case "themes.apply": handleThemeEvent(e); break;
 		}
 	},
 }));
 
-/** 应用主题到 <html>：data-skin（主题）、data-mode（明暗）、.dark（Tailwind dark: 变体）、可选的自选强调色。 */
+/** 应用主题到 <html>：data-skin（主题）、data-mode（明暗）、.dark（Tailwind dark: 变体）、自选强调色及其高对比前景色。 */
 export function applyTheme(theme: Theme, accent: string, skin = useStore.getState().skin) {
 	const def = getTheme(skin);
 	const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -615,13 +587,14 @@ export function applyTheme(theme: Theme, accent: string, skin = useStore.getStat
 	if (accent) {
 		el.dataset.userAccent = "";
 		el.style.setProperty("--user-acc", accent);
+		el.style.setProperty("--user-acc-fg", contrastFgForColor(accent));
 	} else {
 		delete el.dataset.userAccent;
 		el.style.removeProperty("--user-acc");
+		el.style.removeProperty("--user-acc-fg");
 	}
 	document.querySelector('meta[name="theme-color"]')?.setAttribute("content", def.chrome[dark ? "dark" : "light"]);
 }
-/** 保存并应用（按设备持久化在 localStorage） */
 export function setAppearance(p: { theme?: Theme; skin?: string; accent?: string }) {
 	const s = useStore.getState();
 	const next = { theme: p.theme ?? s.theme, skin: p.skin ?? s.skin, accent: p.accent ?? (p.skin && p.skin !== s.skin ? "" : s.accent) };
@@ -631,3 +604,8 @@ export function setAppearance(p: { theme?: Theme; skin?: string; accent?: string
 	s.set(next);
 	applyTheme(next.theme, next.accent, next.skin);
 }
+bindAppearanceBridge({
+	getSnapshot: () => { const s = useStore.getState(); return { theme: s.theme, skin: s.skin, accent: s.accent }; },
+	applyTransient: (snap) => (useStore.setState(snap), applyTheme(snap.theme, snap.accent, snap.skin)),
+	applyPersistent: setAppearance,
+});

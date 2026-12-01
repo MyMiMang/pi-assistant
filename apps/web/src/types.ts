@@ -1,3 +1,5 @@
+import type { ThemeManifestV1 } from "@pi-assistant/shared";
+
 export interface Attachment { fileId: string; name: string; mime: string; size: number; direction?: string; workspacePath?: string | null }
 /** 引用快照：服务端生成、客户端只读（镜像 packages/server/src/messages.ts 的 ReplySnapshot）。 */
 export interface ReplySnapshot {
@@ -101,7 +103,7 @@ export interface SystemInfo {
 export interface Device { id: string; name: string; platform: string; status: string; created_at: number; last_seen_at: number | null; last_ip: string | null; owner?: number }
 export interface RelayCapabilityFacts { vision?: boolean; reasoning?: boolean; levels?: Record<string, string | null> }
 export interface RelayCapabilityScope { api: string; baseUrl: string; source: string; appliesTo: "all-chat" | string[]; defaults: RelayCapabilityFacts; exceptions?: Record<string, RelayCapabilityFacts> }
-export interface CustomModel { visionOverride?: boolean | null; listEvidence?: RelayCapabilityFacts & { provider?: string; model: string; api: string; baseUrl: string }; effectiveCapability?: RelayCapabilityFacts & { visionSource?: string; reasoningSource?: string; levelsSource?: string; off: "unknown" | "omit" | "value"; source?: string }; id: string; api?: string; apiEffective?: string; baseUrlEffective?: string; name?: string; reasoning?: boolean; reasoningAuto?: boolean; thinkingLevelMap?: Record<string, string | null>; thinkingLevelSource?: string; input?: ("text" | "image")[]; contextWindow?: number; maxTokens?: number; limitsSource?: "detected" | "known" | "default" | "user" | "learned"; detectedType?: "classifier"; classifierProtocol?: string }
+export interface CustomModel { visionOverride?: boolean | null; listEvidence?: RelayCapabilityFacts & { provider?: string; model: string; api: string; baseUrl: string }; effectiveCapability?: RelayCapabilityFacts & { visionSource?: string; reasoningSource?: string; levelsSource?: string; off: "unknown" | "omit" | "value"; source?: string }; id: string; api?: string; apiEffective?: string; baseUrlEffective?: string; name?: string; capabilities?: ModelCapability[]; reasoning?: boolean; reasoningAuto?: boolean; thinkingLevelMap?: Record<string, string | null>; thinkingLevelSource?: string; input?: ("text" | "image")[]; contextWindow?: number; maxTokens?: number; limitsSource?: "detected" | "known" | "default" | "user" | "learned"; detectedType?: "classifier"; classifierProtocol?: string }
 /** 声明的 classifier（协议 + 对端模型 id）；保存后由服务端在启动/reload 时重新注册。 */
 export interface CustomClassifier { protocol: string; modelId: string; name?: string; contextWindow?: number }
 export interface CustomProviderMeta { capabilityScope?: RelayCapabilityScope; id: string; name: string; api: string; baseUrl: string; headerNames: string[]; noKey: boolean; models: CustomModel[]; classifiers?: CustomClassifier[]; discoveredClassifiers?: CustomClassifier[]; protocolUrls?: Record<string, string>; configured: boolean; references?: ProviderReferences }
@@ -163,3 +165,46 @@ export interface PhaseDto {
 
 /** 任务详情里和这个任务有关的成员提问（服务端 GET /api/work-items/:id 的 asks；没有就是缺省）。 */
 export interface WorkAsk { id: string; to: string; toName: string; from: string; fromName: string; kind: "question" | "upstream"; status: "open" | "answered" | "escalated" | "closed"; rounds: number; question: string; updatedAt: number }
+
+// ---- 主题库与预览冻结接口类型（与后端 routes/themes.ts 对齐）----
+export interface ServerThemesResponse {
+	themes: ThemeManifestV1[];
+	themesDir: string;
+}
+export interface ThemeSchemaInfo {
+	version: number;
+	requiredColors: string[];
+	optionalColors: string[];
+	optionalSizes: string[];
+	optionalFonts: string[];
+	decor: Record<string, string[]>;
+	motion: Record<string, unknown>;
+	starterTemplate: ThemeManifestV1;
+	tokenDescriptions: Record<string, string>;
+}
+
+// ---- 自定义渠道预设与原子批量更新冻结接口类型（与后端 routes/models.ts 对齐）----
+export interface CustomProviderPreset {
+	id: string;
+	name: string;
+	api: string;
+	baseUrl: string;
+	noKey?: boolean;
+	description?: string;
+	tagline?: string;
+}
+export interface CustomModelPatchItem {
+	id: string;
+	vision?: boolean | null;
+	reasoning?: boolean | null;
+	thinkingLevels?: string[] | null;
+	thinkingLevelMap?: Record<string, string | null> | null;
+	contextWindow?: number | null;
+	maxTokens?: number | null;
+	api?: string | null;
+	capabilities?: ModelCapability[] | null;
+}
+export interface CustomModelsPatchRequest {
+	updates?: CustomModelPatchItem[];
+	remove?: string[];
+}

@@ -265,7 +265,7 @@ export function AgentEditor({ agent, folderId, onDone, onCancel, submitLabel, sh
 								key={p.label}
 								type="button"
 								onClick={() => set({ description: p.description, persona: p.persona })}
-								className={cx("rounded-full px-3 py-1 text-xs transition", d.description === p.description ? "bg-accent text-white" : "bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700")}
+								className={cx("rounded-full px-3 py-1 text-xs transition", d.description === p.description ? "bg-accent text-accent-fg" : "bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700")}
 							>
 								{p.label}
 							</button>
