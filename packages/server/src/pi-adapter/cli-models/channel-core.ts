@@ -8,6 +8,7 @@ import { channelCapabilities } from "../channel-capabilities.ts";
  * 加新的一家 = 写一个 `CliBackend`（见 docs/MODULES.md），不要复制这里的流程。
  */
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type Api, type AssistantMessageEventStream, type Message, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import { estimateContextTokens } from "../budget-meter.ts";
 import { estimatedPayloadTokens, estimatedSummaryTokens, inputBudget, SUMMARY_INPUT_TOO_LARGE } from "../compaction-budget.ts";
 import { inputChars, leadingCliTurnContext, projectCliTurnState, splitTurnMemory, summaryOf, unknownTurnState, withTurnMemory, type CliFrameOptions, type CliFramePrediction, type TurnStateBaseline } from "./context-input.ts";
 import type { TokenUsage } from "../../cli-agents/events.ts";
@@ -35,6 +36,7 @@ export interface LaunchRequest {
 	checkFramed?: (input: CliInput, value: unknown) => void;
 	tools: Tool[];
 	oneShot: boolean;
+	sandbox?: CliFrameOptions['piaSandbox'];
 	/** 这一轮开始时「模型 + 工具集 + 系统提示」的指纹，结束时写对照表用 */
 	composite: string;
 	/** 运行自己没了（进程退出）时调用：从进行中表里去掉，之后不能再被续接 */
@@ -84,7 +86,7 @@ export interface CliBackend<L extends CliLive> {
 	/** 原生渠道同轮工具回填前也核对工作区等指纹；既有渠道保持原行为。 */
 	checkContinuationComposite?: boolean;
 	/** 续用判断用的指纹：不一样就不续用旧会话（至少含模型；codex 还含工具集和系统提示） */
-	composite(modelId: string, tools: Tool[], systemPrompt: string | undefined, key?: string): string;
+	composite(modelId: string, tools: Tool[], systemPrompt: string | undefined, key?: string, sandbox?: CliFrameOptions['piaSandbox']): string;
 	/** 启动 / 续用并发出首条输入；失败抛错（message 就是给用户看的中文说明） */
 	launch(req: LaunchRequest): Promise<L>;
 	/** Pi 执行完工具回来：先交插话，再把结果回给挂着的那几个调用（`ids` = 之前挂着的 toolCall id） */
@@ -231,7 +233,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const summaryChanged = Boolean(summaryHash && summaryHash !== previous?.summaryHash);
 		const existing = key ? live.get(key) : undefined;
 		const matched = existing && !existing.dead ? matchContinuation(messages, existing.pendingIds) : null;
-		const baseComposite = account === null || options?.signal?.aborted || intent?.piaModelSelection?.aborted ? undefined : backend.composite(model.id, tools, systemPrompt, key);
+		const baseComposite = account === null || options?.signal?.aborted || intent?.piaModelSelection?.aborted ? undefined : backend.composite(model.id, tools, systemPrompt, key, options?.piaSandbox);
 		const composite = account && account !== "legacy" ? JSON.stringify([account, baseComposite]) : baseComposite;
 		const toolPackHandoff = !!existing && existing.composite !== composite && [...(matched?.results.values() ?? [])].some(result => result.toolName === "activate_tools" && !result.isError);
 		const cont = existing && existing.composite === composite && (existing.summary ?? "") === summaryOf(messages) && existing.summaryHash === summaryHash ? matched : null;
@@ -246,7 +248,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			? projectCliTurnState(freshInput(), leading)
 			: projectCliTurnState(withTurnMemory(plan.input, memory), leading, { baseline: (previous && threadState.get(previous)) ?? (capabilities.nativeExecution ? undefined : unknownTurnState) });
 		const choosePlan = (): TurnPlan => {
-			const plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: freshInput() } : planTurn(summaryChanged || toolPackHandoff ? undefined : previous, composite!, messages);
+			const plan: TurnPlan = oneShot ? { mode: "fresh", reason: "单次请求", input: freshInput() } : planTurn(summaryChanged || toolPackHandoff || (existing && existing.composite !== composite) ? undefined : previous, composite!, messages);
 			if (!recovery && plan.mode === "resume" && backend.freshInputMaxChars !== undefined && inputChars(project(plan).input) > backend.freshInputMaxChars) {
 				return { mode: "fresh", reason: "本轮状态和补发内容超过渠道上限", input: freshInput() };
 			}
@@ -271,7 +273,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			if (p.existing?.recoveryGeneration !== p.recovery) return;
 			const input = userMessagesToClaude([...Array.from(p.cont.results.values(), result => ({ ...result, role: "user" as const })), ...p.cont.extras]);
 			const frame = { messages: p.messages, systemPrompt: p.systemPrompt, tools: p.tools };
-			return { mode: "continuation", chars: inputChars(input), tokens: measure(frame), frame };
+			return { mode: "continuation", chars: inputChars(input), tokens: options?.piaContextSummary ? estimatedSummaryTokens(frame) : estimateContextTokens(frame, model), frame };
 		}
 		const plan = p.choosePlan();
 		const input = (plan.mode === "fresh" ? p.oversizedFresh() : undefined) ?? p.project(plan).input;
@@ -286,11 +288,11 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		if (account === null) return b.fail("error", "Antigravity 当前账号尚未核对，暂不能启动任务。");
 		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
 		if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，未向旧模型发送请求。");
-		const check = (input: CliInput, framing: unknown, allowRecovery = messages.at(-1)?.role === "user") => {
+		const check = (input: CliInput, framing: unknown, allowRecovery = messages.at(-1)?.role === "user", contextTokens?: number) => {
 			options?.signal?.throwIfAborted();
 			const chars = typeof input === "string" ? input.length : inputChars(input);
 			const measure = intent?.piaContextSummary ? estimatedSummaryTokens : estimatedPayloadTokens;
-			if ((backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || measure(framing) > inputBudget(model, options?.maxTokens)) {
+			if ((backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || (contextTokens ?? measure(framing)) > inputBudget(model, options?.maxTokens)) {
 				// A fresh user input can enter the existing one-shot overflow recovery.
 				// A tool result has already executed: do not turn a blocked return into a retry.
 				const overflow = allowRecovery ? "（context window exceeded）" : "";
@@ -312,7 +314,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				if (protectContinuation) {
 					try {
 						const extra = [...cont.results.values(), ...cont.extras];
-						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools }, false);
+						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools }, false, intent?.piaContextSummary ? undefined : estimateContextTokens({ messages, systemPrompt, tools }, model));
 					} catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
 				}
 				b.start();
@@ -373,7 +375,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						memory: before.memory === after.memory ? before.memory : null,
 					} : unknownTurnState);
 				}
-				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection) check(input, frame); }, tools, oneShot, composite: composite!, forget: (x) => finish(x as L) });
+				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);

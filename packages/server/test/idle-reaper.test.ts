@@ -95,7 +95,12 @@ async function tidyFixture(name: string) {
 }
 
 test("群整理先归档并保留工具原文，有效体积仍大才请求摘要", async t => {
- const {rt,sm,payload,tidy}=await tidyFixture("room-tidy");
+ const {rt,session,sm,payload,tidy}=await tidyFixture("room-tidy");
+ // 此用例验证历史归档阈值，固定请求开销，避免真实系统提示/工具清单增长影响边界。
+ // 完整请求（含系统/工具）的计量另由 budget-context-regression 覆盖。
+ t.mock.getter(session,"systemPrompt",()=>"群整理测试");
+ const state=session.state;
+ t.mock.getter(session,"state",()=>({...state,tools:[{name:"history_read",description:"读取归档",parameters:{type:"object"}}]}));
  const previous=process.env.PIA_TIDY_MIN_TOKENS;
  t.after(()=>{ if(previous===undefined) delete process.env.PIA_TIDY_MIN_TOKENS; else process.env.PIA_TIDY_MIN_TOKENS=previous; });
  // 四组近期工具结果保留，每组 16000 个汉字约 24000 tokens。

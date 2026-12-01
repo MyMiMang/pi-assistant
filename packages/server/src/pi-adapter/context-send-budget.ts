@@ -3,8 +3,20 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { observeInputLimit } from "./compaction-budget.ts";
 import { cliOwnsContext, cliRecoveryGeneration } from "./context-ownership.ts";
 
+import type { CliFrameOptions } from "./cli-models/context-input.ts";
+
+type CodexSandbox = NonNullable<CliFrameOptions["piaSandbox"]>;
+const codexSandboxReaders = new WeakMap<AgentSession, () => CodexSandbox>();
+
+/** Read the host's current permission without caching its value. */
+export function sessionCodexSandbox(session: AgentSession): CodexSandbox | undefined {
+	return codexSandboxReaders.get(session)?.();
+}
+
 /** Public stream boundary: after SDK projection and send-intent filtering, before provider I/O. */
-export function attachContextSendBudget(session: AgentSession, modelSelectionSignal?: () => AbortSignal) {
+export function attachContextSendBudget(session: AgentSession, modelSelectionSignal?: () => AbortSignal, codexSandbox?: () => CodexSandbox) {
+	if (codexSandbox) codexSandboxReaders.set(session, codexSandbox);
+	else codexSandboxReaders.delete(session);
 	const agent = session.agent;
 	const next = agent.streamFunction;
 	agent.streamFunction = async (model, context, options) => {
@@ -14,7 +26,7 @@ export function attachContextSendBudget(session: AgentSession, modelSelectionSig
 		const recovery = cliOwnsContext(model) ? cliRecoveryGeneration(session) : undefined;
 		const capabilities = channelCapabilities(model);
 		const guarded = cliOwnsContext(model) ? {
-			...options, piaContextRecovery: recovery, piaModelSelection: capabilities.abortsOnModelSwitch ? modelSelectionSignal?.() : undefined,
+			...options, piaSandbox: sessionCodexSandbox(session), piaContextRecovery: recovery, piaModelSelection: capabilities.abortsOnModelSwitch ? modelSelectionSignal?.() : undefined,
 			piaCompactionEntry: capabilities.tracksCompactionEntry ? session.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id : undefined,
 		} : {
 			...options,

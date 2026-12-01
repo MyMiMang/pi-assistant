@@ -1,10 +1,11 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { convertToLlm, type AgentSession } from "@earendil-works/pi-coding-agent";
-import { estimatePayloadTokens } from "./budget-meter.ts";
+import { estimateContextTokens } from "./budget-meter.ts";
 import { channelCapabilities, channelCapacity } from "./channel-capabilities.ts";
 import { compactSession, CompactionCardError } from "./compaction-fallback.ts";
 import { inputChars, predictCliFrame } from "./cli-models/context-input.ts";
 import { renderFreshInput } from "./cli-models/convert.ts";
+import { sessionCodexSandbox } from "./context-send-budget.ts";
 import { archiveIdleWorkingContext } from "./working-context-extension.ts";
 
 type Image = { type: "image"; data: string; mimeType: string };
@@ -29,9 +30,9 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 		// prompt would duplicate it and change the CLI thread's composite fingerprint.
 		const transcript = normalizeContext(messages.some(message => message.role === "system") ? { messages } : frame);
 		const cli = caps.ownsContext ? predictCliFrame(model, transcript, {
-			sessionId: s.sessionId, piaCompactionEntry: s.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id,
+			sessionId: s.sessionId, piaSandbox: sessionCodexSandbox(s), piaCompactionEntry: s.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id,
 		}) : undefined;
-		return (cli?.tokens ?? estimatePayloadTokens(frame)) > tokenBudget
+		return (cli?.tokens ?? estimateContextTokens(frame, model)) > tokenBudget
 			|| (Number.isFinite(charBudget) && (cli?.chars ?? inputChars(renderFreshInput(messages))) > charBudget);
 	};
 	if (!overBudget()) return !cancelled();

@@ -103,7 +103,36 @@ test("HTTP 部分 404 仍返回额度；两路空或错误结构降级", async (
 	}
 });
 
-test("五并发只走一轮三级查询；缓存、刷新冷却与批量并发上限", async () => {
+test("取得 project 后两路并行：额度接口未完成时模型接口已经启动", async () => {
+	let began!: () => void, release!: () => void;
+	const started = new Promise<void>(resolve => { began = resolve; });
+	const block = new Promise<void>(resolve => { release = resolve; });
+	let summaryResolved = false, modelsStarted = false;
+	const service = createAgyQuotaService({ targets: async () => ({ keys: ["a"], activeKey: "a" }), token: async () => "fake-only-access", transport: async (url, init) => {
+		if (String(url).endsWith("retrieveUserQuotaSummary")) {
+			began();
+			await block;
+			summaryResolved = true;
+		}
+		if (String(url).endsWith("fetchAvailableModels")) {
+			assert.equal(summaryResolved, false);
+			modelsStarted = true;
+		}
+		return fixtureTransport(url, init);
+	} });
+	const request = service.get();
+	try {
+		await started;
+		assert.equal(summaryResolved, false);
+		assert.equal(modelsStarted, true);
+	} finally {
+		release();
+		await request;
+	}
+	assert.equal((await request).quotas.a.status, "ok");
+});
+
+test("五并发只走一轮三接口查询；缓存、刷新冷却与批量并发上限", async () => {
 	let now = 1000, calls = 0, inFlight = 0, peak = 0;
 	const service = createAgyQuotaService({ now: () => now, targets: async () => ({ keys: ["a", "b", "c"], activeKey: "a" }), token: async () => "fake-only-access", transport: async (url, init) => {
 		calls++; peak = Math.max(peak, ++inFlight);
@@ -122,7 +151,7 @@ test("五并发只走一轮三级查询；缓存、刷新冷却与批量并发�
 	now += 30_000;
 	assert.equal(Object.keys((await service.refresh({ all: true })).quotas).length, 3);
 	assert.equal(calls, 15);
-	assert.equal(peak, 2);
+	assert.equal(peak, 4); // 两个账号，每个账号的额度与模型请求并行。
 });
 
 test("显式刷新等待读取，只有本地过期才绕过冷却发起真正刷新", async () => {

@@ -10,6 +10,10 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Message, type Model, type SimpleStreamOptions, type ToolResultMessage, type UserMessage } from "@earendil-works/pi-ai";
 import { Type } from "../src/pi-adapter/index.ts";
+import { attachContextSendBudget, sessionCodexSandbox } from "../src/pi-adapter/context-send-budget.ts";
+import { admitTurn } from "../src/pi-adapter/preflight-admission.ts";
+import { inputBudget } from "../src/pi-adapter/compaction-budget.ts";
+import { predictCliFrame, registerCliFramePredictor, type CliFrameOptions, type CliFramePrediction } from "../src/pi-adapter/cli-models/context-input.ts";
 import { CODEX_API, CODEX_PROVIDER, createCodexChannel } from "../src/pi-adapter/cli-models/codex.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-codex.mjs");
@@ -41,7 +45,7 @@ interface Run {
 	events: AssistantMessageEvent[];
 	message: AssistantMessage;
 }
-async function run(context: ReturnType<typeof ctx>, options: SimpleStreamOptions = {}, m = model()): Promise<Run> {
+async function run(context: ReturnType<typeof ctx>, options: CliFrameOptions = {}, m = model()): Promise<Run> {
 	const stream = channel.streamSimple(m as never, context, { sessionId: "s1", ...options });
 	const events: AssistantMessageEvent[] = [];
 	for await (const e of stream) events.push(e);
@@ -316,3 +320,86 @@ test("用户配置里有 MCP：先探测名字，再带 enabled=false 重启；�
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+for (const sandbox of ['danger-full-access', 'workspace-write'] as const) {
+	test(`sandbox ${sandbox} 透传；oneShot 始终只读`, async () => {
+		setScenario('text');
+		for (const oneShot of [false, true]) {
+			const n = logLines().length;
+			const r = await run(ctx([user('权限')], oneShot ? [] : [echoTool]), { sessionId: `sandbox-${sandbox}-${oneShot}`, piaSandbox: sandbox });
+			assert.equal(r.message.stopReason, 'stop');
+			const start = logLines().slice(n).find(l => l.method === 'thread/start');
+			assert.equal(start?.params.sandbox, oneShot ? 'read-only' : sandbox);
+			assert.equal(start?.params.approvalPolicy, 'never');
+		}
+	});
+}
+
+test("真实发送绑定与准入共用实时 sandbox：大历史续接不整理，降权预测 fresh", async () => {
+	setScenario('text');
+	let sandbox: NonNullable<CliFrameOptions['piaSandbox']> = 'danger-full-access';
+	const m = model();
+	const messages: Message[] = [user('旧历史'.repeat(12_000))];
+	let compactions = 0;
+	const session = {
+		model: m, sessionId: 'sandbox-preflight', systemPrompt: '你是小微', state: { tools: [echoTool] },
+		agent: { streamFunction: channel.streamSimple }, getActiveToolNames: () => [],
+		sessionManager: { getBranch: () => [], buildSessionProjection: () => ({ messages, entries: [] }) },
+		compact: async () => { compactions++; throw new Error('不应触发前置整理'); },
+	} as unknown as Parameters<typeof attachContextSendBudget>[0];
+	assert.equal(sessionCodexSandbox(session), undefined);
+	attachContextSendBudget(session, undefined, () => sandbox);
+	let prediction: CliFramePrediction | undefined;
+	const unregister = registerCliFramePredictor(m.api, (target, context, options) => {
+		prediction = channel.predictFrame(target, context, options);
+		return prediction;
+	});
+	try {
+		const stream = await session.agent.streamFunction(m as never, ctx(messages), { sessionId: session.sessionId });
+		const first = await stream.result();
+		assert.equal(first.stopReason, 'stop', first.errorMessage ?? '');
+		assert.ok(channel.store.get(session.sessionId), '首轮真实写入 SyncStore');
+		messages.push(first);
+		m.contextWindow = 16_000;
+		m.maxTokens = 2_000;
+		const next = ctx([...messages, user('继续')]);
+		const snapshot = structuredClone(channel.store.get(session.sessionId));
+		assert.equal(await admitTurn(session, { text: '继续' }, () => false), true);
+		assert.equal(prediction?.mode, 'resume');
+		assert.ok(prediction!.tokens < inputBudget(m));
+		assert.equal(compactions, 0);
+		sandbox = 'workspace-write';
+		assert.equal(sessionCodexSandbox(session), sandbox);
+		const fresh = predictCliFrame(m as never, next, { sessionId: session.sessionId, piaSandbox: sessionCodexSandbox(session) });
+		assert.equal(fresh?.mode, 'fresh');
+		assert.ok(fresh!.tokens > inputBudget(m), '对照：重放大历史确实超限');
+		assert.deepEqual(channel.store.get(session.sessionId), snapshot, '预检不修改续接记录');
+	} finally { unregister(); }
+});
+
+for (const continuation of [false, true]) {
+	test(`权限实时降级新开线程，不热续接或 resume（continuation=${continuation}）`, async () => {
+		let sandbox: NonNullable<CliFrameOptions['piaSandbox']> = 'danger-full-access';
+		let evaluations = 0;
+		const session = { agent: { streamFunction: channel.streamSimple }, sessionManager: { getBranch: () => [] } };
+		attachContextSendBudget(session as never, undefined, () => { evaluations++; return sandbox; });
+		const options = { sessionId: `sandbox-change-${continuation}` };
+		const invoke = async (messages: Message[]) => (await session.agent.streamFunction(model() as never, ctx(messages), options)).result();
+		setScenario(continuation ? 'one-tool' : 'text');
+		const first = await invoke([user('权限切换')]);
+		assert.equal(first.stopReason, continuation ? 'toolUse' : 'stop');
+		const messages = [user('权限切换'), first, continuation ? toolResult(callsOf(first)[0].id, 'done') : user('继续')];
+		sandbox = 'workspace-write';
+		assert.equal(channel.predictFrame(model() as never, ctx(messages), { ...options, piaSandbox: sandbox })?.mode, 'fresh');
+		const n = logLines().length;
+		setScenario('text');
+		assert.equal((await invoke(messages)).stopReason, 'stop');
+		assert.equal(evaluations, 2, '每次发送重新读取宿主权限');
+		const logs = logLines().slice(n);
+		assert.equal(logs.filter(l => l.method === 'thread/start').length, 1);
+		assert.equal(logs.find(l => l.method === 'thread/start')?.params.sandbox, 'workspace-write');
+		assert.equal(logs.some(l => l.method === 'thread/resume' || l.method === 'turn/steer'), false);
+		assert.equal(logs.some(l => 'response' in l && l.result?.success === true), false, '不向旧线程回填成功结果');
+		noLeftovers();
+	});
+}

@@ -1,7 +1,8 @@
 /** The SDK owns the single compaction commit. This hook owns all summary calls. */
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { SessionManager, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { SessionManager, estimateTokens, convertToLlm, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { estimateContextTokens } from "./budget-meter.ts";
 import { channelCapabilities, channelCapacity } from "./channel-capabilities.ts";
 import { planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
 import { compactionFileAppendix as fileAppendix, describeCompactionFiles as describeFiles, splitCompactionFiles } from "./compaction-files.ts";
@@ -93,7 +94,7 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 				const details = describeFiles(branch, kept[0].sourceEntry.id);
 				// Only persisted edits survive the compaction and reopening the session.
 				return verifyCompactedContextFit(model, maxSummaryReserve(model, fileAppendix(details).length), tail, systemPrompt, tools);
-			}, Math.min(20_000, Math.floor(channelCapacity(model).tokenBudget * 0.35)));
+			}, Math.min(20_000, Math.floor(channelCapacity(model).tokenBudget * 0.35)), model);
 			if (!slice) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未发送整理请求。");
 			const history = workingMessages([...p.messagesToSummarize, ...p.turnPrefixMessages, ...slice.moved], entries, model.contextWindow, { mode: "compact" });
 			const previous = branch.findLast(e => e.type === "compaction");
@@ -163,13 +164,40 @@ export async function compactSession(s: AgentSession, instructions?: string, ope
 	if (manual.has(s.sessionId)) throw new Error("此对话正在整理。");
 	const slot: ManualCompaction = { operationId, trigger: options?.trigger };
 	manual.set(s.sessionId, slot);
+	let restore: (() => void) | undefined;
 	try {
+		const model = s.model;
+		if (model && typeof s.settingsManager?.getCompactionSettings === "function"
+			&& typeof s.settingsManager?.applyOverrides === "function"
+			&& typeof s.sessionManager?.buildSessionProjection === "function") {
+			const current = s.settingsManager.getCompactionSettings(model);
+			const projection = s.sessionManager.buildSessionProjection();
+			const boundary = projection.entries.findLastIndex(e => e.sourceEntry.type === "compaction" && e.messages.length > 0);
+			const messages = projection.entries.slice(boundary + 1).flatMap(e => e.messages);
+			const sdkTokens = messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+			const tailLimit = Math.min(20_000, Math.floor(channelCapacity(model).tokenBudget * 0.35));
+			const hasHistory = messages.filter(m => m.role !== "system").length > 1;
+			if (hasHistory && sdkTokens > 0 && sdkTokens < current.keepRecentTokens
+				&& (options?.trigger === "preflight" || options?.trigger === "overflow"
+					|| estimateContextTokens({ messages: convertToLlm(projection.messages), systemPrompt: s.systemPrompt,
+						tools: s.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }, model) > tailLimit)) {
+				const modelKey = `${model.provider}/${model.id}`;
+				const override = s.settingsManager.getSettings?.().compaction?.modelOverrides?.[modelKey]?.keepRecentTokens;
+				// Update the existing resolution level; restore its effective value even
+				// when the original value came from SDK defaults (overrides merge only).
+				const applyKeep = (keepRecentTokens: number) => s.settingsManager.applyOverrides({ compaction:
+					override === undefined ? { keepRecentTokens } : { modelOverrides: { [modelKey]: { keepRecentTokens } } } });
+				restore = () => applyKeep(current.keepRecentTokens);
+				const keepRecentTokens = Math.max(1, Math.min(current.keepRecentTokens, Math.floor(sdkTokens * 0.35), Math.max(1, Math.floor(tailLimit / 4))));
+				applyKeep(keepRecentTokens);
+			}
+		}
 		const r = await s.compact(instructions);
 		return { tokensBefore: r.tokensBefore, summary: r.summary };
 	} catch (error) {
 		if (slot.handled) throw new CompactionCardError(slot.error ?? (error instanceof Error ? error.message : String(error)), { cause: error });
 		throw slot.error ? new Error(slot.error) : error;
 	} finally {
-		manual.delete(s.sessionId);
+		try { restore?.(); } finally { manual.delete(s.sessionId); }
 	}
 }

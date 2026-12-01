@@ -41,7 +41,7 @@ for (const delay of ["thread/start", "thread/resume", "turn transport"] as const
 			if (delay === "thread/resume") {
 				// 第一次请求同样的公开工具定义，只截获线程指纹，不启动 CLI。
 				const { toolsPromptComposite, toolDefOf } = await import("../src/pi-adapter/cli-models/convert.ts");
-				store.set(options.sessionId!, makeSyncEntry("synthetic-thread", toolsPromptComposite(model.id, tools.map(toolDefOf), undefined), [], anchor));
+				store.set(options.sessionId!, makeSyncEntry("synthetic-thread", JSON.stringify([toolsPromptComposite(model.id, tools.map(toolDefOf), undefined), 'read-only']), [], anchor));
 			}
 			const stream = channel.streamSimple(model, context, options);
 			await reached;

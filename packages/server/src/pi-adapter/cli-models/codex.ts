@@ -71,12 +71,12 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 	return {
 		label: "Codex",
 		// 工具集 / 系统提示 / 模型任何一个变了就不续用旧线程（thread/resume 没有 dynamicTools；提示按定稿也算「变了」）
-		composite: toolsPromptComposite,
+		composite: (model, tools, prompt, _key, sandbox) => JSON.stringify([toolsPromptComposite(model, tools, prompt), sandbox ?? 'read-only']),
 		isResumeFailure: (msg) => RESUME_FAILED.test(msg),
 		async launch(req: LaunchRequest) {
 			const cwd = cwdOf();
 			mkdirSync(cwd, { recursive: true });
-			const common = { cwd, approvalPolicy: "never", sandbox: "read-only", baseInstructions: req.systemPrompt ?? null, model: req.model };
+			const common = { cwd, approvalPolicy: "never", sandbox: req.oneShot ? 'read-only' : req.sandbox ?? 'read-only', baseInstructions: req.systemPrompt ?? null, model: req.model };
 			const input = blocksToCodexInput(typeof req.input === "string" ? [{ type: "text", text: req.input }] : req.input);
 			const dynamicTools = req.resumeSessionId ? [] : req.tools.map(t => ({ type: "function", name: toCodexToolName(t.name), description: t.description, inputSchema: t.inputSchema }));
 			const turn = { input, model: req.model, summary: "auto", ...(req.effort ? { effort: req.effort } : {}) };

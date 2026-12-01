@@ -124,8 +124,10 @@ export function createAgyQuotaService({ targets, token, transport = fetch, now =
 			const loadCodeAssist = await call("loadCodeAssist", { metadata: { ideType: "ANTIGRAVITY", platform: "PLATFORM_UNSPECIFIED", pluginType: "GEMINI" } });
 			const project = text(record(loadCodeAssist).cloudaicompanionProject);
 			const body = project ? { project } : {};
-			const quotaSummary = await call("retrieveUserQuotaSummary", body);
-			const availableModels = await call("fetchAvailableModels", body);
+			const [quotaSummary, availableModels] = await Promise.all([
+				call("retrieveUserQuotaSummary", body),
+				call("fetchAvailableModels", body),
+			]);
 			const result = parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, availableModels }, now());
 			// Never echo actual credentials even if the upstream puts them in an otherwise valid metadata field.
 			return JSON.stringify(result).includes(access) ? failure("unsupported", now()) : result;

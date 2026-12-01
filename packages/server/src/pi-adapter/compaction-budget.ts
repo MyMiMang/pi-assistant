@@ -1,8 +1,8 @@
-import { getCurrentTools, type Model, type Context } from "@earendil-works/pi-ai";
+import { type Model, type Context } from "@earendil-works/pi-ai";
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 
 import { channelCapacity, WRAPPER_RESERVE } from "./channel-capabilities.ts";
-import { estimatePayloadTokens, measureUnifiedTokens, estimateUnifiedTokens } from "./budget-meter.ts";
+import { estimatePayloadTokens, measureUnifiedTokens, estimateContextTokens } from "./budget-meter.ts";
 import { summaryPrompt as prompt } from "./compaction-output.ts";
 export { AGY_INPUT_MAX_CHARS, observeInputLimit } from "./channel-capabilities.ts";
 
@@ -14,8 +14,7 @@ const bytes = (value: string) => Buffer.byteLength(value);
 export const inputBudget = (model: Model<string>, output?: number) => channelCapacity(model, output).tokenBudget;
 
 export function requestSize(context: Context): number {
-	return estimatePayloadTokens(context.messages.map(m => m.role === "assistant" ? { role: m.role, content: m.content } : m))
-		+ estimateUnifiedTokens(context.systemPrompt ?? "") + estimatePayloadTokens(context.tools ?? getCurrentTools(context.messages));
+	return estimateContextTokens(context);
 }
 
 export { estimatePayloadTokens as estimatedSummaryTokens, estimatePayloadTokens as estimatedPayloadTokens };

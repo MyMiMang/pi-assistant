@@ -10,7 +10,7 @@ type Message = ProjectedSessionEntry["messages"][number];
 export function verifyCompactedContextFit(model: Model<string>, summary: string, tail: Message[], systemPrompt: string, tools: unknown) {
 	const { tokenBudget, charBudget } = channelCapacity(model);
 	const summaryMessage = { role: "compactionSummary" as const, summary, tokensBefore: 0, timestamp: 0 };
-	const tokens = estimateMessageTokens(summaryMessage) + tail.reduce((n, m) => n + estimateMessageTokens(m), 0) + estimatedPayloadTokens({ systemPrompt, tools });
+	const tokens = estimateMessageTokens(summaryMessage, model) + tail.reduce((n, m) => n + estimateMessageTokens(m, model), 0) + estimatedPayloadTokens({ systemPrompt, tools });
 	if (tokens > tokenBudget) return false;
 	if (Number.isFinite(charBudget)) {
 		const { memory } = splitTurnMemory(systemPrompt);
@@ -21,7 +21,7 @@ export function verifyCompactedContextFit(model: Model<string>, summary: string,
 }
 
 /** Cuts cannot split a tool group, even when results are separated by other entries. */
-export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], firstKeptEntryId: string, fits: (tail: Message[], movedEntries: readonly ProjectedSessionEntry[], tailEntries: readonly ProjectedSessionEntry[]) => boolean, tailTokenLimit = Infinity) {
+export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], firstKeptEntryId: string, fits: (tail: Message[], movedEntries: readonly ProjectedSessionEntry[], tailEntries: readonly ProjectedSessionEntry[]) => boolean, tailTokenLimit = Infinity, model?: Pick<Model<string>, "provider" | "id" | "api">) {
 	const start = entries.findIndex(e => e.sourceEntry.id === firstKeptEntryId);
 	if (start < 0) return;
 	const groups = new Map<string, [number, number]>();
@@ -46,7 +46,7 @@ export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], f
 		// For a completed turn with an oversized final reply, retain the shortest safe
 		// tail rather than the SDK's near-full first candidate. Pending input stays kept.
 		fallback = slice;
-		if (tail.reduce((n, m) => n + estimateMessageTokens(m), 0) <= tailTokenLimit) return slice;
+		if (tail.reduce((n, m) => n + estimateMessageTokens(m, model), 0) <= tailTokenLimit) return slice;
 	}
 	// A huge indivisible message may exceed the soft target, never the hard wire budget.
 	return fallback;

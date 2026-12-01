@@ -32,7 +32,7 @@
 | `src/cli-agents/managed-runtime-env.ts` | 全部受管 CLI 共用私有 npm prefix / 空配置 / cache；运行 PATH 按私有 Node、受管命令目录、原始用户 PATH 排序去重，安装 npm 保持精简 PATH；二次白名单保留最终边界 |
 | `src/cli-agents/agy-account-gate.ts` | 受管 agy 进程与账号切换共用的进程内互斥；忙碌状态只读核对独占代际，不获取租约；回滚核对失败后禁止启动 |
 | `e2e/agy-busy-status.mjs` | 真实回环 HTTP、合成登录验证 AGY 忙碌状态查询不探测，成功/失败/取消后恢复检测 |
-| `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 只读额度聚合、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制；显式刷新复用 vault 的隔离 CLI 探测 |
+| `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 只读额度聚合、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制；取得 project 后并行查询额度摘要与模型；显式刷新复用 vault 的隔离 CLI 探测 |
 | `src/cli-agents/agy-account-vault.ts` | 生产 Antigravity 多账号 RT 加密存储、受管 CLI 暂存验证与独立目录原子切换（支持切回原 Google 登录） |
 | `src/cli-agents/agy-oauth-identity.ts` | Antigravity 私有凭据文件原子读写、JWT / Google UserInfo 身份读取与可选 OAuth 刷新校验 |
 | `src/cli-agents/agy-rt-import.ts`、`src/routes/agy-rt-import.ts` | Antigravity 本机账号管理：验证身份、添加与切换分离、暂存 CLI 验证和原子启用；没有受信适配器时不可用 |
@@ -129,8 +129,8 @@
 | `scripts/core-arch-benchmark.sh`、`test/core-arch-benchmark.test.ts` | 复用隔离 Mock、假 CLI 和工作视图专项测试，汇总四阶段回归证据 |
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
-| `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
-| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；已删除备用模型选择与重试，兼容 Codex 登录协议 |
+| `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox，实时调用 WeakMap 中宿主注入的读取器（未绑定返回 undefined），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
+| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；通过公开设置临时适配小历史留尾并最终恢复，避免中文准入死锁；无备用模型选择与重试，兼容 Codex 登录协议 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生执行能力、字符容量和已观察的线路 token 限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算边界批量归档、超大旧历史临时投影、当前分支按 ID 回查原文 |
 | `pi-adapter/tool-packs.ts` | 按组延迟声明宿主工具、复用 SDK 搜索、沿用注册权限并在激活后提示使用守则 |
@@ -143,7 +143,7 @@
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
 | `agent-runtime/compaction-effects.ts` | 整理终止、逐段进度卡和摘要用量落盘；手动弹窗按操作读取同一卡片，复用消息与用量账本 |
 | `work-state`（`work-state/projector.ts`） | 单聊与群聊共用有界工作态：一个主聚焦项目，其余项目索引，以及当前会话的紧凑运行句柄 |
-| `pi-adapter/budget-meter.ts`、`compaction-budget.ts`、`context-send-budget.ts` | 附件、工作视图和摘要共用 token 计量与协议感知输出预留；保留线路观测上限、AGY 字符限制和最终发送校验 |
+| `pi-adapter/budget-meter.ts`、`compaction-budget.ts`、`context-send-budget.ts` | 附件、工作视图和摘要共用 token 计量与协议感知输出预留；estimateContextTokens 是准入、整理请求、CLI 续接与非实时圆圈的唯一请求口径，系统/工具仅计一次，排除签名密文及本地账本；保留线路观测上限、AGY 字符限制和最终发送校验 |
 | `pi-adapter/preflight-admission.ts`、`stream-limit-learning.ts` | 发送前先免费归档、再判断是否整理；复用 CLI 帧预测，公开模型流边界学习上下限与处理 CLI 额度错误 |
 | `channels/compaction-notices.ts` | 外部 IM 整理超时轻提示、失败通知去重及溢出中间错误过滤 |
 | `test/codex-login-compaction.test.ts`、`test/fixtures/mock-codex-responses.ts`、`e2e/current-model-compaction-ui.mjs` | 真实 Codex 登录编码器 + 合成 OAuth / 本地 SSE：长历史分段与失败保留，反重力→登录→本机 Codex 携带长中文和完整工具集原对话续聊；复用 Responses 流格式 |

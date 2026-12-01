@@ -35,6 +35,7 @@ export async function createAgentSession(a: AgentRow, o: {
 }) {
 	const workspace = workspaceOf(a.id);
 	const session = await createPiSession({
+		codexSandbox: () => hostFileAccess(a.id) ? 'danger-full-access' : 'workspace-write',
 		models,
 		cwd: workspace,
 		agentDir: join(config.agentsDir, a.id),

@@ -1,6 +1,6 @@
-import { estimateMessageTokens } from "./budget-meter.ts";
+import { estimateContextTokens } from "./budget-meter.ts";
 /** 编程工具拥有上下文；Pi 只在明确溢出时整理一次，并继续已有输入。 */
-import { calculateContextTokens, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import { calculateContextTokens, convertToLlm, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { channelCapabilities } from "./channel-capabilities.ts";
 import { compactSession, CompactionCardError, explicitContextOverflow } from "./compaction-fallback.ts";
 import { subscribeSession, type AgentEvent } from "./session-events.ts";
@@ -125,7 +125,10 @@ export function contextUsage(s: AgentSession): { tokens: number | null; contextW
 	const latest = projection.entries.findLast(e => e.messages.some(m => m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted" && calculateContextTokens(m.usage) > 0));
 	const matches = latest?.messages.some(m => m.role === "assistant" && m.provider === s.model?.provider && m.model === s.model?.id);
 	const fresh = matches && branch.findIndex(e => e.id === latest?.sourceEntry.id) > boundary;
-	return { tokens: fresh ? s.getContextUsage()?.tokens ?? null : projection.messages.reduce((n, m) => n + estimateMessageTokens(m), 0), contextWindow: s.model?.contextWindow ?? null };
+	const tokens = fresh ? s.getContextUsage()?.tokens ?? null : !projection.messages.some(m => m.role !== "system") ? 0
+		: estimateContextTokens({ messages: convertToLlm(projection.messages), systemPrompt: s.systemPrompt || undefined,
+			tools: s.state?.tools?.length ? s.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) : undefined }, s.model);
+	return { tokens, contextWindow: s.model?.contextWindow ?? null };
 }
 
 /** 输入框圆环与模型详情共用；累计账本继续由 Pi 统计。 */

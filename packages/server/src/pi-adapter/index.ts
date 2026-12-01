@@ -94,6 +94,7 @@ export interface CreateSessionOptions {
 	extensions: { name: string; factory: ExtensionFactory }[];
 	waitingForUser?: () => boolean;
 	modelSelectionSignal?: () => AbortSignal;
+	codexSandbox?: () => 'read-only' | 'workspace-write' | 'danger-full-access';
 	skillPaths?: string[];
 	/**
 	 * 技能选集：只保留返回 true 的技能（在路径白名单之后再次过滤）。
@@ -215,7 +216,7 @@ export async function createPiSession(o: CreateSessionOptions): Promise<AgentSes
 		...(o.excludeTools?.length ? { excludeTools: o.excludeTools } : {}),
 		...(o.customTools?.length ? { customTools: o.customTools } : {}),
 	});
-	installLimitLearning(session); attachContextSendBudget(session, o.modelSelectionSignal); // session_start 连接 MCP
+	installLimitLearning(session); attachContextSendBudget(session, o.modelSelectionSignal, o.codexSandbox); // session_start 连接 MCP
 	await session.bindExtensions({ onError: (e) => console.warn("[ext]", (e as { error?: unknown }).error ?? e) });
 	if (o.sessionFile) refreshResumedTools(session, o.tools);
 	return session;
