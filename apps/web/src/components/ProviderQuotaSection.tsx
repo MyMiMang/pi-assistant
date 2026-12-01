@@ -19,6 +19,62 @@ export interface ProviderQuotaSectionProps {
 	compact?: boolean;
 }
 
+const QUOTA_CACHE_LIMIT = 32;
+const ACTIVE_QUOTA_PROVIDERS = new Set(["antigravity", "codex"]);
+const PASSIVE_QUOTA_PROVIDERS = new Set(["openai-codex", "anthropic", "claude-code"]);
+const quotaCache = new Map<string, ProviderQuotaSnapshot>();
+
+export function knownQuotaMode(provider: string): "active" | "passive" | null {
+	if (ACTIVE_QUOTA_PROVIDERS.has(provider)) return "active";
+	if (PASSIVE_QUOTA_PROVIDERS.has(provider)) return "passive";
+	return null;
+}
+
+function quotaCacheKey(provider: string, modelId?: string | null): string {
+	return `${provider}\0${modelId ?? ""}`;
+}
+
+export function readCachedProviderQuota(provider: string, modelId?: string | null): ProviderQuotaSnapshot | null {
+	if (!provider) return null;
+	return quotaCache.get(quotaCacheKey(provider, modelId)) ?? null;
+}
+
+function touchCachedProviderQuota(provider: string, modelId?: string | null): void {
+	const key = quotaCacheKey(provider, modelId);
+	const cached = quotaCache.get(key);
+	if (!cached) return;
+	quotaCache.delete(key);
+	quotaCache.set(key, cached);
+}
+
+export function writeCachedProviderQuota(provider: string, modelId: string | null | undefined, snapshot: ProviderQuotaSnapshot): void {
+	if (!provider || snapshot.mode === "unsupported") return;
+	const key = quotaCacheKey(provider, modelId);
+	if (quotaCache.has(key)) quotaCache.delete(key);
+	quotaCache.set(key, snapshot);
+	while (quotaCache.size > QUOTA_CACHE_LIMIT) {
+		const oldest = quotaCache.keys().next().value;
+		if (oldest === undefined) break;
+		quotaCache.delete(oldest);
+	}
+}
+
+export function deleteCachedProviderQuota(provider: string, modelId?: string | null): void {
+	if (!provider) return;
+	if (modelId !== undefined) {
+		quotaCache.delete(quotaCacheKey(provider, modelId));
+		return;
+	}
+	const prefix = `${provider}\0`;
+	for (const key of quotaCache.keys()) {
+		if (key.startsWith(prefix)) quotaCache.delete(key);
+	}
+}
+
+export function clearProviderQuotaCache(): void {
+	quotaCache.clear();
+}
+
 function windowGroupPrefix(label: string): string | null {
 	const idx = label.indexOf(" · ");
 	if (idx <= 0) return null;
@@ -95,7 +151,15 @@ function QuotaWindowRow({ w, showCurrentBadge }: { w: ProviderQuotaWindow; showC
 }
 
 export function ProviderQuotaSection({ provider, modelId, active = true, compact = true }: ProviderQuotaSectionProps) {
-	const [snapshot, setSnapshot] = useState<ProviderQuotaSnapshot | null>(null);
+	const knownMode = active && provider ? knownQuotaMode(provider) : null;
+	const requestKey = active && provider ? quotaCacheKey(provider, modelId) : "";
+	const [prevKey, setPrevKey] = useState(requestKey);
+	const [snapshot, setSnapshot] = useState<ProviderQuotaSnapshot | null>(() =>
+		active && provider ? readCachedProviderQuota(provider, modelId) : null,
+	);
+	const [loading, setLoading] = useState<boolean>(() =>
+		Boolean(active && provider && !readCachedProviderQuota(provider, modelId) && knownMode),
+	);
 	const [refreshing, setRefreshing] = useState(false);
 	const [expanded, setExpanded] = useState(false);
 	const [notice, setNotice] = useState("");
@@ -103,6 +167,17 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 	const seqRef = useRef(0);
 	const refreshCtrlRef = useRef<AbortController | null>(null);
 	const noticeTimerRef = useRef<number | null>(null);
+
+	if (prevKey !== requestKey) {
+		const nextCached = active && provider ? readCachedProviderQuota(provider, modelId) : null;
+		setPrevKey(requestKey);
+		setSnapshot(nextCached);
+		setLoading(Boolean(active && provider && !nextCached && knownMode));
+		setExpanded(false);
+		setRefreshing(false);
+		setNotice("");
+		setReqErr("");
+	}
 
 	const showNotice = useCallback((text: string) => {
 		setNotice(text);
@@ -117,39 +192,47 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 
 	useEffect(() => {
 		refreshCtrlRef.current?.abort();
-		setSnapshot(null);
-		setExpanded(false);
-		setRefreshing(false);
-		setNotice("");
-		setReqErr("");
 		if (!active || !provider) return;
 		const id = ++seqRef.current;
 		const ctrl = new AbortController();
+		const cachedAtStart = readCachedProviderQuota(provider, modelId);
+		if (cachedAtStart) touchCachedProviderQuota(provider, modelId);
 		const q = new URLSearchParams({ provider });
 		if (modelId) q.set("model", modelId);
 		void api<ProviderQuotaSnapshot>(`/api/quota?${q.toString()}`, { signal: ctrl.signal, cache: "no-store" })
 			.then((res) => {
 				if (ctrl.signal.aborted || id !== seqRef.current) return;
-				setSnapshot(isValidSnapshot(res) ? res : null);
-			})
-			.catch((e) => {
-				if (ctrl.signal.aborted || id !== seqRef.current) return;
-				if (e instanceof ApiError && [403, 404, 501].includes(e.status)) {
+				setLoading(false);
+				if (!isValidSnapshot(res) || res.mode === "unsupported") {
+					deleteCachedProviderQuota(provider);
 					setSnapshot(null);
 					return;
 				}
+				if (res.status !== "error") writeCachedProviderQuota(provider, modelId, res);
+				else deleteCachedProviderQuota(provider, modelId ?? null);
+				setSnapshot(res);
+			})
+			.catch((e) => {
+				if (ctrl.signal.aborted || id !== seqRef.current) return;
+				setLoading(false);
+				if (e instanceof ApiError && [403, 404, 501].includes(e.status)) {
+					deleteCachedProviderQuota(provider);
+					setSnapshot(null);
+					return;
+				}
+				if (cachedAtStart) return;
 				setSnapshot({
 					provider,
-					mode: "active",
+					mode: knownMode ?? "active",
 					status: "error",
 					fetchedAt: null,
 					cached: false,
 					windows: [],
-					message: "暂未能读取渠道额度，可稍后点击刷新重试。",
+					message: knownMode === "passive" ? "暂未能读取渠道限额，请稍后再试。" : "暂未能读取渠道额度，可稍后点击刷新重试。",
 				});
 			});
 		return () => ctrl.abort();
-	}, [active, provider, modelId]);
+	}, [active, provider, modelId, knownMode]);
 
 	const handleRefresh = useCallback(async () => {
 		if (!active || !provider || refreshing) return;
@@ -169,11 +252,23 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 			});
 			if (ctrl.signal.aborted || id !== seqRef.current) return;
 			if (isValidSnapshot(res)) {
+				if (res.mode === "unsupported") {
+					deleteCachedProviderQuota(provider);
+					setSnapshot(null);
+					return;
+				}
+				if (res.status !== "error") writeCachedProviderQuota(provider, modelId, res);
+				else deleteCachedProviderQuota(provider, modelId ?? null);
 				setSnapshot(res);
 				if (res.cached) showNotice("刚刚刷新过");
 			}
-		} catch {
+		} catch (e) {
 			if (!ctrl.signal.aborted && id === seqRef.current) {
+				if (e instanceof ApiError && [403, 404, 501].includes(e.status)) {
+					deleteCachedProviderQuota(provider);
+					setSnapshot(null);
+					return;
+				}
 				setReqErr("刷新额度失败，请稍后重试。");
 			}
 		} finally {
@@ -197,7 +292,33 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 		});
 	}, [snapshot?.windows]);
 
-	if (!active || !provider || !snapshot || snapshot.mode === "unsupported") return null;
+	if (!active || !provider) return null;
+
+	if (!snapshot) {
+		if (!loading || !knownMode) return null;
+		return (
+			<div
+				className={cx("space-y-2 border-t border-line pt-2.5 text-xs", !compact && "pt-2.5")}
+				data-testid="context-quota-section"
+				data-mode={knownMode}
+				data-status="loading"
+				data-provider={provider}
+				aria-busy="true"
+			>
+				<div className="flex flex-wrap items-center justify-between gap-1.5">
+					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
+						<span className="font-semibold text-fg">{knownMode === "active" ? "渠道额度" : "渠道限额"}</span>
+						{knownMode === "passive" && <span className="text-[11px] text-mut2">最近对话</span>}
+					</div>
+				</div>
+				<div className="text-[11.5px] leading-relaxed text-mut2" data-testid="context-quota-message">
+					{knownMode === "active" ? "正在读取额度…" : "正在读取限额…"}
+				</div>
+			</div>
+		);
+	}
+
+	if (snapshot.mode === "unsupported") return null;
 
 	const collapseAt = defaultVisibleCount(sortedWindows);
 	const hiddenCount = Math.max(0, sortedWindows.length - collapseAt);

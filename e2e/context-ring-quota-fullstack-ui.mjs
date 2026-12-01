@@ -62,7 +62,7 @@ try {
 	assert.equal(snapshot.provider, "codex"); assert.equal(snapshot.mode, "active"); assert.equal(snapshot.status, "ok");
 	assert.equal(new URL(response.url()).searchParams.get("model"), model.id);
 	assert.deepEqual(snapshot.windows.map(window => window.remainingFraction), [.75, .4]);
-	const section = page.getByTestId("context-pop").getByTestId("context-quota-section");
+	const section = page.getByTestId("context-pop").locator('[data-testid="context-quota-section"]:not([data-status="loading"])');
 	await section.waitFor();
 	assert.match(await section.innerText(), /5 小时额度/);
 	assert.match(await section.innerText(), /周额度/);

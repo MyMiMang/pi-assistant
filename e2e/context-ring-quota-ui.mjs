@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { chromium } from "playwright-core";
 import { stableShot, waitStable } from "./fixtures/stable-shot.mjs";
+import { runInstantLoadingChecks } from "./fixtures/context-ring-quota-instant.mjs";
 
 // 上下文圆圈多渠道额度 UI 专项测试（纯前端 fixture）：
 // 静态托管 apps/web/dist，page.route 拦截所有 /api，不启动真实服务端、不连真实账号或收费模型。
@@ -212,6 +213,18 @@ try {
 	const errors = [];
 	page.on("pageerror", (e) => errors.push(e.message));
 	const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+	let contextDelayMs = 0;
+	let quotaDelayMs = 0;
+	let quotaOverride = null;
+	let activeWs = null;
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	const quotaReady = (root = page) => root.locator('[data-testid="context-quota-section"]:not([data-status="loading"])');
+
+	await page.routeWebSocket("**/ws", (ws) => {
+		activeWs = ws;
+		ws.send(JSON.stringify({ type: "hello" }));
+		ws.onMessage(() => {});
+	});
 
 	await page.route("**/api/**", async (route) => {
 		const req = route.request();
@@ -242,6 +255,7 @@ try {
 		if (/^\/api\/agents\/[^/]+\/messages$/.test(path)) return json(route, []);
 		if (/^\/api\/subagents/.test(path)) return json(route, []);
 		if (/^\/api\/conversations\/[^/]+\/context$/.test(path)) {
+			if (contextDelayMs > 0) await sleep(contextDelayMs);
 			const cid = path.split("/")[3];
 			const ag = agents.find((a) => a.conversation_id === cid) ?? agents[0];
 			return json(route, {
@@ -295,6 +309,11 @@ try {
 			const provider = u.searchParams.get("provider") ?? "";
 			const model = u.searchParams.get("model") ?? "";
 			quotaRequests.push({ type: "GET", provider, model });
+			if (quotaDelayMs > 0) await sleep(quotaDelayMs);
+			if (quotaOverride) {
+				const ov = typeof quotaOverride === "function" ? quotaOverride(provider, model) : quotaOverride;
+				if (ov) return json(route, ov.body, ov.httpStatus ?? 200);
+			}
 			return json(route, makeQuotas()[provider] ?? { provider, mode: "unsupported", status: "unavailable", fetchedAt: null, cached: false, windows: [] });
 		}
 		if (path === "/api/quota/refresh" && method === "POST") {
@@ -355,7 +374,7 @@ try {
 	await selectAgent(agents[0]);
 	assert.equal(quotaRequests.length, 0, "未点开上下文圆圈不得提前请求 /api/quota");
 	let pop = await openRing();
-	const secAgy = pop.getByTestId("context-quota-section");
+	const secAgy = quotaReady(pop);
 	await secAgy.waitFor();
 	assert.equal(quotaRequests[0].type, "GET");
 	assert.equal(quotaRequests[0].provider, "antigravity");
@@ -397,7 +416,7 @@ try {
 	// 1b) 折叠边界：第 3 与第 4 项同组（「Claude & GPT · 5 小时额度」与「Claude & GPT · 周额度」）时默认展示 4 项，不把同一组拆半
 	await selectAgent(agents[8]);
 	pop = await openRing();
-	const secBoundary5 = pop.getByTestId("context-quota-section");
+	const secBoundary5 = quotaReady(pop);
 	await secBoundary5.waitFor();
 	assert.deepEqual(
 		await secBoundary5.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid"))),
@@ -407,7 +426,7 @@ try {
 
 	await selectAgent(agents[9]);
 	pop = await openRing();
-	const secBoundary4 = pop.getByTestId("context-quota-section");
+	const secBoundary4 = quotaReady(pop);
 	await secBoundary4.waitFor();
 	assert.equal(await secBoundary4.locator('[data-testid^="context-quota-window-"]').count(), 4);
 	assert.equal(await secBoundary4.getByTestId("context-quota-expand").count(), 0, "仅剩 0 项隐藏时不显示展开按钮");
@@ -417,7 +436,7 @@ try {
 	await selectAgent(agents[1]);
 	assert.equal(await page.evaluate(() => document.documentElement.dataset.mode), "light");
 	pop = await openRing();
-	const secCodex = pop.getByTestId("context-quota-section");
+	const secCodex = quotaReady(pop);
 	await secCodex.waitFor();
 	assert.match(await secCodex.innerText(), /Plus/);
 	assert.match(await secCodex.innerText(), /5 小时额度/);
@@ -430,8 +449,8 @@ try {
 	// 验证设置 › 模型与渠道里的 Codex 卡片与 Antigravity 卡片（bucket 兜底排序）
 	await page.goto(`${base}/?settings=models`);
 	await page.getByTestId("cli-nav-codex").click();
-	await page.getByTestId("codex-card").getByTestId("context-quota-section").waitFor();
-	assert.match(await page.getByTestId("codex-card").getByTestId("context-quota-section").innerText(), /5 小时额度/);
+	await quotaReady(page.getByTestId("codex-card")).waitFor();
+	assert.match(await quotaReady(page.getByTestId("codex-card")).innerText(), /5 小时额度/);
 	await page.getByTestId("cli-nav-antigravity").click();
 	const agySummary = page.getByTestId("antigravity-card").getByTestId("agy-quota-summary");
 	await agySummary.waitFor();
@@ -442,7 +461,7 @@ try {
 	// 3) passive 模式：empty 态安静中文说明 & ok 态限额进度条 + 更新于 HH:mm（均无刷新按钮）
 	await selectAgent(agents[2]);
 	pop = await openRing();
-	const secPassiveEmpty = pop.getByTestId("context-quota-section");
+	const secPassiveEmpty = quotaReady(pop);
 	await secPassiveEmpty.waitFor();
 	assert.equal(await secPassiveEmpty.getAttribute("data-mode"), "passive");
 	assert.equal(await secPassiveEmpty.getAttribute("data-status"), "empty");
@@ -451,7 +470,7 @@ try {
 
 	await selectAgent(agents[3]);
 	pop = await openRing();
-	const secPassiveOk = pop.getByTestId("context-quota-section");
+	const secPassiveOk = quotaReady(pop);
 	await secPassiveOk.waitFor();
 	assert.equal(await secPassiveOk.getAttribute("data-mode"), "passive");
 	assert.equal(await secPassiveOk.getByTestId("context-quota-refresh").count(), 0);
@@ -472,13 +491,13 @@ try {
 	// 5) expired & error 状态：友好中文提示，不崩溃
 	await selectAgent(agents[6]);
 	pop = await openRing();
-	await pop.getByTestId("context-quota-section").waitFor();
+	await quotaReady(pop).waitFor();
 	assert.equal(await pop.getByTestId("context-quota-section").getAttribute("data-status"), "expired");
 	assert.match(await pop.getByTestId("context-quota-message").innerText(), /过期/);
 
 	await selectAgent(agents[7]);
 	pop = await openRing();
-	await pop.getByTestId("context-quota-section").waitFor();
+	await quotaReady(pop).waitFor();
 	assert.equal(await pop.getByTestId("context-quota-section").getAttribute("data-status"), "error");
 	assert.match(await pop.getByTestId("context-quota-message").innerText(), /刷新重试/);
 
@@ -486,9 +505,26 @@ try {
 	await page.setViewportSize({ width: 390, height: 844 });
 	await selectAgent(agents[0]);
 	pop = await openRing();
-	await pop.getByTestId("context-quota-section").waitFor();
+	await quotaReady(pop).waitFor();
 	await assertPopFits("mobile-390-agy", pop);
 	await stableShot(page, pop, join(shots, "04-ctx-quota-mobile-390.png"));
+
+	// 7) 首帧直出、冷加载占位、内存缓存秒显与 running 切换不卸载闪烁
+	await runInstantLoadingChecks({
+		page,
+		agents,
+		makeQuotas,
+		quotaRequests,
+		openRing,
+		selectAgent,
+		quotaReady,
+		setDelays: ({ contextMs, quotaMs }) => {
+			contextDelayMs = contextMs;
+			quotaDelayMs = quotaMs;
+		},
+		setOverride: (fn) => { quotaOverride = fn; },
+		getWs: () => activeWs,
+	});
 
 	assert.equal(await page.evaluate(() => window.__nativeDialogs ?? 0), 0, "不得调用原生 dialog");
 	assert.deepEqual(errors, [], `不应有 pageerror: ${errors.join("; ")}`);

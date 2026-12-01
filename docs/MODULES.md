@@ -446,5 +446,6 @@
 | `native-launch-env.mjs` | 原生启动环境测试 helper |
 | `native-acp-package.mjs` | 离线原生 ACP e2e 本地假 npm / binary 包、认证与一次性审批程序；native-acp-ui / native-acp-binary-ui 共用 |
 | `csp-probe.mjs` | CSP 探测 |
+| `context-ring-quota-instant.mjs` | `context-ring-quota-ui.mjs` 复用的首帧直出、冷加载占位、内存缓存秒显及 running 切换不卸载验证段 |
 | `demo-pi-package` | 示例 Pi 扩展包 |
 | `chat-generated-image.png` | 图片查看器测试用的示例图 |

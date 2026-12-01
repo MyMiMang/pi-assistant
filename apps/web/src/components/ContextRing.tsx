@@ -3,14 +3,14 @@
  * 鼠标悬停显示简要（已用 / 总量 / 百分比）；点击弹出详情：上下文、本会话累计 token（输入/输出/缓存）和费用、整理上下文。
  */
 import { modelLabel } from "./ModelOptions";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { Button, cx } from "./ui";
 import { useCompactDialog } from "./CompactDialog";
 import { ProviderQuotaSection } from "./ProviderQuotaSection";
 
-interface Ctx {
+export interface Ctx {
 	tokens: number | null;
 	contextWindow: number | null;
 	percent: number | null;
@@ -18,27 +18,70 @@ interface Ctx {
 	session: { tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }; cost: number; userMessages: number; assistantMessages: number; toolCalls: number } | null;
 }
 
+export interface ContextDetailsState {
+	cid: string | null;
+	ctx: Ctx | null;
+}
+
+/**
+ * 仅在切换会话（cid 变化）时重置为新会话的 initialContext；
+ * running 变化等重渲染保留上一份 ctx，防止助理开始/结束回复时卸载并闪烁额度区域。
+ */
+export function resolveContextDetailsState(prev: ContextDetailsState, nextCid: string | null, initialContext?: Ctx | null): ContextDetailsState {
+	if (prev.cid !== nextCid) return { cid: nextCid, ctx: initialContext ?? null };
+	if (!prev.ctx && initialContext) return { cid: nextCid, ctx: initialContext };
+	return prev;
+}
+
 export const fmtTok = (n: number | null | undefined) => (n == null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 1e5 ? 0 : 1)}k` : String(n));
 
 export function ContextRing({ agentId, running }: { agentId: string; running: boolean }) {
 	const cid = useStore((s) => s.convs[agentId]?.current ?? null);
-	const [c, setC] = useState<Ctx | null>(null);
+	const modelKey = useStore((s) => {
+		const a = s.agents.find((x) => x.id === agentId);
+		const p = a?.model?.provider ?? a?.model_provider ?? "";
+		const m = a?.model?.id ?? a?.model_id ?? "";
+		return `${p}\0${m}`;
+	});
+	const [ctxState, setCtxState] = useState<{ cid: string | null; data: Ctx | null }>({ cid: null, data: null });
 	const [open, setOpen] = useState(false);
 	const ref = useRef<HTMLDivElement>(null);
-	const load = () => (cid ? api<Ctx>(`/api/conversations/${cid}/context`).then(setC).catch(() => setC(null)) : setC(null));
+	const seqRef = useRef(0);
+	const cidRef = useRef(cid);
+	cidRef.current = cid;
+	const c = ctxState.cid === cid ? ctxState.data : null;
+	const load = useCallback(() => {
+		const targetCid = cid;
+		const seq = ++seqRef.current;
+		if (!targetCid) {
+			setCtxState({ cid: null, data: null });
+			return;
+		}
+		void api<Ctx>(`/api/conversations/${targetCid}/context`)
+			.then((data) => {
+				if (seq === seqRef.current && cidRef.current === targetCid) {
+					setCtxState({ cid: targetCid, data });
+				}
+			})
+			.catch(() => {
+				if (seq === seqRef.current && cidRef.current === targetCid) {
+					setCtxState((prev) => (prev.cid === targetCid ? prev : { cid: targetCid, data: null }));
+				}
+			});
+	}, [cid]);
 	useEffect(() => {
-		void load();
-	}, [cid, running]);
+		load();
+	}, [load, running, modelKey]);
 	useEffect(() => {
 		if (!open) return;
-		void load();
+		load();
 		const h = (e: Event) => {
 			if (document.querySelector('[data-testid="compact-dialog"]')?.contains(e.target as Node)) return;
 			if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
 		};
 		document.addEventListener("pointerdown", h);
 		return () => document.removeEventListener("pointerdown", h);
-	}, [open]);
+	}, [open, load]);
 	const pct = c?.percent ?? 0;
 	const r = 8;
 	const len = 2 * Math.PI * r;
@@ -54,23 +97,45 @@ export function ContextRing({ agentId, running }: { agentId: string; running: bo
 			</button>
 			{open && (
 				<div className="pa-pop absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-24px)] max-h-[75vh] overflow-y-auto space-y-3 rounded-xl border border-line bg-card p-3 text-sm shadow-lg sm:!w-80" data-testid="context-pop">
-					<ContextDetails conversationId={cid} running={running} onUpdated={() => void load()} />
+					<ContextDetails conversationId={cid} running={running} initialContext={c} onUpdated={load} />
 				</div>
 			)}
 		</div>
 	);
 }
 
-export function ContextDetails({ conversationId: cid, running, onUpdated }: { conversationId: string | null; running: boolean; onUpdated?: () => void }) {
-	const [c, setC] = useState<Ctx | null>(null);
+export function ContextDetails({ conversationId: cid, running, initialContext, onUpdated }: { conversationId: string | null; running: boolean; initialContext?: Ctx | null; onUpdated?: () => void }) {
+	const [state, setState] = useState<ContextDetailsState>(() => ({ cid, ctx: initialContext ?? null }));
+	const derived = resolveContextDetailsState(state, cid, initialContext);
+	if (derived !== state) setState(derived);
+	const c = derived.ctx;
 	const [compactNode, openCompact] = useCompactDialog(cid);
+	const seqRef = useRef(0);
+	const cidRef = useRef(cid);
+	cidRef.current = cid;
 	useEffect(() => {
 		let active = true;
-		setC(null);
-		if (cid) void api<Ctx>(`/api/conversations/${cid}/context`).then((data) => { if (active) setC(data); }).catch(() => { if (active) setC(null); });
+		const seq = ++seqRef.current;
+		if (!cid) return () => { active = false; };
+		void api<Ctx>(`/api/conversations/${cid}/context`)
+			.then((data) => {
+				if (active && seq === seqRef.current && cidRef.current === cid) setState({ cid, ctx: data });
+			})
+			.catch(() => {
+				// 保留已有上下文（含 initialContext），不因瞬时错误把已展示的额度区块清空
+			});
 		return () => { active = false; };
 	}, [cid, running]);
-	const load = () => cid && api<Ctx>(`/api/conversations/${cid}/context`).then(setC).catch(() => setC(null));
+	const load = () => {
+		const targetCid = cid;
+		const seq = ++seqRef.current;
+		if (!targetCid) return;
+		void api<Ctx>(`/api/conversations/${targetCid}/context`)
+			.then((data) => {
+				if (seq === seqRef.current && cidRef.current === targetCid) setState({ cid: targetCid, ctx: data });
+			})
+			.catch(() => {});
+	};
 	const pct = c?.percent ?? 0;
 	const tone = pct >= 85 ? "#ef4444" : pct >= 60 ? "#f59e0b" : "var(--acc)";
 	return <div className="space-y-3 text-sm">
