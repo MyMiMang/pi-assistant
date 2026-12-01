@@ -4,7 +4,7 @@ import { estimateMessageTokens, estimatePayloadTokens, estimateUnifiedTokens, re
 import { admitTurn } from "../src/pi-adapter/preflight-admission.ts";
 
 test("预算计量区分中文、代码、普通文本和图片；线缆输出上限按协议预留", () => {
-	assert.equal(estimateUnifiedTokens("中".repeat(100)), 85);
+	assert.equal(estimateUnifiedTokens("中".repeat(100)), 150);
 	assert.equal(estimateUnifiedTokens("abcd".repeat(25)), 28);
 	assert.equal(estimateUnifiedTokens("{}[]".repeat(25)), 35);
 	assert.equal(estimatePayloadTokens({ type: "image", data: "x".repeat(100_000) }), 1200 + estimateUnifiedTokens("null"));

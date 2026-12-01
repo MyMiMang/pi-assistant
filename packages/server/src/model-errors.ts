@@ -1,3 +1,5 @@
+import { reasoningParameterError } from "@pi-assistant/shared";
+
 /**
  * 判断一次「模型请求」失败是不是明确可恢复的故障（限流 / 服务不可用 / 模型不存在 / 鉴权不通等）。
  * 只用于子代理的池内自动 fallback：返回 true 才会换池内下一个模型重试。
@@ -28,7 +30,6 @@ export interface ModelErrorInfo {
 	label: string;
 }
 
-import { reasoningParameterError } from "@pi-assistant/shared";
 export { reasoningParameterError } from "@pi-assistant/shared";
 
 /** 分类一条模型错误；不可恢复返回 null。 */

@@ -10,7 +10,7 @@ import { chromium } from 'playwright-core';
 // 因此不碰系统钥匙串、不碰真实用户配置、不跑真实 API 收费、不装模型、不操作电脑。
 // fixture 用内存状态真实模拟 CRUD：POST/PUT/DELETE /api/models/custom 会改动状态，GET /api/models/registry 从中派生，
 // 不是把 demo 数据直接塞进界面。覆盖：
-//   能力标签（含「未确认」）/ 能力纠正 PUT / 官方完整目录（未接入也能点开登录）/ 自定义服务新增保存（真实 POST）/
+//   Master-Detail / 两页签 / 单模型与批量原子 PATCH / presets / 两步向导 / 官方完整目录登录 / 新增 POST /
 //   编辑（PUT）/ 测试连接 / 删除确认（DELETE）/ 生图适配按 keyFrom 绑定同一个 provider /
 //   Esc 关弹窗 / 390 宽 / 无原生 dialog。
 const root = decodeURIComponent(new URL('..', import.meta.url).pathname);
@@ -72,12 +72,12 @@ const officialRegistryModels = {
 let customProviders = [
 	{ id: 'custom-relay', name: '我的中转站', api: 'openai-completions', baseUrl: 'https://relay.example.com/v1', headerNames: [], noKey: false, configured: true, createdAt: 1, models: [
 		{ id: 'deepseek-v3', capabilities: ['chat'] },
-		{ id: 'mystery-model', capabilities: ['chat', 'vision'] },
+		{ id: 'mystery-model', capabilities: ['chat', 'vision', 'image'] },
 	] },
 ];
 let imageProviders = [];
 let loginPosts = [];
-let capPuts = [];
+const modelPatches = [];
 let customWrites = [];
 let testPosts = [];
 let benchPosts = [];
@@ -131,7 +131,8 @@ try {
 		}
 	});
 	const page = await context.newPage();
-	page.on("pageerror", (e) => console.error("  ⚠️ pageerror", String(e.stack ?? e).slice(0, 700)));
+	const errors = [];
+	page.on('pageerror', (e) => errors.push(e.message));
 	const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 	await page.route('**/api/**', async (route) => {
 		const req = route.request();
@@ -183,12 +184,23 @@ try {
 				model: { id: 'sensevoice-small-int8', bytes: 1, sampleRate: 16000, channels: 1, languages: ['zh'], punctuation: true },
 				notes: ['未实测'],
 			});
-		if (/^\/api\/models\/registry\/[^/]+\/models\/[^/]+\/capabilities$/.test(path) && method === 'PUT') {
-			const [, , , providerId, , modelId] = path.split('/');
+		if (path === '/api/models/custom/presets') return json(route, { presets: [{ id: 'fixture', name: 'Fixture 服务', api: 'openai-completions', baseUrl: 'https://preset.example.invalid/v1' }] });
+		if (/^\/api\/models\/custom\/[^/]+\/models$/.test(path) && method === 'PATCH') {
+			const id = path.split('/')[4];
 			const body = req.postDataJSON();
-			capPuts.push({ providerId, modelId, body });
-			customProviders = customProviders.map((p) => (p.id !== providerId ? p : { ...p, models: p.models.map((m) => (m.id !== modelId ? m : { ...m, capabilities: body.capabilities })) }));
-			return json(route, { providers: registry() });
+			modelPatches.push({ id, body });
+			const provider = customProviders.find((p) => p.id === id);
+			const models = provider.models.filter((m) => !body.remove?.includes(m.id)).map((m) => {
+				const update = body.updates?.find((u) => u.id === m.id);
+				if (!update) return m;
+				const next = { ...m, ...update };
+				if (update.vision !== undefined) next.input = update.vision ? ['text', 'image'] : ['text'];
+				if (update.thinkingLevels) next.thinkingLevelMap = Object.fromEntries(update.thinkingLevels.map((level) => [level, level === 'off' ? null : level]));
+				return next;
+			});
+			if (!models.length) return json(route, { error: '至少保留一个模型' }, 400);
+			customProviders = customProviders.map((p) => p.id === id ? { ...p, models } : p);
+			return json(route, customProviders.find((p) => p.id === id));
 		}
 		if (path === '/api/models/test') {
 			testPosts.push(req.postDataJSON());
@@ -241,28 +253,34 @@ try {
 	await page.getByTestId('settings-dialog').waitFor();
 	const panel = page.getByTestId('model-services-panel');
 	await panel.waitFor();
-	await page.getByTestId('service-list-toggle').click();
-	const cards = () => page.locator('[data-testid=service-card]');
+	await page.getByTestId('model-defaults-bar').waitFor();
+	await page.getByTestId('channel-sidebar').waitFor();
+	const cards = () => page.locator('[data-testid^="service-toggle-"]');
 	assert.equal(await cards().count(), 2, 'registry 里 2 个服务卡片（openai + custom-relay）');
 	const SHOT = process.env.SHOT_DIR;
 	if (SHOT) await page.locator('[data-testid=model-services]').screenshot({ path: `${SHOT}/1-services-desktop.png` });
 
-	// 1) 能力标签：推断出来的能力标「未确认」；能力纠正 → PUT registry
-	const relay = page.locator('[data-testid=service-card][data-service=custom-relay]');
-	await relay.getByTestId('service-toggle-custom-relay').click();
-	const mystery = page.locator('[data-testid=service-model][data-model=mystery-model]');
-	await mystery.getByTestId('relay-model-toggle').click();
-	await mystery.getByTestId('relay-cap-image').check();
-	await mystery.getByTestId('relay-model-save').click();
-	await page.waitForTimeout(80);
-	assert.equal(capPuts.length, 1, '应发出一次能力纠正 PUT');
-	assert.ok(capPuts[0].body.capabilities.includes('image'), '纠正内容应含 image');
-	assert.match(await mystery.getByTestId('model-caps').textContent(), /生图/, '纠正后应显示生图标签');
-	assert.ok(customWrites.some((w) => w.method === 'PUT' && w.id === 'custom-relay' && w.body.models.find((m) => m.id === 'mystery-model')?.capabilities?.includes('image')), '能力随同一次模型保存写入');
-	customWrites = []; // 后面按新增服务计数
+	// 1) Master-Detail、胶囊及批量操作：每次只发一个原子 PATCH，不回退整渠道 PUT。
+	await page.getByTestId('service-toggle-custom-relay').click();
+	const relay = page.getByTestId('relay-detail');
+	assert.equal(await relay.getByRole('tab').count(), 2);
+	assert.equal(await relay.getByTestId('channel-tab-models').getAttribute('aria-selected'), 'true');
+	const patch = async (action) => {
+		const [res] = await Promise.all([page.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === '/api/models/custom/custom-relay/models'), action()]);
+		assert.ok(res.ok());
+	};
+	await patch(() => relay.getByTestId('model-vision-deepseek-v3').click());
+	assert.deepEqual(modelPatches[0], { id: 'custom-relay', body: { updates: [{ id: 'deepseek-v3', vision: true }] } });
+	await page.waitForFunction(() => document.querySelector('[data-testid="model-vision-deepseek-v3"]')?.getAttribute('aria-pressed') === 'true');
+	await relay.getByRole('checkbox', { name: '全选当前模型' }).check();
+	await patch(() => relay.getByTestId('batch-thinking-on').click());
+	assert.equal(modelPatches.length, 2);
+	assert.deepEqual(modelPatches[1].body.updates, ['deepseek-v3', 'mystery-model'].map((id) => ({ id, reasoning: true, thinkingLevels: ['off', 'low', 'medium', 'high'] })));
+	assert.equal(customWrites.length, 0, '能力更新不得额外整渠道 PUT');
 
-	// 2) 生图适配（在「高级」里）：把 mystery-model 的生图能力绑定到同一个 provider（keyFrom），不新建第二套 Key
-	await relay.getByTestId('relay-advanced').locator('summary').click();
+	// 2) 生图适配位于连接与高级页签，复用同一个 provider 的 Key。
+	await relay.getByTestId('channel-tab-connection').click();
+	await relay.getByTestId('relay-advanced-fold-toggle').click();
 	await relay.getByTestId('image-adapter-bind-custom-relay').click();
 	await page.waitForTimeout(80);
 	assert.equal(imageProviders.length, 1, '应创建一个生图适配');
@@ -283,22 +301,28 @@ try {
 	await page.waitForTimeout(80);
 	assert.equal(loginPosts.length, 1, '应发出一次登录请求');
 	assert.equal(loginPosts[0].provider, 'anthropic', '登录请求应指向所选官方服务');
-	await page.getByTestId('add-service').getByRole('button', { name: '取消' }).click();
+	await page.keyboard.press('Escape');
 	await page.waitForTimeout(60);
 
 	// 4) 添加自定义服务：真实 POST /api/models/custom，保存后 registry 派生出新卡片
 	await page.getByTestId('add-service-open').click();
 	await page.getByTestId('add-service').waitFor();
-	await page.getByTestId('add-service-kind').click();
-	await page.getByRole('option', { name: /自定义/ }).click();
-	const form = page.getByTestId('custom-provider-form');
-	await form.waitFor();
-	await form.getByPlaceholder('例如：我的中转站').fill('新中转');
-	await form.getByPlaceholder('https://api.example.com/v1').fill('https://new.example.com/v1');
-	await form.getByPlaceholder('sk-…').fill('sk-test-not-real');
-	await form.getByRole('button', { name: /自动获取/ }).click();
-	await page.getByRole('button', { name: 'gpt-4o', exact: true }).click();
-	await form.getByRole('button', { name: /^保存$/ }).click();
+	await page.getByTestId('channel-preset-fixture').click();
+	assert.equal(await page.getByTestId('wizard-url').inputValue(), 'https://preset.example.invalid/v1');
+	assert.equal(await page.getByTestId('wizard-name').inputValue(), 'Fixture 服务');
+	await page.keyboard.press('Escape');
+	assert.equal(customWrites.length, 0, '模板预填与取消不得写入');
+	await page.getByTestId('add-service-open').click();
+	await page.getByTestId('add-custom-relay').click();
+	await page.getByTestId('custom-wizard-step1').waitFor();
+	await page.getByTestId('wizard-name').fill('新中转');
+	await page.getByTestId('wizard-url').fill('https://new.example.com/v1');
+	await page.getByTestId('wizard-key').fill('sk-test-not-real');
+	await page.getByTestId('wizard-next').click();
+	await page.getByTestId('custom-wizard-step2').waitFor();
+	await page.getByTestId('wizard-model-list').locator('label').filter({ hasText: 'gpt-image-1' }).getByRole('checkbox').uncheck();
+	assert.equal(customWrites.length, 0, '获取目录尚未保存渠道');
+	await page.getByTestId('wizard-finish').click();
 	await page.waitForTimeout(120);
 	assert.equal(customWrites.filter((w) => w.method === 'POST').length, 1, '应发出一次 POST 保存自定义服务');
 	assert.equal(customWrites[0].body.baseUrl, 'https://new.example.com/v1', '地址一次保存到 provider');
@@ -306,33 +330,34 @@ try {
 	assert.equal(await cards().count(), 3, '保存后 registry 派生出新卡片');
 
 	// 5) 测试连接（真实 POST /api/models/test）+ 编辑（PUT）
-	const added = page.locator('[data-testid=service-card][data-service=custom-1]');
-	await added.getByTestId('service-toggle-custom-1').click();
+	await page.getByTestId('service-toggle-custom-1').click();
+	const added = page.getByTestId('relay-detail');
 	await added.getByTestId('service-test-run-custom-1').click();
 	await added.getByTestId('service-test-result-custom-1').waitFor();
-	assert.match(await added.getByTestId('service-test-result-custom-1').textContent(), /连接成功/, '测试连接应显示成功');
+	assert.match(await added.getByTestId('service-test-result-custom-1').textContent(), /连接正常/, '测试连接应显示成功');
 	assert.equal(testPosts.length, 1, '应发出一次测试连接请求');
-	await added.getByTestId('service-edit-custom-1').click();
-	const editForm = added.getByTestId('relay-connection-edit');
-	await editForm.getByLabel('服务名称').fill('新中转改名');
+	await added.getByTestId('channel-tab-connection').click();
+	const editForm = added.getByTestId('relay-connection');
+	await editForm.getByLabel('渠道名称').fill('新中转改名');
 	await editForm.getByTestId('relay-connection-save').click();
 	await page.waitForTimeout(120);
 	assert.equal(customWrites.filter((w) => w.method === 'PUT').length, 1, '应发出一次 PUT 编辑');
 	assert.ok(customProviders.some((p) => p.name === '新中转改名'), '编辑应改动状态');
 
 	// 6) 删除确认 → DELETE；取消不动
-	await added.getByTestId('service-delete-custom-1').click();
+	await added.getByTestId('relay-delete').click();
 	await page.getByTestId('confirm-dialog').waitFor();
 	await page.getByTestId('confirm-cancel').click();
 	await page.waitForTimeout(60);
 	assert.ok(customProviders.some((p) => p.id === 'custom-1'), '取消删除后服务仍在');
-	await added.getByTestId('service-delete-custom-1').click();
+	await added.getByTestId('relay-delete').click();
 	await page.getByTestId('confirm-ok').click();
 	await page.waitForTimeout(120);
 	assert.equal(customWrites.filter((w) => w.method === 'DELETE').length, 1, '应发出一次 DELETE');
 	assert.ok(!customProviders.some((p) => p.id === 'custom-1'), '删除后状态里不再有该服务');
 	assert.equal(await cards().count(), 2, '删除后卡片恢复为 2 个');
 
+	assert.equal(await page.evaluate(() => window.__nativeDialogs ?? 0), 0, 'CRUD 不得调用原生 dialog');
 	// 11) 回到模型页 → Esc 关弹窗（键盘可达）
 	await page.goto(`${base}/?settings=models`);
 	await page.getByTestId('settings-dialog').waitFor();
@@ -348,13 +373,19 @@ try {
 	await page.reload();
 	await page.getByTestId('settings-dialog').waitFor();
 	await panel.waitFor();
+	await page.getByTestId('service-toggle-custom-relay').click();
+	await page.getByTestId('relay-detail').waitFor();
+	assert.equal(await page.getByTestId('channel-sidebar').isVisible(), false, '390 宽进入详情隐藏渠道栏');
+	await page.getByTestId('channel-mobile-back').click();
+	await page.getByTestId('channel-sidebar').waitFor();
 	if (SHOT) await page.locator('[data-testid=model-services]').screenshot({ path: `${SHOT}/3-services-390.png` });
 	const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 	assert.ok(overflow <= 1, `390 宽不应横向溢出（实际 ${overflow}px）`);
 
 	const nativeDialogs = await page.evaluate(() => window.__nativeDialogs ?? 0);
 	assert.equal(nativeDialogs, 0, '不得调用原生 confirm/alert/prompt');
-	console.log('通过：统一模型服务真实 CRUD（官方完整目录登录 / 自定义新增保存编辑删除 / 测试连接 / 生图 keyFrom 绑定）、能力纠正、Esc、390 宽、无原生 dialog（电脑快速操作模型与 Laya 已撤下，不再有安装卡 / 实际操作测试入口）。');
+	assert.deepEqual(errors, []);
+	console.log('通过：模型渠道 Master-Detail、两页签、presets、两步向导、原子 PATCH、CRUD、keyFrom、Esc、390 宽与无原生 dialog。');
 } finally {
 	await browser?.close();
 	web.close();
