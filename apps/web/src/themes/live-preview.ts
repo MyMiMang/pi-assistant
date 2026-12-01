@@ -9,7 +9,7 @@ import { create } from "zustand";
 import { loadCustomThemes, pushThemePreviewToServer, saveThemeToServer, syncThemesFromServer, unregisterPreviewTheme } from "./custom-store.ts";
 import { customSkinId, manifestToCss, themeDefFromManifest, validateThemeManifestCompat } from "./manifest.ts";
 import type { AppearanceSnapshot } from "./preview.ts";
-import { registerTheme } from "./registry.ts";
+import { getTheme, registerTheme } from "./registry.ts";
 
 export const LIVE_PREVIEW_STYLE_ID = "pa-theme-preview";
 
@@ -28,13 +28,24 @@ interface ThemeLibraryStore {
 	setPreview: (p: LivePreviewState | null) => void;
 }
 
-export const useThemeLibrary = create<ThemeLibraryStore>((set) => ({
+export const useThemeLibrary = create<ThemeLibraryStore>((set, get) => ({
 	themes: loadCustomThemes(),
 	themesDir: "",
 	preview: null,
 	async refresh() {
 		const r = await syncThemesFromServer();
 		set({ themes: r.themes, ...(r.themesDir ? { themesDir: r.themesDir } : {}) });
+		if (!get().preview && bridge) {
+			try {
+				const savedSkin = typeof localStorage !== "undefined" ? localStorage.getItem("pia.skin") : null;
+				if (savedSkin && getTheme(savedSkin).id === savedSkin) {
+					const snap = bridge.getSnapshot();
+					if (snap.skin !== savedSkin) bridge.applyTransient({ ...snap, skin: savedSkin });
+				}
+			} catch {
+				/* 忽略受限环境下的 localStorage 访问异常 */
+			}
+		}
 		return r.themes;
 	},
 	setLocalThemes(list) {

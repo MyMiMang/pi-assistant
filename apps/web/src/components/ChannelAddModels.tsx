@@ -25,7 +25,7 @@ export function ModelPreviewChips({ m }: { m: CustomModel }) {
 }
 
 /** 已有自定义渠道：追加 / 重新获取模型行内面板（支持目录多选、单号能力预览与防竞态、批量粘贴、刷新已有能力）。 */
-export function AddModelsModal({ open, meta, onClose, onAdded }: { open: boolean; meta: CustomProviderMeta; onClose: () => void; onAdded: () => void }) {
+export function AddModelsModal({ open, meta, onClose, onAdded }: { open: boolean; meta: CustomProviderMeta; onClose: () => void; onAdded: () => Promise<void> | void }) {
 	useEscLayer(open, onClose);
 	const [mode, setMode] = useState<"list" | "paste">("list");
 	const [fetched, setFetched] = useState<CustomModel[]>([]);
@@ -131,7 +131,7 @@ export function AddModelsModal({ open, meta, onClose, onAdded }: { open: boolean
 				method: "PUT",
 				json: buildCustomPutBody(meta, { models: [...meta.models, ...incoming] }),
 			});
-			onAdded();
+			await onAdded();
 			onClose();
 		} catch (e) {
 			setErr(e instanceof Error ? e.message : String(e));
@@ -155,7 +155,7 @@ export function AddModelsModal({ open, meta, onClose, onAdded }: { open: boolean
 				method: "PUT",
 				json: buildCustomPutBody(meta, { models: [...updated, ...byId.values()] }),
 			});
-			onAdded();
+			await onAdded();
 			onClose();
 		} catch (e) {
 			setErr(e instanceof Error ? e.message : String(e));

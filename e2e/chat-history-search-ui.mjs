@@ -30,18 +30,18 @@ try {
 	};
 	await page.goto(`${base}/?agent=${agent.id}`);
 	await chooseConversation(mainName);
-	const appearance = async (skin, label) => {
+	const appearance = async (skin, mode) => {
 		await page.getByRole('button', { name: '设置', exact: true }).click();
 		await page.getByTestId('settings-nav').locator('button[data-tab=appearance]').click();
 		await page.locator(`button[data-theme-id=${skin}]`).click();
-		await page.getByRole('button', { name: label, exact: true }).click();
+		await page.getByTestId(`appearance-mode-${mode}`).click();
 		await page.keyboard.press('Escape');
 	};
 	const themeColors = () => modal.evaluate((el) => {
 		const style = getComputedStyle(el);
 		return [document.documentElement.dataset.mode, style.backgroundColor, style.color];
 	});
-	await appearance('warm', '浅色');
+	await appearance('default', 'light');
 	await composer.fill(drafts.single);
 	await open(keyword);
 	await count(30);
@@ -113,7 +113,7 @@ try {
 
 	await roomButton(roomName).click();
 	assert.equal(await composer.inputValue(), drafts.room);
-	await appearance('noir', '深色');
+	await appearance('default', 'dark');
 	await open(keyword);
 	await count(2);
 	const dark = await themeColors();
@@ -133,7 +133,7 @@ try {
 	await shot('mobile-390-group-dark.png');
 	await closeKeepsDraft(drafts.room);
 	assert.deepEqual(pageErrors, []);
-	console.log(`PASS theme warm light ${light.slice(1)} → noir dark ${dark.slice(1)}; 390px contained; no uncaught page errors`);
+	console.log(`PASS theme default light ${light.slice(1)} → default dark ${dark.slice(1)}; 390px contained; no uncaught page errors`);
 } catch (err) {
 	if (page) {
 		await page.screenshot({ path: join(out, 'failure.png'), animations: 'disabled', timeout: 3000 }).catch(() => {});

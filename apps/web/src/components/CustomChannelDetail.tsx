@@ -34,7 +34,7 @@ export function CustomChannelDetail({
 	apis: { id: string; label: string }[];
 	classifierProtocols: string[];
 	images: ImageModelsData | null;
-	onReload: () => void;
+	onReload: () => Promise<void> | void;
 	onDelete: () => Promise<void>;
 }) {
 	const [tab, setTab] = useState<DetailTab>("models");
@@ -69,7 +69,7 @@ export function CustomChannelDetail({
 		try {
 			await patchCustomModels(meta, req);
 			if (req.remove?.length) setSelected((cur) => cur.filter((id) => !req.remove!.includes(id)));
-			onReload();
+			await onReload();
 		} catch (e) {
 			setErr(e instanceof Error ? e.message : String(e));
 		} finally {

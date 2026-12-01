@@ -108,13 +108,14 @@ export default function Chat({ agentId }: { agentId: string }) {
 	if (!agent) return null;
 	const running = agent.status === "running";
 	const replyLabel = resolveAgentReplyTarget(quote, agent.name).quoteLabel;
-	// 反应：最后一条用户消息在处理中 👀；小任务（≤3 步且无错误）完成后 ✓
+	const isLiveTail = running && !st?.window;
+	// 反应：最后一条用户消息在处理中 👀；小任务（≤3 步且无错误）完成后 ✓（历史窗口不挂实时状态）
 	const reactions = new Map<string, "eyes" | "done">();
 	rows.forEach((r, i) => {
 		if (r.kind !== "user") return;
 		const next = rows.slice(i + 1).find((x) => x.kind === "user");
 		const isLastUser = !next;
-		if (isLastUser && running) return void reactions.set(r.m.id, "eyes");
+		if (isLastUser && isLiveTail) return void reactions.set(r.m.id, "eyes");
 		const bot = rows.slice(i + 1, next ? rows.indexOf(next) : undefined).find((x) => x.kind === "bot") as Extract<Row, { kind: "bot" }> | undefined;
 		if (!bot) return;
 		const steps = bot.parts.flatMap((p) => (p.kind === "steps" ? p.items : []));
@@ -122,7 +123,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 		if (!failed && steps.length > 0 && steps.length <= 3) reactions.set(r.m.id, "done");
 	});
 	const lastRow = rows[rows.length - 1];
-	const pendingTurn = running && lastRow?.kind !== "bot"; // 刚发出、还没有任何输出：先显示“正在思考…”
+	const pendingTurn = isLiveTail && lastRow?.kind !== "bot"; // 刚发出、还没有任何输出：先显示“正在思考…”
 	return (
 		<div
 			className="relative flex h-full min-h-0 flex-col"
@@ -217,7 +218,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 						) : r.kind === "system" ? (
 							<SystemMsg key={r.m.id} m={r.m} onReedit={onReedit} />
 						) : (
-							<BotTurn key={r.id} row={r} agent={agent} live={running && r === lastRow} onQuote={onQuote} onJump={jump} interaction={replyCtx.interactionOf} />
+							<BotTurn key={r.id} row={r} agent={agent} live={isLiveTail && r === lastRow} onQuote={onQuote} onJump={jump} interaction={replyCtx.interactionOf} />
 						),
 					)}
 					{pendingTurn && <BotTurn row={null} agent={agent} live />}

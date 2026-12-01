@@ -129,24 +129,28 @@ try {
 	};
 	await open();
 	for (const row of rows) {
-		const checkbox = panel.getByRole("checkbox", { name: row.id, exact: true });
-		const capability = checkbox.locator("xpath=ancestor::label").getByTestId("relay-add-capability");
-		const text = await capability.innerText();
-		if (row.id === goodId) assert.match(text, /可选：最大/);
-		else { assert.match(text, /待确认/); assert.doesNotMatch(text, /可选：/); }
+		const rowEl = panel.locator('[data-testid="relay-add-directory-row"]').filter({ has: page.getByText(row.id, { exact: true }) });
+		const checkbox = rowEl.getByRole("checkbox");
+		const text = await rowEl.innerText();
+		if (row.id === goodId) assert.match(text, /思考·最大/);
+		else {
+			assert.doesNotMatch(text, /思考·/);
+			if (row.reasoning !== true) assert.doesNotMatch(text, /思考/);
+		}
 		await checkbox.check();
 	}
 	assert.deepEqual(model(await save(), goodId).listEvidence.levels, levels);
 	await openDetail(); // Start the manual flow from the newly loaded saved configuration.
 	await open();
-	await panel.getByRole("button", { name: "手动输入型号" }).click();
+	await panel.getByTestId("relay-add-manual").click();
 	await panel.getByTestId("relay-add-input").fill(manualId);
 	const manual = panel.getByTestId("relay-add-preview");
 	await manual.getByText(manualId, { exact: true }).waitFor().catch(async (error) => {
 		throw new Error(`Manual preview did not load: ${await panel.innerText()} (page errors: ${errors.join(", ")})`, { cause: error });
 	});
-	assert.match(await manual.innerText(), /待确认/);
-	assert.doesNotMatch(await manual.innerText(), /可选：/);
+	const manualText = await manual.innerText();
+	assert.match(manualText, /待确认/);
+	assert.doesNotMatch(manualText, /思考·/);
 	assert.equal(model(await save(), manualId).listEvidence, undefined);
 	console.log("PASS browser: added confirmed and unknown rows; save did not write capabilityScope or derived UI fields");
 
