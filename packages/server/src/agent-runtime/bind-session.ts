@@ -27,11 +27,20 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 	// Pi 自动重试：被重试过的错误消息（retry_start 时标记）、最近一条错误消息
 	let lastErrorMid: string | null = null;
 	const retriedMids: string[] = [];
+	const pendingRecoveries = new Map<string, { recovering: boolean; outcome?: "recovered" | "handed_off" }>();
+	const markRecovery = (mid: string, state: { recovering: boolean; outcome?: "recovered" | "handed_off" }) => {
+		updateMessage(mid, { meta: { supersededByCompaction: true, compactionRecovering: state.recovering, compactionOutcome: state.recovering ? null : state.outcome ?? null } });
+	};
 
 	/** 把刚写进 Pi 会话文件的 entry id 落到 app 消息的 meta.piEntryId（不额外广播 message.updated，避免刷屏）。 */
 	const mapEntry = (e: { entryId: string; role: string; toolCallId?: string }) => {
 		if (e.role === "assistant" && lastAssistantMid) {
 			updateMessage(lastAssistantMid, { meta: { piEntryId: e.entryId } }, false);
+			const pending = pendingRecoveries.get(e.entryId);
+			if (pending) {
+				markRecovery(lastAssistantMid, pending);
+				pendingRecoveries.delete(e.entryId);
+			}
 			lastAssistantMid = null;
 			return;
 		}
@@ -183,14 +192,11 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				onSettled(e.aborted);
 				break;
 			case "context_recovery": {
-				const mark = () => {
-					const row = db.prepare(`SELECT id FROM messages WHERE agent_id = ? AND conversation_id IS ? AND task_id IS ? AND subagent_id IS ?
-						AND role = 'assistant' AND json_extract(meta, '$.piEntryId') = ? ORDER BY rowid DESC LIMIT 1`)
-						.get(agentId, conversationId, taskId, subagentId ?? null, e.entryId) as { id: string } | undefined;
-					if (row) updateMessage(row.id, { meta: { supersededByCompaction: true, compactionRecovering: e.recovering } });
-					return !!row;
-				};
-				if (!mark()) queueMicrotask(mark); // entry_id itself is emitted in a microtask.
+				const row = db.prepare(`SELECT id FROM messages WHERE agent_id = ? AND conversation_id IS ? AND task_id IS ? AND subagent_id IS ?
+					AND role = 'assistant' AND json_extract(meta, '$.piEntryId') = ? ORDER BY rowid DESC LIMIT 1`)
+					.get(agentId, conversationId, taskId, subagentId ?? null, e.entryId) as { id: string } | undefined;
+				if (row) { markRecovery(row.id, e); pendingRecoveries.delete(e.entryId); }
+				else pendingRecoveries.set(e.entryId, { recovering: e.recovering, outcome: e.outcome });
 				break;
 			}
 			case "compaction_start":
@@ -214,5 +220,5 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 		}
 	});
-	return () => { unsubscribe(); native.finish(true); };
+	return () => { unsubscribe(); pendingRecoveries.clear(); native.finish(true); };
 }

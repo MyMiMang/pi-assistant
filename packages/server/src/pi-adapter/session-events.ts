@@ -27,7 +27,7 @@ export type AgentEvent =
 	| { type: "tool_end"; id: string; name: string; isError: boolean; resultText: string }
 	| { type: "tool_update"; id: string; name: string } /** 工具还在跑又有新输出（长命令持续打印）：只当「有动静」，内容不转发 */
 	| { type: "settled"; aborted: boolean }
-	| { type: "context_recovery"; entryId: string; recovering: boolean }
+	| { type: "context_recovery"; entryId: string; recovering: boolean; outcome?: "recovered" | "handed_off" }
 	/** 一条用户消息真正进入了模型上下文（插话在下一个工具边界送达时触发） */
 	| { type: "user_start"; text: string }
 	/**

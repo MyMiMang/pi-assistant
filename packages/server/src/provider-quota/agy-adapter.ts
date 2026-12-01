@@ -1,6 +1,8 @@
 import type { AgyQuotaMapResponse, ProviderQuotaSnapshot, ProviderQuotaWindow } from "@pi-assistant/shared";
 import type { createAgyQuotaService } from "../cli-agents/agy-quota.ts";
 
+import { agyQuotaPeriod, agyQuotaPeriodLabel, agyQuotaPeriodRank } from "../cli-agents/agy-quota-period.ts";
+
 type AgyService = Pick<ReturnType<typeof createAgyQuotaService>, "get" | "refresh">;
 const names: Record<string, string> = { "claude-gpt": "Claude & GPT", gemini: "Gemini", "gemini-pro": "Gemini Pro", "gemini-flash": "Gemini Flash" };
 const tiers = new Set(["Google AI Pro", "Google AI Ultra", "Antigravity", "Free", "Pro", "Ultra", "Google AI Plus"]);
@@ -17,9 +19,9 @@ export function adaptAgyQuota(data: AgyQuotaMapResponse, modelId = ""): Provider
 		const label = names[group.id] ?? "其他模型额度", id = names[group.id] ? group.id : `group-${index}`;
 		const common = { current: isCurrent(group.id) };
 		// 有官方周期桶则只展示桶，避免把相同分组额度重复呈现一次。
-		if (group.buckets.length) for (const [i, bucket] of group.buckets.entries()) {
-			const period = bucket.window === "5h" ? "5 小时额度" : bucket.window === "weekly" ? "周额度" : "剩余额度";
-			windows.push({ ...common, id: `${id}-${i}`, label: `${label} · ${period}`, remainingFraction: fraction(bucket.remainingFraction), resetTime: iso(bucket.resetTime) ?? iso(group.resetTime), disabled: bucket.disabled });
+		if (group.buckets.length) for (const { bucket, i, period } of group.buckets.map((bucket, i) => ({ bucket, i, period: agyQuotaPeriod(bucket.window, bucket.label, bucket.id) }))
+			.sort((a, b) => agyQuotaPeriodRank(a.period) - agyQuotaPeriodRank(b.period))) {
+			windows.push({ ...common, id: `${id}-${i}`, label: `${label} · ${agyQuotaPeriodLabel(period)}`, remainingFraction: fraction(bucket.remainingFraction), resetTime: iso(bucket.resetTime) ?? (period === "5h" ? iso(group.resetTime) : null), disabled: bucket.disabled });
 		} else windows.push({ ...common, id, label, remainingFraction: fraction(group.remainingFraction), resetTime: iso(group.resetTime) });
 	}
 	windows.sort((a, b) => Number(!!b.current) - Number(!!a.current));

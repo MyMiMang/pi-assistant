@@ -1,5 +1,7 @@
 import type { AgyAccountQuota, AgyQuotaBucket, AgyQuotaErrorCode, AgyQuotaGroup, AgyQuotaMapResponse } from "@pi-assistant/shared";
 
+import { agyQuotaPeriod, agyQuotaPeriodLabel, agyQuotaPeriodRank } from "./agy-quota-period.ts";
+
 export const AGY_QUOTA_DEFAULT = "__default__";
 const TTL = 120_000;
 const cooldownMs = 30_000;
@@ -43,15 +45,15 @@ export function parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, available
 	if (Array.isArray(official)) for (const raw of official) {
 		const row = record(raw), label = text(row.displayName);
 		if (!label || !Array.isArray(row.buckets)) continue;
-		const id = /claude|gpt/i.test(label) ? "claude-gpt" : /gemini/i.test(label) ? "gemini" : slug(label);
+		const id = /claude|gpt/i.test(label) ? "claude-gpt" : /gemini/i.test(label) ? (/pro/i.test(label) ? "gemini-pro" : /flash/i.test(label) ? "gemini-flash" : "gemini") : slug(label);
 		if (!id) continue;
 		for (const rawBucket of row.buckets) {
 			const b = record(rawBucket), key = text(b.bucketId), name = text(b.displayName), window = text(b.window);
 			const value = fraction(b.remainingFraction), disabled = b.disabled === true;
 			if (!key || (value === undefined && !disabled)) continue;
-			const g = group(id, id === "claude-gpt" ? "Claude & GPT" : id === "gemini" ? "Gemini" : label);
-			const period = /weekly|\bweek\b/i.test(`${window ?? ""} ${name ?? ""}`) ? "周额度" : /5\s*(?:h\b|hours?\b)/i.test(`${window ?? ""} ${name ?? ""}`) ? "5 小时额度" : undefined;
-			const bucket: AgyQuotaBucket = { id: key, label: period ?? name ?? window ?? "剩余额度", window, remainingFraction: value ?? 0, resetTime: reset(b.resetTime), ...(disabled ? { disabled } : {}) };
+			const g = group(id, id === "claude-gpt" ? "Claude & GPT" : id === "gemini" ? "Gemini" : id === "gemini-pro" ? "Gemini Pro" : id === "gemini-flash" ? "Gemini Flash" : label);
+			const period = agyQuotaPeriod(window, name, key);
+			const bucket: AgyQuotaBucket = { id: key, label: agyQuotaPeriodLabel(period), window: period ?? window, remainingFraction: value ?? 0, resetTime: reset(b.resetTime), ...(disabled ? { disabled } : {}) };
 			g.buckets.push(bucket);
 			if (!disabled) add(g, bucket.remainingFraction, bucket.resetTime ?? null);
 		}
@@ -77,12 +79,13 @@ export function parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, available
 		value: Math.min(value, model.value ?? Infinity), time: earliest(time, model.time),
 	}), { value: Infinity, time: null as string | null });
 	const pro = summarize(gemini.pro), flash = summarize(gemini.flash);
-	if (gemini.pro.length && gemini.flash.length && (pro.value !== flash.value || pro.time !== flash.time)) {
+	if (groups.has("gemini-pro") || groups.has("gemini-flash") || (gemini.pro.length && gemini.flash.length && (pro.value !== flash.value || pro.time !== flash.time))) {
 		for (const model of gemini.pro) addModel(group("gemini-pro", "Gemini Pro"), model);
 		for (const model of gemini.flash) addModel(group("gemini-flash", "Gemini Flash"), model);
 	} else {
 		for (const model of [...gemini.pro, ...gemini.flash]) addModel(group("gemini", "Gemini"), model);
 	}
+	for (const g of groups.values()) g.buckets.sort((a, b) => agyQuotaPeriodRank(agyQuotaPeriod(a.window, a.label, a.id)) - agyQuotaPeriodRank(agyQuotaPeriod(b.window, b.label, b.id)));
 	const result = [...groups.values()].map(g => ({ ...g, remainingFraction: Number.isFinite(g.remainingFraction) ? g.remainingFraction : 0 }));
 	return result.length ? { status: "ok", tier, fetchedAt, cached: false, groups: result } : { ...failure("unsupported", fetchedAt), tier };
 }

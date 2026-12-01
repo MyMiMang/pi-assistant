@@ -62,6 +62,24 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 	runs.set(s, run);
 	const model = s.model;
 	let recoveryEntry: string | undefined;
+	let lastAssistantEntry: string | undefined;
+	let outcome: "recovered" | "handed_off" = "handed_off";
+	const startRecovery = (entryId: string) => {
+		if (recoveryEntry) return;
+		recoveryEntry = entryId;
+		emit(s, { type: "context_recovery", entryId, recovering: true });
+		s.sessionManager.appendContextEdit(entryId, null);
+	};
+	const offEntry = subscribeSession(s, event => {
+		if (event.type === "entry_id" && event.role === "assistant") lastAssistantEntry = event.entryId;
+		// SDK 自行接管 overflow 时也使用同一状态契约，不等 submit 返回后再标记。
+		if (event.type === "compaction_start" && event.reason === "overflow" && lastAssistantEntry) {
+			const entry = s.sessionManager.getBranch().find(e => e.id === lastAssistantEntry);
+			if (entry?.type === "message" && entry.message.role === "assistant" && explicitContextOverflow(entry.message) &&
+				!entry.message.content.some(b => b.type === "toolCall" || ((b.type === "text" || b.type === "thinking") && (b.type === "text" ? b.text : b.thinking).trim()))) startRecovery(entry.id);
+		}
+		if (event.type === "compaction_end" && recoveryEntry) outcome = event.ok && !event.aborted ? "recovered" : "handed_off";
+	});
 	let admitted = false;
 	try {
 		const admission = !input || admitTurn(s, input, () => run.cancelled);
@@ -72,11 +90,10 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		if (once || run.cancelled || run.settled?.aborted || !s.model || !channelCapabilities(s.model).supportsSummary || s.model !== model || last?.role !== "assistant" || last.provider !== model?.provider || last.model !== model.id || last.stopReason !== "error" || !explicitContextOverflow(last)) return;
 		// 明确溢出的请求没有正文或工具调用才可安全重试。已发生的步骤保留，不重放。
 		if (last.content.some((b) => b.type === "toolCall" || (b.type === "text" && b.text.trim()) || (b.type === "thinking" && b.thinking.trim()))) return;
-		const failed = s.sessionManager.getBranch().findLast(e => e.type === "message" && e.message === last);
+		const failed = s.sessionManager.getBranch().findLast(e => e.type === "message" && (e.message === last ||
+			(e.id === lastAssistantEntry && e.message.role === "assistant" && e.message.provider === last.provider && e.message.model === last.model && e.message.stopReason === "error")));
 		if (failed) {
-			recoveryEntry = failed.id;
-			emit(s, { type: "context_recovery", entryId: failed.id, recovering: true });
-			s.sessionManager.appendContextEdit(failed.id, null);
+			startRecovery(failed.id);
 			s.refreshContext();
 		}
 		try { await compactSession(s, undefined, undefined, { trigger: "overflow" }); }
@@ -88,9 +105,14 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 			content: "（系统通知）上下文已整理。请继续完成上文尚未回答的用户请求；已完成的步骤不要重做，状态不明的操作先核实。",
 			display: false,
 		}, { triggerTurn: true });
+		if (!run.cancelled && s.model === model) outcome = "recovered";
 	} finally {
+		offEntry();
 		runs.delete(s);
-		if (recoveryEntry) emit(s, { type: "context_recovery", entryId: recoveryEntry, recovering: false });
+		if (recoveryEntry) {
+			s.refreshContext();
+			emit(s, { type: "context_recovery", entryId: recoveryEntry, recovering: false, outcome: run.cancelled || s.model !== model ? "handed_off" : outcome });
+		}
 		if (run.settled || !admitted) emit(s, { type: "settled", aborted: run.cancelled || !!run.settled?.aborted });
 	}
 }

@@ -18,6 +18,7 @@ import { abortSession, applyModelSettings, compactSession, contextUsage, createP
 import { cliOwnsContext } from "../src/pi-adapter/context-ownership.ts";
 import { boundedCompaction } from "../src/pi-adapter/compaction-fallback.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { emitNativeTool } from "../src/pi-adapter/cli-models/session-context.ts";
 
 let serial = 0;
 const textOf = (m: { content: unknown }) => typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: { text?: string }) => b.text ?? "").join("") : "";
@@ -124,6 +125,9 @@ test("CLI 超阈值不整理，手动仍可整理，普通模型恢复自动整�
 test("明确溢出：公开手动整理一次后安全继续，用户 / 附件只入历史一次，settled 只发最终结果", async (t) => {
 	// 保持本地预估可发送，让 Mock 上游的溢出触发兜底。
 	const f = await fixture(t, { recentChars: 58_000 });
+	const agent = "recovered-overflow-binding";
+	db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agent, agent, "A", "#111", now());
+	t.after(bindSession(f.s, agent, null, null, () => {}));
 	await f.seed();
 	f.events.length = 0;
 	const payloads: string[][] = [];
@@ -139,6 +143,11 @@ test("明确溢出：公开手动整理一次后安全继续，用户 / 附件�
 	assert.ok(payloads.every((p) => p.filter((x) => x.includes("用户唯一输入")).length === 1));
 	assert.equal(f.events.filter((e) => e.type === "settled").length, 1);
 	assert.equal(f.events.at(-1)?.type, "settled");
+	const row = db.prepare("SELECT meta FROM messages WHERE agent_id=? AND status='error' AND role='assistant'").get(agent) as { meta: string };
+	const meta = JSON.parse(row.meta);
+	assert.equal(meta.supersededByCompaction, true);
+	assert.equal(meta.compactionRecovering, false);
+	assert.equal(meta.compactionOutcome, "recovered");
 });
 
 test("溢出恢复经真实 Pi 手动摘要请求；摘要和继续都使用临时 Mock", async (t) => {
@@ -346,6 +355,12 @@ test("真实 hook 的终止与 bindSession 只留一条整理失败消息及正�
 	await promptSession(f.s, "本轮合成消息");
 	const failures = db.prepare("SELECT agent_id,task_id,subagent_id FROM messages WHERE agent_id=? AND role='card' AND status='error' AND json_extract(meta,'$.kind')='compaction-progress'").all(agent);
 	assert.deepEqual(failures.map(row => ({ ...row })), [{ agent_id: agent, task_id: task, subagent_id: task }]);
+	const failed = db.prepare("SELECT meta FROM messages WHERE agent_id=? AND role='assistant' AND status='error'").get(agent) as { meta: string };
+	const meta = JSON.parse(failed.meta);
+	assert.equal(meta.supersededByCompaction, true);
+	assert.equal(meta.compactionRecovering, false);
+	assert.equal(meta.compactionOutcome, "handed_off");
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE agent_id=? AND role='system' AND status='error'").get(agent)?.n, 0);
 	const usage = db.prepare("SELECT provider,subagent_id,input,output FROM usage_calls WHERE agent_id=? AND input>0").all(agent);
 	assert.deepEqual(usage.map(row => ({ ...row })), [{ provider: "ordinary-fixture", subagent_id: task, input: 50, output: 30 }]);
 	assert.equal(f.s.getSessionStats().tokens.total - before, 100);
@@ -380,6 +395,30 @@ test("整理失败、用户停止、带正文或工具调用的错误均不继�
 		assert.equal(s.messages.filter((m) => m.role === "custom" && m.customType === "cli-context-recovery").length, 0);
 		assert.equal(f.events.filter((e) => e.type === "settled").length, 1);
 	}
+});
+
+test("恢复事件先于 entry_id：跨微任务等待并按 entry 隔离补写，最终状态不会被开始状态覆盖", async t => {
+	const f = await fixture(t);
+	const agent = "delayed-recovery-binding";
+	// 用适配层公开事件总线注入乱序的归一化事件，不修改 SDK 或生产监听器。
+	const emit = (session: typeof f.s, event: AgentEvent) => emitNativeTool(session.sessionId, event as never);
+	db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agent, agent, "A", "#111", now());
+	t.after(bindSession(f.s, agent, null, null, () => {}));
+	for (const outcome of ["recovered", "handed_off"] as const) {
+		emit(f.s, { type: "assistant_start" });
+		emit(f.s, { type: "assistant_end", text: "", error: "context window exceeded" });
+		emit(f.s, { type: "context_recovery", entryId: outcome, recovering: true });
+		emit(f.s, { type: "context_recovery", entryId: outcome, recovering: false, outcome });
+		await new Promise<void>(resolve => setImmediate(resolve));
+		emit(f.s, { type: "entry_id", entryId: outcome, role: "assistant" });
+		const row = db.prepare("SELECT meta FROM messages WHERE agent_id=? AND json_extract(meta,'$.piEntryId')=?").get(agent, outcome) as { meta: string };
+		assert.deepEqual(JSON.parse(row.meta), { model: "undefined/undefined", error: "context window exceeded", piEntryId: outcome, supersededByCompaction: true, compactionRecovering: false, compactionOutcome: outcome });
+	}
+	// 已落盘消息的新恢复周期必须清空上一次 outcome；旧消费者无 outcome 也兼容。
+	emit(f.s, { type: "context_recovery", entryId: "recovered", recovering: true });
+	const meta = JSON.parse((db.prepare("SELECT meta FROM messages WHERE agent_id=? AND json_extract(meta,'$.piEntryId')='recovered'").get(agent) as { meta: string }).meta);
+	assert.equal(meta.compactionOutcome, null);
+	assert.equal(meta.compactionRecovering, true);
 });
 
 test("CLI 圆环只取当前模型工具 reported，含缓存，不加 Pi 估算；未知不借用其他模型", async (t) => {
