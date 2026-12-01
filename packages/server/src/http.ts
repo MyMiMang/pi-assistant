@@ -43,7 +43,9 @@ import { mountAgentFolderRoutes } from "./routes/agent-folders.ts";
 import { mountPersonaReviewRoutes } from "./routes/persona-review.ts";
 import { mountModelRoutes } from "./routes/models.ts";
 import { credentialStore } from "./models.ts";
-import { antigravityRtRuntime } from "./cli-services.ts";
+import { antigravityRtRuntime, codexQuotaRuntime } from "./cli-services.ts";
+import { createProviderQuotaService } from "./provider-quota/index.ts";
+import { mountQuotaRoutes } from "./routes/quota.ts";
 import { createAgyAccountVault } from "./cli-agents/agy-account-vault.ts";
 import { createAgyQuotaService } from "./cli-agents/agy-quota.ts";
 import { mountAgyRtImport } from "./routes/agy-rt-import.ts";
@@ -136,6 +138,8 @@ const agyVault = createAgyAccountVault({
 });
 const agyQuota = createAgyQuotaService({ targets: agyVault.quotaTargets, token: agyVault.quotaToken });
 mountAgyRtImport(app, undefined, agyVault, agyQuota);
+const providerQuota = createProviderQuotaService({ agy: agyQuota, codex: codexQuotaRuntime });
+mountQuotaRoutes(app, providerQuota.read);
 // 图片生成模型（image-gen/routes.ts）
 mountImageRoutes(app, localOnly);
 mountPetRoutes(app, localOnly);
@@ -277,6 +281,7 @@ async function proxyDesktop(req: IncomingMessage, socket: import("node:stream").
 export function startHttp() {
 	const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host });
 	server.once("close", closeThemeStore);
+	server.once("close", providerQuota.dispose);
 	// 本地语音识别是可选模块（决策 0013）：启动时不自动下载，用户在 设置 › 语音 显式安装。
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 	const clients = new Map<WebSocket, { deviceId: string | null; authed: boolean }>();

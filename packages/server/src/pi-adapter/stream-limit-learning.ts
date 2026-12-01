@@ -2,13 +2,19 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { isCliQuotaError } from "./cli-models/provider.ts";
 import { learnFromError } from "./model-limits.ts";
+import { observeQuotaHeaders } from "../provider-quota/passive.ts";
 
 type Learn = (provider: string, model: string, limits: { maxTokens?: number; contextWindow?: number }) => Promise<boolean>;
 
 export function installStreamLimitLearning(session: AgentSession, getLearner: () => Learn | null) {
 	const next = session.agent.streamFunction;
 	session.agent.streamFunction = async (model, context, options) => {
-		const source = await next(model, context, options);
+		const originalOnResponse = options?.onResponse;
+		const observedOptions = { ...options, onResponse: (response: import("@earendil-works/pi-ai").ProviderResponse, responseModel: typeof model) => {
+			try { observeQuotaHeaders(model.provider, response.headers); } catch { /* 额度观察不能影响模型响应。 */ }
+			return originalOnResponse?.(response, responseModel);
+		} };
+		const source = await next(model, context, observedOptions);
 		const output = createAssistantMessageEventStream();
 		void (async () => {
 			for await (const event of source) {
@@ -29,7 +35,7 @@ export function installStreamLimitLearning(session: AgentSession, getLearner: ()
 					if (contextWindow) active.contextWindow = contextWindow;
 					void learn?.(active.provider, active.id, { maxTokens, contextWindow }).catch(() => {});
 					if (limits.retry && session.autoRetryEnabled && options?.maxRetries !== 0 && !options?.signal?.aborted && !message.content.length) {
-						const retry = await next({ ...model, ...maxTokens && { maxTokens }, ...contextWindow && { contextWindow } }, context, { ...options, ...maxTokens && { maxTokens } });
+						const retry = await next({ ...model, ...maxTokens && { maxTokens }, ...contextWindow && { contextWindow } }, context, { ...observedOptions, ...maxTokens && { maxTokens } });
 						for await (const retried of retry) output.push(retried);
 						break;
 					}

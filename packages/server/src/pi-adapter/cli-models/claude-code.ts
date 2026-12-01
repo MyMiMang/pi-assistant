@@ -9,6 +9,7 @@
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完，不续用会话、不留 claude 会话记录。
  */
 import { mkdirSync } from "node:fs";
+import { observeClaudeQuotaEvent } from "../../provider-quota/passive.ts";
 import { join } from "node:path";
 import { ClaudeRun, type ClaudeExit } from "../../cli-agents/claude-process.ts";
 import { listClaudeModels } from "../../cli-agents/claude-models.ts";
@@ -79,7 +80,10 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 				bridgeBaseUrl: deps.bridgeBaseUrl(),
 				tools: req.tools as Tool[],
 				args: { model: req.model, effort: req.effort, resumeSessionId: req.resumeSessionId, systemPrompt: req.systemPrompt, noSessionPersistence: req.oneShot || undefined },
-				onEvent: (e) => queue.push(e),
+				onEvent: (e) => {
+					if (e.type === "rate_limit_event") { observeClaudeQuotaEvent(e); return; }
+					queue.push(e);
+				},
 				baseEnv: managedCliEnv(deps.dataDir, "claude-code", { baseEnv: deps.baseEnv }),
 				extraEnv: deps.extraEnv?.(),
 				bridge: deps.bridge ?? toolBridge,

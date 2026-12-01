@@ -51,6 +51,7 @@ export class CodexHub {
 	private starting: Promise<RpcClient> | undefined;
 	private mcp: string[] | undefined;
 	private readonly sinks = new Map<string, ThreadSink>();
+	private readonly globalSinks = new Set<(method: string, params: unknown) => void>();
 	private readonly active = new Set<string>();
 	private readonly loaded = new Set<string>();
 	private idleTimer: NodeJS.Timeout | undefined;
@@ -84,7 +85,10 @@ export class CodexHub {
 			onNotification: (method, params) => {
 				if (holder.c !== this.client) return;
 				const id = isObj(params) && typeof params.threadId === "string" ? params.threadId : "";
-				this.sinks.get(id)?.notification(method, params);
+				if (id) this.sinks.get(id)?.notification(method, params);
+				else for (const fn of [...this.globalSinks]) {
+					try { fn(method, params); } catch { /* 观察者不能打断协议处理 */ }
+				}
 			},
 			onRequest: (id, method, params) => {
 				const tid = isObj(params) && typeof params.threadId === "string" ? params.threadId : "";
@@ -179,6 +183,16 @@ export class CodexHub {
 		return c.request<T>(method, params, timeoutMs);
 	}
 
+	/** 账号级通知不含 threadId，不送给任何对话线程。 */
+	onGlobalNotification(fn: (method: string, params: unknown) => void): () => void {
+		this.globalSinks.add(fn);
+		return () => { this.globalSinks.delete(fn); };
+	}
+
+	readRateLimits(timeoutMs = 15_000): Promise<unknown> {
+		return this.request("account/rateLimits/read", { excludeResetCreditDetails: true }, timeoutMs);
+	}
+
 	respond(id: number | string, result: unknown): void {
 		this.client?.respond(id, result);
 	}
@@ -252,6 +266,7 @@ export class CodexHub {
 		this.disposed = true;
 		this.clearIdle();
 		this.sinks.clear();
+		this.globalSinks.clear();
 		this.client?.close();
 	}
 
