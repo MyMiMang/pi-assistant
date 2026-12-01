@@ -13,7 +13,7 @@
  * 工具步骤占位、流式光标、思考折叠、用户停止都不走兜底，避免把正常的中间态说成出错。
  */
 
-import { modelLimitText } from "@pi-assistant/shared";
+import { modelLimitText, reasoningParameterError } from "@pi-assistant/shared";
 
 export type BotBodyInput = {
 	/** 已去掉思考后的正文（splitThinking 之后的 text） */
@@ -198,8 +198,11 @@ const KIND_TEXT: Record<Exclude<ErrorKind, "unknown">, string> = {
 /** 错误原因写成一句中文；空错误也给一句，不留「什么都没说」。 */
 export function assistantErrorText(error: unknown): string {
 	const raw = readableError(error);
+	const text = classifyText(error, raw);
+	const reasoningErr = reasoningParameterError(text);
+	if (reasoningErr) return reasoningErr;
 	const kind = assistantErrorKind(error);
-	if (kind === "quota" || kind === "rate_limit") return modelLimitText(classifyText(error, raw)) ?? KIND_TEXT[kind];
+	if (kind === "quota" || kind === "rate_limit") return modelLimitText(text) ?? KIND_TEXT[kind];
 	if (kind !== "unknown") return KIND_TEXT[kind];
 	if (!raw) return UNSPECIFIED;
 	return `${clip(raw, MAX_MAIN)}（可以重发或换个模型）`;

@@ -4,10 +4,11 @@
 import { Loader2, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { CustomProviderMeta, RegistryProvider } from "../types";
+import type { CustomProviderMeta, RegistryProvider, RelayCapabilityScope } from "../types";
 import { API_SHORT, buildCustomPutBody, RELAY_APIS } from "./CustomProvider";
 import type { ImageModelsData } from "./ImageModels";
 import { AsrAdapterSection, ImageAdapterSection } from "./OfficialChannelDetail";
+import { RelayCapabilityScopeFields, type ScopeDraft, scopeDraft, scopePayload } from "./RelayCapabilityScope";
 import { Button, Fold, Help, Input, Select } from "./ui";
 
 export function ConnectionAndAdvancedTab({
@@ -34,6 +35,8 @@ export function ConnectionAndAdvancedTab({
 	const [headers, setHeaders] = useState<{ name: string; value: string; saved?: boolean }[]>(() => meta.headerNames.map((n) => ({ name: n, value: "", saved: true })));
 	const [urls, setUrls] = useState<Record<string, string>>(() => Object.fromEntries(RELAY_APIS.map((a) => [a, meta.protocolUrls?.[a] ?? ""])));
 	const [classifiers, setClassifiers] = useState<{ protocol: string; modelId: string }[]>(() => meta.classifiers?.map((c) => ({ protocol: c.protocol, modelId: c.modelId })) ?? []);
+	const [scope, setScope] = useState<ScopeDraft | null>(() => scopeDraft(meta.capabilityScope));
+	const [scopeError, setScopeError] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [savedHint, setSavedHint] = useState(false);
 	const [err, setErr] = useState("");
@@ -47,14 +50,26 @@ export function ConnectionAndAdvancedTab({
 		setHeaders(meta.headerNames.map((n) => ({ name: n, value: "", saved: true })));
 		setUrls(Object.fromEntries(RELAY_APIS.map((a) => [a, meta.protocolUrls?.[a] ?? ""])));
 		setClassifiers(meta.classifiers?.map((c) => ({ protocol: c.protocol, modelId: c.modelId })) ?? []);
-	}, [meta]);
+		setScope(scopeDraft(meta.capabilityScope));
+		setScopeError("");
+		setSavedHint(false);
+		setErr("");
+	}, [meta.id]);
 
 	const saveAll = async () => {
-		setSaving(true);
 		setErr("");
+		setScopeError("");
 		setSavedHint(false);
+		let nextScope: RelayCapabilityScope | null | undefined;
 		try {
-			await api(`/api/models/custom/${encodeURIComponent(meta.id)}`, {
+			nextScope = scope ? scopePayload(scope) : meta.capabilityScope ? null : undefined;
+		} catch (e) {
+			setScopeError(e instanceof Error ? e.message : String(e));
+			return;
+		}
+		setSaving(true);
+		try {
+			const saved = await api<CustomProviderMeta>(`/api/models/custom/${encodeURIComponent(meta.id)}`, {
 				method: "PUT",
 				json: buildCustomPutBody(meta, {
 					name: name.trim(),
@@ -65,9 +80,18 @@ export function ConnectionAndAdvancedTab({
 					headers: headers.filter((h) => h.name.trim()).map((h) => ({ name: h.name.trim(), value: h.saved && !h.value ? undefined : h.value })),
 					protocolUrls: apiType === "auto" ? Object.fromEntries(Object.entries(urls).filter(([, v]) => v.trim())) : {},
 					classifiers: classifiers.filter((c) => c.modelId.trim()).map((c) => ({ protocol: c.protocol, modelId: c.modelId.trim() })),
+					capabilityScope: nextScope,
 				}),
 			});
+			setName(saved?.name ?? name.trim());
+			setApiType(saved?.api ?? apiType);
+			setBaseUrl(saved?.baseUrl ?? baseUrl.trim());
+			setNoKey(saved?.noKey ?? noKey);
 			setApiKey("");
+			setHeaders((saved?.headerNames ?? headers.filter((h) => h.name.trim()).map((h) => h.name.trim())).map((n) => ({ name: n, value: "", saved: true })));
+			setUrls(Object.fromEntries(RELAY_APIS.map((a) => [a, saved?.protocolUrls?.[a] ?? (apiType === "auto" ? urls[a] ?? "" : "")])));
+			setClassifiers((saved?.classifiers ?? classifiers.filter((c) => c.modelId.trim())).map((c) => ({ protocol: c.protocol, modelId: c.modelId })));
+			setScope(scopeDraft(saved && "capabilityScope" in saved ? saved.capabilityScope : (nextScope ?? undefined)));
 			setSavedHint(true);
 			setTimeout(() => setSavedHint(false), 2000);
 			onReload();
@@ -137,6 +161,16 @@ export function ConnectionAndAdvancedTab({
 
 						<ImageAdapterSection provider={provider} images={images} onReload={onReload} />
 						<AsrAdapterSection provider={provider} onReload={onReload} />
+						<RelayCapabilityScopeFields
+							draft={scope}
+							onChange={(next) => {
+								setScopeError("");
+								setScope(next);
+							}}
+							meta={meta}
+							endpoint={apiType === "auto" ? urls["openai-completions"] : baseUrl}
+							error={scopeError}
+						/>
 
 						{classifierProtocols.length > 0 && (
 							<div className="space-y-2 rounded-xl border border-line p-3">

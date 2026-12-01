@@ -18,6 +18,7 @@
   --color-side: var(--side);
   --color-panel: var(--panel);
   --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
   --color-hover: var(--hover);
   --color-mut: var(--mut);
   --color-mut2: var(--mut2);
