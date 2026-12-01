@@ -43,15 +43,24 @@ export function formatQuotaResetTime(iso?: string | null, now = new Date()): str
 	return `${d.getMonth() + 1}月${d.getDate()}日 ${hm} 重置`;
 }
 
-function toPercent(fraction: number): number {
+/** 将毫秒时间戳格式化为「更新于 HH:mm」。 */
+export function formatQuotaUpdatedAt(ts?: number | null): string {
+	if (ts == null || !Number.isFinite(ts)) return "";
+	const d = new Date(ts);
+	if (Number.isNaN(d.getTime())) return "";
+	return `更新于 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+export function toQuotaPercent(fraction: number): number {
 	if (!Number.isFinite(fraction)) return 0;
 	return Math.max(0, Math.min(100, Math.round(fraction * 100)));
 }
 
-function barColor(pct: number): string {
-	if (pct > 25) return "var(--ok, #4d7c59)";
-	if (pct > 10) return "var(--warn, #b87c24)";
-	return "var(--danger, #c44536)";
+/** 进度条统一语义配色：绿色 >= 50%、琥珀 20%–49%、红色 < 20%。 */
+export function quotaBarColor(pct: number): string {
+	if (pct >= 50) return "var(--ok, #16a34a)";
+	if (pct >= 20) return "var(--warn, #d97706)";
+	return "var(--danger, #dc2626)";
 }
 
 function fallbackQuotaError(quota?: AgyAccountQuota): string {
@@ -171,7 +180,7 @@ function QuotaGroupsList({ groups, compact }: { groups: AgyQuotaGroup[]; compact
 	return (
 		<div className={cx("space-y-2", compact && "space-y-1.5")}>
 			{groups.map((g) => {
-				const pct = toPercent(g.remainingFraction);
+				const pct = toQuotaPercent(g.remainingFraction);
 				const reset = formatQuotaResetTime(g.resetTime);
 				return (
 					<div key={g.id} className="space-y-1">
@@ -183,12 +192,12 @@ function QuotaGroupsList({ groups, compact }: { groups: AgyQuotaGroup[]; compact
 							</div>
 						</div>
 						<div className="h-[3px] w-full overflow-hidden rounded-full bg-hover" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`${g.label} 剩余 ${pct}%`}>
-							<div className="h-full rounded-full transition-[width] duration-200" data-quota-bar="" style={{ width: `${pct}%`, backgroundColor: barColor(pct) }} />
+							<div className="h-full rounded-full transition-[width] duration-200" data-quota-bar="" style={{ width: `${pct}%`, backgroundColor: quotaBarColor(pct) }} />
 						</div>
 						{g.buckets.length > 0 && (
 							<div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10.5px] text-mut2 tabular-nums">
 								{g.buckets.map((b) => (
-									<span key={b.id}>{b.label} {toPercent(b.remainingFraction)}%{b.disabled ? "（已停用）" : ""}</span>
+									<span key={b.id}>{b.label} {toQuotaPercent(b.remainingFraction)}%{b.disabled ? "（已停用）" : ""}</span>
 								))}
 							</div>
 						)}
@@ -199,7 +208,7 @@ function QuotaGroupsList({ groups, compact }: { groups: AgyQuotaGroup[]; compact
 	);
 }
 
-function TierTag({ tier }: { tier?: string | null }) {
+export function TierTag({ tier }: { tier?: string | null }) {
 	if (!tier) return null;
 	return <span className="rounded-md border border-line bg-hover/70 px-1.5 py-0.5 text-[10.5px] font-normal text-mut">{tier}</span>;
 }
