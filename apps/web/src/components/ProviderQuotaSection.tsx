@@ -9,7 +9,7 @@ import { ChevronDown, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import type { ProviderQuotaSnapshot, ProviderQuotaWindow } from "../types";
-import { formatQuotaResetTime, formatQuotaUpdatedAt, quotaBarColor, TierTag, toQuotaPercent } from "./AgyQuotaPanel";
+import { formatQuotaResetTime, formatQuotaUpdatedAt, quotaBarColor, quotaPeriodRank, TierTag, toQuotaPercent } from "./AgyQuotaPanel";
 import { Button, cx } from "./ui";
 
 export interface ProviderQuotaSectionProps {
@@ -17,6 +17,20 @@ export interface ProviderQuotaSectionProps {
 	modelId?: string | null;
 	active?: boolean;
 	compact?: boolean;
+}
+
+function windowGroupPrefix(label: string): string | null {
+	const idx = label.indexOf(" · ");
+	if (idx <= 0) return null;
+	return label.slice(0, idx).trim() || null;
+}
+
+function defaultVisibleCount(windows: ProviderQuotaWindow[]): number {
+	if (windows.length <= 3) return windows.length;
+	const p3 = windowGroupPrefix(windows[2].label);
+	const p4 = windowGroupPrefix(windows[3].label);
+	if (p3 && p4 && p3 === p4) return 4;
+	return 3;
 }
 
 function isValidSnapshot(x: unknown): x is ProviderQuotaSnapshot {
@@ -169,13 +183,26 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 
 	const sortedWindows = useMemo(() => {
 		if (!snapshot?.windows?.length) return [];
-		return [...snapshot.windows].sort((a, b) => Number(Boolean(b.current)) - Number(Boolean(a.current)));
+		return [...snapshot.windows].sort((a, b) => {
+			const curDiff = Number(Boolean(b.current)) - Number(Boolean(a.current));
+			if (curDiff !== 0) return curDiff;
+			const pa = windowGroupPrefix(a.label);
+			const pb = windowGroupPrefix(b.label);
+			if (pa === pb) {
+				const ra = quotaPeriodRank(a.label);
+				const rb = quotaPeriodRank(b.label);
+				if (ra !== 1 || rb !== 1) return ra - rb;
+			}
+			return 0;
+		});
 	}, [snapshot?.windows]);
 
 	if (!active || !provider || !snapshot || snapshot.mode === "unsupported") return null;
 
-	const hasOverflow = sortedWindows.length > 3;
-	const visibleWindows = hasOverflow && !expanded ? sortedWindows.slice(0, 3) : sortedWindows;
+	const collapseAt = defaultVisibleCount(sortedWindows);
+	const hiddenCount = Math.max(0, sortedWindows.length - collapseAt);
+	const hasOverflow = hiddenCount > 0;
+	const visibleWindows = hasOverflow && !expanded ? sortedWindows.slice(0, collapseAt) : sortedWindows;
 	const updatedLabel = formatQuotaUpdatedAt(snapshot.fetchedAt);
 
 	return (
@@ -230,7 +257,7 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 							data-testid="context-quota-expand"
 						>
 							<ChevronDown size={12} className={cx("transition-transform", expanded && "rotate-180")} />
-							<span>{expanded ? "收起" : `展开其余 ${sortedWindows.length - 3} 项`}</span>
+							<span>{expanded ? "收起" : `展开其余 ${hiddenCount} 项`}</span>
 						</button>
 					)}
 				</div>
