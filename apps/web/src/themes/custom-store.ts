@@ -10,7 +10,7 @@ import { stripReferenceImages, type ThemeManifestV1 } from "@pi-assistant/shared
 import { ApiError, api } from "../api.ts";
 import type { ServerThemesResponse, ThemeSchemaInfo } from "../types.ts";
 import { customSkinId, manifestIdFromSkin, manifestToCss, themeDefFromManifest, validateThemeManifestCompat } from "./manifest.ts";
-import { registerTheme, THEMES, unregisterTheme } from "./registry.ts";
+import { registerTheme, REMOVED_SKINS, THEMES, unregisterTheme } from "./registry.ts";
 import { fallbackThemeSchema } from "./studio-helpers.ts";
 
 export const CUSTOM_THEMES_KEY = "pia.customThemes";
@@ -74,9 +74,9 @@ function writeAll(list: ThemeManifestV1[], storage: StorageLike | null = safeSto
 	}
 }
 
-/** 内置主题 id 保护：不能覆盖 / 删除。 */
+/** 内置主题（含历史已移除内置 id）保护：不能覆盖 / 删除，与服务端 BUILTIN_THEME_IDS 一致。 */
 export function isBuiltinSkin(skin: string): boolean {
-	return THEMES.some((t) => t.id === skin);
+	return THEMES.some((t) => t.id === skin) || Object.hasOwn(REMOVED_SKINS, skin);
 }
 
 export type SaveResult = { ok: true; manifest: ThemeManifestV1 } | { ok: false; errors: { path: string; message: string }[] };
