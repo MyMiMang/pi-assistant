@@ -123,6 +123,37 @@ test("连续整理继承结构化文件追踪，并兼容旧 SDK 与首轮候选
 	}
 });
 
+for (const [provider, api] of [["antigravity", "antigravity-cli"], ["codex", "codex-app-server"], ["openai-codex", "openai-codex-responses"], ["claude-code", "claude-code-cli"], ["opencode-cli", "opencode-acp"], ["ordinary", "anthropic-messages"], ["ordinary", "google-generative-ai"], ["ordinary", "openai-responses"], ["ordinary", "openai-completions"]]) {
+	test(`${provider}/${api} 旧摘要含十万字文件清单也只请求一次，完整路径留存`, async () => {
+		const primary = model(provider, api, 32_000);
+		const manager = SessionManager.inMemory();
+		const oldTail = manager.appendMessage(user("历史"));
+		const paths = Array.from({ length: 1200 }, (_, i) => `/synthetic/${i}/${"long-path-".repeat(8)}.ts`);
+		const previousSummary = "待验收；禁止发布。\n\n文件操作记录（历史工具调用，不代表计划已执行）：\n" + paths.map(p => `读取：${p}`).join("\n");
+		manager.appendCompaction(previousSummary, oldTail, 100000, { readFiles: paths });
+		const tail = manager.appendMessage(user("继续验收"));
+		const before = JSON.stringify(manager.getBranch());
+		let requests = 0;
+		const h = getHook(boundedCompaction({ confirm: async () => { assert.fail("文件清单不能造成多段确认"); } }));
+		const result = await h({ signal: new AbortController().signal, preparation: {
+			messagesToSummarize: [user("历史")], turnPrefixMessages: [], previousSummary, firstKeptEntryId: tail, tokensBefore: 100000,
+		} }, { model: primary, getSystemPrompt: () => "", sessionManager: manager, abort: () => {}, modelRegistry: {
+			find: () => primary, hasConfiguredAuth: () => true, streamSimple: (_model: unknown, context: unknown) => {
+				requests++;
+				assert.match(JSON.stringify(context), /待验收；禁止发布/);
+				assert.doesNotMatch(JSON.stringify(context), /long-path/);
+				return { result: async () => reply("待验收；禁止发布。") };
+			},
+		} }) as { compaction: { summary: string; firstKeptEntryId: string; details: { readFiles: string[] } } };
+		assert.equal(requests, 1);
+		assert.equal(result.compaction.firstKeptEntryId, tail);
+		assert.match(result.compaction.summary, /history_read.*latest-compaction/);
+		assert.ok(result.compaction.summary.length < 2048);
+		assert.deepEqual(result.compaction.details.readFiles, paths);
+		assert.ok(JSON.stringify(manager.getBranch().filter(e => e.type !== "usage")) === before, "规划和摘要只能追加用量，不能改动原始记录");
+	});
+}
+
 test("当前模型独立整理：API、登录 Codex 和 CLI；失败/不支持均不换渠道", async () => {
 	for (const mode of ["api", "codex-login", "codex-cli", "agy", "native", "refusal", "overflow", "length"] as const) {
 		const api = ({ "codex-login": "openai-codex-responses", "codex-cli": "codex-app-server", agy: "antigravity-cli", native: "native-fixture-acp-native" } as Record<string, string>)[mode] ?? "openai-completions";

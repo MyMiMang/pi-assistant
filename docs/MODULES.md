@@ -136,6 +136,7 @@
 | `pi-adapter/tool-packs.ts` | 按组延迟声明宿主工具、复用 SDK 搜索、沿用注册权限并在激活后提示使用守则 |
 | `pi-adapter/turn-context.ts` | 将动态提供者的回合快照附到起始消息的发送视图，不改系统提示和原始记录 |
 | `pi-adapter/compaction-tail.ts` | 整理前后按持久化尾部核验，AGY 按实际文字和图片占位核验；保护最终用户入口和完整工具组，只从原始分支附加已成功配对的文件事实 |
+| `pi-adapter/compaction-files.ts`、`test/compaction-files.test.ts` | 文件清单保存在整理元数据，模型只携带有界索引；迁移旧中文 / SDK 附录，复用 history_read 按分支分页回查 |
 | `pi-adapter/compaction-checkpoint.ts`、`test/compaction-checkpoint.test.ts` | Pi 公开 custom entry 保存逐段摘要；线路/重点/历史前缀校验、重开续跑、取消与失败不提交半成品 |
 | `test/compaction-fallback.test.ts`、`test/bind-session-compaction.test.ts` | 五种 API 共用整理 hook 的失败续跑、切换失效与通知故障保护；持久进度卡更新及操作/对话隔离 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |

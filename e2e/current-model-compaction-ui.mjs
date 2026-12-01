@@ -1,10 +1,11 @@
 /** Fake agy → real Codex login encoder/local SSE → fake Codex CLI, same conversation. */
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { startMockCodex } from "../packages/server/test/fixtures/mock-codex-responses.ts";
 import { makeTempRun, startTempServer, browserEnv, cleanupTempRun } from "./fixtures/temp-server.mjs";
 import { artifactDir } from "./fixtures/artifacts.mjs";
@@ -16,6 +17,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const run = makeTempRun("pia-current-model-compact-");
 const out = artifactDir("current-model-compaction");
 const resume = process.argv.some(a => a.startsWith("--resume")) ? resumableCompactionScenario() : null;
+const legacyFiles = Array.from({ length: 1200 }, (_, i) => `/synthetic/file-index-${i}/${"long-path-".repeat(8)}.ts`);
+let sessionFile, beforeFileIndex;
 const wireFile = join(run.runDir, "codex-wire.jsonl");
 const scenarioFile = join(run.runDir, "codex-scenario");
 const command = join(run.runDir, "fake-codex.cjs");
@@ -42,6 +45,7 @@ try {
 		const input = JSON.stringify(body.input);
 		if (input.includes("<conversation>")) {
 			assert.ok(!body.tools?.length);
+			assert.doesNotMatch(input, /file-index-\d+/, "文件清单不能再次消耗摘要请求");
 			if (resume) return resume.summary();
 			return "已整理：项目代号青竹；保留停止部署的要求；a.ts 已修改，接下来验收。";
 		}
@@ -65,6 +69,20 @@ try {
 	for (let i = 0; i < (resume ? 8 : 4); i++) {
 		await j(`/api/agents/${agent.id}/messages`, "POST", { text: `第${i}段：项目代号青竹；停止部署；a.ts 已修改。` + "中".repeat(18_000), conversationId: cid });
 		await wait(async () => (await agentNow()).status === "idle", `假反重力第${i}轮完成`);
+	}
+	if (!resume) {
+		// Only this run's stopped temporary session is seeded; no production data or credentials.
+		await server.stop();
+		const dir = join(run.data, "agents", agent.id, "sessions");
+		sessionFile = join(dir, readdirSync(dir).find(name => name.endsWith(".jsonl")));
+		const manager = SessionManager.open(sessionFile);
+		const first = manager.getBranch().find(e => e.type === "message" && e.message.role === "user");
+		assert.ok(first);
+		manager.appendCompaction("项目代号青竹；停止部署；a.ts 已修改；继续验收。\n\n文件操作记录（历史工具调用，不代表计划已执行）：\n" + legacyFiles.map(p => `读取：${p}`).join("\n"), first.id, 100000, { readFiles: legacyFiles });
+		manager.appendCustomEntry("synthetic-file-index-fixture", {});
+		beforeFileIndex = readFileSync(sessionFile);
+		server = start();
+		await wait(async () => { try { return (await j("/api/models")).some(m => m.provider === "openai-codex"); } catch { return false; } }, "重开含旧文件清单的临时对话");
 	}
 	browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true, env: browserEnv(run) });
 	page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "zh-CN" });
@@ -101,6 +119,16 @@ try {
 		assert.ok(summaries.length >= 2);
 		assert.ok(summaries.every(r => r.model === "gpt-6-astra"));
 		assert.match(JSON.stringify(summaries[1].input), /已整理：项目代号青竹/);
+		await server.stop();
+		const persisted = readFileSync(sessionFile);
+		assert.ok(persisted.subarray(0, beforeFileIndex.length).equals(beforeFileIndex), "整理不能重写原始档案");
+		const reopened = SessionManager.open(sessionFile);
+		const compacted = reopened.getBranch().findLast(e => e.type === "compaction");
+		assert.deepEqual(compacted.details.readFiles, legacyFiles);
+		assert.ok(compacted.summary.length < 2048);
+		assert.match(compacted.summary, /history_read.*latest-compaction/);
+		server = start();
+		await wait(async () => { try { return (await j("/api/models")).some(m => m.provider === "openai-codex"); } catch { return false; } }, "重开整理后的临时对话");
 		const box = page.locator('[data-testid="main-conversation"] textarea:not(.pa-card textarea)');
 		await box.fill("继续验收"); await box.press("Enter");
 		await page.getByTestId("main-conversation").getByText("继续验收 a.ts，项目代号青竹，保持停止部署。", { exact: true }).waitFor();
@@ -118,20 +146,20 @@ try {
 		await page.getByTestId("main-conversation").getByText("本机 Codex 已接手，继续验收。", { exact: true }).waitFor();
 		await wait(async () => (await agentNow()).status === "idle", "本机 Codex 完成");
 		const wire = readFileSync(wireFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
-		const start = wire.findLast(row => row.method === "thread/start").params;
+		const threadStart = wire.findLast(row => row.method === "thread/start").params;
 		const turn = wire.findLast(row => row.method === "turn/start").params;
 		const cliModel = (await j("/api/models")).find(m => m.provider === "codex" && m.id === "gpt-6.1-sol");
-		assert.ok(Buffer.byteLength(JSON.stringify({ ...start, ...turn })) > cliModel.contextWindow, "覆盖旧字节/token误拦");
+		assert.ok(Buffer.byteLength(JSON.stringify({ ...threadStart, ...turn })) > cliModel.contextWindow, "覆盖旧字节/token误拦");
 		assert.match(JSON.stringify(turn.input), /项目代号青竹/);
 		assert.match(JSON.stringify(turn.input), /本机交接标记/);
 		assert.match(JSON.stringify(turn.input), /本机 Codex 继续验收/);
-		const tools = new Set(start.dynamicTools.map(({ name }) => name));
+		const tools = new Set(threadStart.dynamicTools.map(({ name }) => name));
 		assert.ok(["activate_tools", "bash", "read"].every(name => tools.has(name)) && ![...tools].some(name => name.startsWith("browser_")), `首轮工具应保留核心工具和按需入口，不暴露延迟浏览器工具：${[...tools].join(", ")}`);
 		assert.equal((await agentNow()).conversation_id, cid);
 		await stableShot(page, page.locator('[data-testid="main-conversation"]'), join(out, "after-cli-handoff.png"));
 		assert.deepEqual(errors, []);
-		writeFileSync(join(out, "result.json"), JSON.stringify({ summaryRequests: summaries.length, sameConversation: true, protocols: ["openai-codex-responses", "codex-app-server"], cliTools: start.dynamicTools.length, realAccounts: false }, null, 2));
-		console.log(`PASS：反重力 → Codex 登录协议 → 本机 Codex，${summaries.length} 段整理、${start.dynamicTools.length} 个工具，原对话续聊。截图：${out}`);
+		writeFileSync(join(out, "result.json"), JSON.stringify({ summaryRequests: summaries.length, sameConversation: true, protocols: ["openai-codex-responses", "codex-app-server"], cliTools: threadStart.dynamicTools.length, fileIndexRecords: legacyFiles.length, reopened: true, realAccounts: false }, null, 2));
+		console.log(`PASS：反重力 → Codex 登录协议 → 本机 Codex，${summaries.length} 段整理、${threadStart.dynamicTools.length} 个工具，${legacyFiles.length} 条文件索引重开保留、原对话续聊。截图：${out}`);
 	}
 } catch (error) {
 	console.error(server?.logs().slice(-4000));

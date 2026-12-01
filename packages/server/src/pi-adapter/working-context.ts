@@ -1,5 +1,6 @@
 /** Model working view; originals remain in Pi's append-only branch (decision 0036). */
 import { estimateTokens, type ContextEditEntryDraft, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { LATEST_COMPACTION } from "./compaction-files.ts";
 
 type Message = ProjectedSessionEntry["messages"][number];
 type Assistant = Extract<Message, { role: "assistant" }>;
@@ -103,13 +104,13 @@ export function workingMessages(messages: readonly Message[], entries: readonly 
 
 /** Scoped by the caller's current branch, never by a user-supplied path or another conversation ID. */
 export function readHistoryRecord(branch: readonly SessionEntry[], input: { entry_id: string; offset?: number; limit?: number }) {
-	const entry = branch.find(e => e.id === input.entry_id);
-	if (!entry || entry.type !== "message") throw new Error("当前会话分支中没有这条历史记录。");
+	const entry = input.entry_id === LATEST_COMPACTION ? branch.findLast(e => e.type === "compaction") : branch.find(e => e.id === input.entry_id);
+	if (!entry || (entry.type !== "message" && entry.type !== "compaction")) throw new Error("当前会话分支中没有这条历史记录。");
 	const offset = input.offset ?? 0;
 	const limit = input.limit ?? 4000;
 	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 8000) throw new Error("历史范围无效：offset 从 0 开始，limit 为 1–8000。");
 	const images: { type: "image"; data: string; mimeType: string }[] = [];
-	const record = JSON.stringify(entry.message, (_key, value) => {
+	const record = JSON.stringify(entry.type === "message" ? entry.message : { details: entry.details, summary: entry.summary }, (_key, value) => {
 		if (value?.type !== "image") return value;
 		images.push(value);
 		return { type: "image", imageIndex: images.length - 1, mimeType: value.mimeType };

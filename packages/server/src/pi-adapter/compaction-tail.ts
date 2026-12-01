@@ -44,9 +44,11 @@ export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], f
 /** Only record completed, unambiguous file operations; read originals even if context_edit hides them. */
 export function extractFileOps(branch: readonly SessionEntry[], endId: string) {
 	const readFiles = new Set<string>(), writtenFiles = new Set<string>(), editedFiles = new Set<string>();
-	const start = branch.findLastIndex(e => e.type === "compaction") + 1;
+	const prior = branch.findLast(e => e.type === "compaction");
+	// Kept messages can precede the compaction entry in the append-only file.
+	const start = prior ? branch.findIndex(e => e.id === prior.firstKeptEntryId) : 0;
 	const end = branch.findIndex(e => e.id === endId);
-	if (end <= start) return { readFiles, writtenFiles, editedFiles };
+	if (start < 0 || end <= start) return { readFiles, writtenFiles, editedFiles };
 	const calls = new Map<string, number>(), results = new Map<string, { at: number; ok: boolean }[]>();
 	branch.forEach((e, at) => {
 		if (e.type !== "message") return;

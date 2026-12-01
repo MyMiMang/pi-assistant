@@ -1,9 +1,10 @@
 /** The SDK owns the single compaction commit. This hook owns all summary calls. */
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { SessionManager, type AgentSession, type ExtensionFactory, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { channelCapabilities } from "./channel-capabilities.ts";
-import { extractFileOps, planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
+import { planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
+import { compactionFileAppendix as fileAppendix, describeCompactionFiles as describeFiles, splitCompactionFiles } from "./compaction-files.ts";
 import { workingMessages } from "./working-context.ts";
 import { finalPayloadOverBudget, maxSummaryReserve, observeInputLimit, requireSummaryOutputCap, runSummaryPlan, SUMMARY_INPUT_TOO_LARGE, summaryPlan } from "./compaction-budget.ts";
 import { CHECKPOINT_TYPE, compactionAnchor, compactionModelRoute as route, summaryCheckpoints } from "./compaction-checkpoint.ts";
@@ -12,23 +13,6 @@ type ModelRef = { provider: string; id: string };
 type ManualCompaction = { error?: string; operationId?: string };
 const manual = new Map<string, ManualCompaction>();
 
-function describeFiles(entries: readonly SessionEntry[], endId: string) {
-	const moved = extractFileOps(entries, endId);
-	const prior = entries.findLast(e => e.type === "compaction");
-	const old = (prior?.details ?? {}) as Record<string, unknown>;
-	const strings = (x: unknown): string[] => Array.isArray(x) ? x.filter((v): v is string => typeof v === "string") : [];
-	const legacy = (label: string) => (prior?.summary ?? "").split("\n\n文件操作记录（来自已发生的调用）：\n")[1]?.split("\n").flatMap(line => line.startsWith(label) ? [line.slice(label.length)] : []) ?? [];
-	return {
-		readFiles: [...new Set([...strings(old.readFiles), ...legacy("读取："), ...moved.readFiles])],
-		writtenFiles: [...new Set([...strings(old.writtenFiles), ...legacy("写入："), ...moved.writtenFiles])],
-		editedFiles: [...new Set([...strings(old.editedFiles), ...legacy("编辑："), ...moved.editedFiles])],
-		modifiedFiles: strings(old.modifiedFiles),
-	};
-}
-function fileAppendix(details: ReturnType<typeof describeFiles>) {
-	const lines = Object.entries(details).flatMap(([kind, paths]) => paths.map(path => `${({ readFiles: "读取", writtenFiles: "写入", editedFiles: "编辑", modifiedFiles: "修改（旧记录）" })[kind]}：${path}`));
-	return lines.length ? `\n\n文件操作记录（历史工具调用，不代表计划已执行）：\n${lines.join("\n")}` : "";
-}
 export function explicitContextOverflow(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
 	const e = message.errorMessage ?? "";
 	return message.stopReason === "error" && !/\b(?:401|403|429)\b|内容审计|content.filter|rate.limit|unauthorized/i.test(e)
@@ -89,7 +73,8 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			});
 			if (!slice) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未发送整理请求。");
 			const history = workingMessages([...p.messagesToSummarize, ...p.turnPrefixMessages, ...slice.moved], entries, model.contextWindow, { mode: "compact" });
-			const plan = summaryPlan(model, history, p.previousSummary ?? "", event.customInstructions ?? "");
+			const previous = branch.findLast(e => e.type === "compaction");
+			const plan = summaryPlan(model, history, splitCompactionFiles(p.previousSummary ?? "", previous?.details).summary, event.customInstructions ?? "");
 			const checkpoints = summaryCheckpoints(model, plan, manager.getBranch?.() ?? []);
 			const validate = () => {
 				signal.throwIfAborted();

@@ -6,7 +6,7 @@ import type { summaryPlan } from "./compaction-budget.ts";
 
 export const CHECKPOINT_TYPE = "pia-compaction-checkpoint";
 // Bump when summary prompt/serialization semantics change; old partials must not cross contracts.
-const CHECKPOINT_VERSION = 2;
+const CHECKPOINT_VERSION = 3;
 export type SummaryCheckpoint = { identity: string; prefix: string; completed: number; summary: string };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const compactionModelRoute = (m: Model<string> | undefined) => m && JSON.stringify([m.provider, m.id, m.api, m.baseUrl, m.contextWindow, m.maxTokens]);
