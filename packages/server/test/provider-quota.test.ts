@@ -10,8 +10,8 @@ import type { Env } from "../src/routes/common.ts";
 const agy: AgyQuotaMapResponse = { activeKey: "private-subject", cooldownMs: 30_000, quotas: {
 	"private-subject": { status: "ok", fetchedAt: 1000, cached: true, tier: "Google AI Pro", groups: [
 		{ id: "claude-gpt", label: "raw@example.com", models: ["Bearer secret"], remainingFraction: .3, resetTime: "2026-11-30T12:00:00Z", buckets: [
-			{ id: "secret", label: "refresh_token=secret", window: "5h", remainingFraction: .5 },
-			{ id: "weekly", label: "weekly", window: "weekly", remainingFraction: .3 },
+			{ id: "weekly", label: "weekly", window: "weekly", remainingFraction: .3, resetTime: null },
+			{ id: "secret", label: "refresh_token=secret", window: "5h", remainingFraction: .5, resetTime: null },
 		] },
 		{ id: "gemini-flash", label: "Gemini Flash", models: ["Flash"], remainingFraction: .8, buckets: [] },
 		{ id: "gemini-pro", label: "Gemini Pro", models: ["Pro"], remainingFraction: .6, buckets: [] },
@@ -27,9 +27,35 @@ test("AGY 按当前模型排序，官方周期桶不重复展示分组；不暴�
 	const claude = adaptAgyQuota(agy, "claude-sonnet-4-6");
 	assert.deepEqual(claude.windows.slice(0, 2).map(w => w.label), ["Claude & GPT · 5 小时额度", "Claude & GPT · 周额度"]);
 	assert.equal(claude.windows[0].resetTime, "2026-11-30T12:00:00.000Z");
+	assert.equal(claude.windows[1].resetTime, null);
+	assert.doesNotMatch(JSON.stringify(claude), /secret|subject|example\.com|Bearer|access_token|refresh_token/);
 	assert.equal(adaptAgyQuota({ ...agy, activeKey: null }).status, "unavailable");
 	assert.doesNotMatch(JSON.stringify(result), /secret|subject|example\.com|Bearer|access_token|refresh_token/);
 });
+test("AGY 适配三字段周期别名、稳定顺序和独立重置时间", () => {
+	for (const field of ["window", "label", "id"] as const) for (const alias of ["5h", "5_hour", "5-hour", "5 hours", "5hr", "5_hours", "5 小时额度", "weekly", "week", "7d", "7_day", "7 days", "周额度"]) {
+		const data = structuredClone(agy), group = data.quotas[data.activeKey!].groups[0];
+		group.buckets = [{ id: "private-subject", label: "raw@example.com token-free-text", [field]: alias, remainingFraction: .2 }];
+		const window = adaptAgyQuota(data, "claude").windows[0];
+		const five = alias.startsWith("5");
+		assert.equal(window.label, `Claude & GPT · ${five ? "5 小时额度" : "周额度"}`);
+		assert.equal(window.resetTime, five ? "2026-11-30T12:00:00.000Z" : null);
+		assert.doesNotMatch(JSON.stringify(window), /subject|example\.com|token-free-text/);
+	}
+	const data = structuredClone(agy), group = data.quotas[data.activeKey!].groups[0];
+	const ownReset = "2099-01-01T00:00:00.000Z";
+	group.buckets = [
+		{ id: "other-a", label: "free text", remainingFraction: .1 },
+		{ id: "week-a", label: "free text", remainingFraction: .2, resetTime: ownReset },
+		{ id: "5h-a", label: "free text", remainingFraction: .3, resetTime: ownReset },
+		{ id: "week-b", label: "free text", remainingFraction: .4 },
+		{ id: "other-b", label: "free text", remainingFraction: .5 },
+	];
+	const windows = adaptAgyQuota(data, "claude").windows.slice(0, 5);
+	assert.deepEqual(windows.map(w => w.remainingFraction), [.3, .2, .4, .1, .5]);
+	assert.deepEqual(windows.map(w => w.resetTime), [ownReset, ownReset, null, null, null]);
+});
+
 test("AGY 适配仅复用现有 get/refresh，各调用一次且仅刷新当前账号", async () => {
 	let gets = 0, refreshes = 0;
 	const signal = new AbortController().signal;

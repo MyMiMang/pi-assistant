@@ -39,7 +39,7 @@ test("官方周期桶与模型合并，补重置时间，保留最紧额度，�
 	assert.equal(quota.tier, "Google AI Pro");
 	const [third, gemini] = quota.groups;
 	assert.deepEqual([third.id, gemini.id], ["claude-gpt", "gemini"]);
-	assert.deepEqual(third.buckets.map(b => [b.label, b.remainingFraction]), [["周额度", 0.43], ["5 小时额度", 1]]);
+	assert.deepEqual(third.buckets.map(b => [b.label, b.remainingFraction]), [["5 小时额度", 1], ["周额度", 0.43]]);
 	assert.deepEqual(third.models, ["Claude Sonnet"]);
 	assert.equal(third.resetTime, new Date(time).toISOString());
 	assert.equal(gemini.remainingFraction, 0.82663125);
@@ -61,6 +61,33 @@ test("可见模型合并挡位，Gemini 仅按不同额度或重置时间拆分�
 	for (const split of [parse(0.6), parse(0.82663125, "2099-01-01T02:00:00Z")]) {
 		assert.deepEqual(split.filter(g => g.id.startsWith("gemini")).map(g => [g.id, g.buckets]), [["gemini-pro", []], ["gemini-flash", []]]);
 	}
+});
+
+test("官方桶三字段周期别名统一白名单，稳定排序，Gemini 官方分组保留 Pro/Flash", () => {
+	const aliases = [["5h", "5_hour", "5-hour", "5 hours", "5hr", "5_hours"], ["weekly", "week", "7d", "7_day", "7 days"]];
+	for (const field of ["window", "displayName", "bucketId"]) for (const [period, values] of aliases.entries()) for (const value of values) {
+		const result = parseAgyQuotaResponses({ loadCodeAssist, availableModels: {}, quotaSummary: { groups: [{ displayName: "Gemini Pro", buckets: [
+			{ bucketId: "fixture", [field]: value, remainingFraction: .4 },
+		] }] } });
+		assert.equal(result.groups[0].buckets[0].label, period === 0 ? "5 小时额度" : "周额度");
+	}
+	const groups = parseAgyQuotaResponses({ loadCodeAssist, availableModels: { models: {
+		"gemini-pro": { displayName: "Gemini Pro", quotaInfo: { remainingFraction: .8 } },
+		"gemini-flash": { displayName: "Gemini Flash", quotaInfo: { remainingFraction: .8 } },
+	} }, quotaSummary: { groups: ["Gemini Pro", "Gemini Flash"].map(displayName => ({ displayName, buckets: [
+		{ bucketId: "other-a", displayName: "private@example.com private-subject", remainingFraction: .1 },
+		{ bucketId: "week-a", remainingFraction: .2 },
+		{ bucketId: "5h-a", remainingFraction: .3 },
+		{ bucketId: "week-b", remainingFraction: .4 },
+		{ bucketId: "other-b", displayName: "token-free-text", remainingFraction: .5 },
+	] })) } }).groups;
+	assert.deepEqual(groups.map(g => g.id), ["gemini-pro", "gemini-flash"]);
+	assert.deepEqual(groups.map(g => g.models), [["Gemini Pro"], ["Gemini Flash"]]);
+	for (const group of groups) {
+		assert.deepEqual(group.buckets.map(b => b.id), ["5h-a", "week-a", "week-b", "other-a", "other-b"]);
+		assert.deepEqual(group.buckets.map(b => b.label), ["5 小时额度", "周额度", "周额度", "剩余额度", "剩余额度"]);
+	}
+	assert.doesNotMatch(JSON.stringify(groups), /private@|private-subject|token-free-text/);
 });
 
 test("HTTP 部分 404 仍返回额度；两路空或错误结构降级", async () => {
