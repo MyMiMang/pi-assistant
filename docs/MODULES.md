@@ -105,7 +105,7 @@
 |---|---|
 | `main.ts` | 启动入口 |
 | `http.ts` | 组装路由、中间件、压缩（具体接口在 `routes/`） |
-| `routes/` | 全部 HTTP 接口：agents、channels、chat-projects（单聊项目：列项目 / 确认 / 先不做 / 停下，写法照 rooms 的项目路由）、common（共用 helper）、desktop、fast-executor（快速执行设置）、host-control、browser（同Page查看票据/WS/输入鉴权）、mcp、memory、models、remote、rooms、routines、skills、system、tool-bridge（Claude Code 工具桥的 MCP 入口，不在 /api 下：只收 127.0.0.1 + 随机令牌）、work-items |
+| `routes/` | 全部 HTTP 接口：agents、channels、chat-projects（单聊项目：列项目 / 确认 / 先不做 / 停下，写法照 rooms 的项目路由）、common（共用 helper）、desktop、fast-executor（快速执行设置）、host-control、browser（同Page查看票据/WS/输入鉴权）、mcp、memory、models、quota（统一多渠道额度查询与刷新）、remote、rooms、routines、skills、system、tool-bridge（Claude Code 工具桥的 MCP 入口，不在 /api 下：只收 127.0.0.1 + 随机令牌）、work-items |
 | `bus.ts` | 实时事件总线（WS） |
 | `config.ts` | 环境变量（PIA_ 前缀） |
 | `db.ts` | SQLite 基础表与轻量迁移 |
@@ -151,6 +151,7 @@
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
+| `provider-quota/` | 统一多渠道额度服务（共享契约 `packages/shared/src/provider-quota.ts`，路由 `routes/quota.ts`）：`codex.ts`（Codex app-server 主动查 + 全局通知稀疏合并 + 空闲回收）、`agy-adapter.ts`（复用 AGY 账号额度按当前模型排序）、`passive.ts`（`openai-codex` / `anthropic` 响应头与 `claude-code` `rate_limit_event` 被动限额捕获）、`index.ts`（统一装配） |
 | `pi-adapter/relay-capabilities.ts` | OpenAI 兼容中转渠道能力范围、证据校验及 UI / Pi 共用有效规格 |
 | `pi-adapter/relay-directory-effort.ts` | 已确认网关 Chat Completions 公开目录的逐型号档位枚举，严格按端点、协议和值校验 |
 | `pi-adapter/relay-add-preview.ts` | 已有渠道新增前的只读候选视图，复用有效能力投影，不保存展示字段 |
@@ -404,7 +405,7 @@
 | `PetSettings.tsx` | 桌宠设置 |
 | `ThemeStudio.tsx` | 主题工作台（可视化调色 / AI 生成 / 开发者 JSON 三页签 + 浅深双模式实时缩略预览 + 全屏实时预览） |
 | `ThemeStudioVisual.tsx` | 主题工作台「可视化调色」分组取色器与圆角/字体/装饰/动效微调面板 |
-| `ThemePreviewBanner.tsx` | 全局实时主题预览顶部浮动条（助理推送或工作台全屏预览时显示，支持切浅深、保存并应用、取消恢复） |
+| `ThemePreviewBanner.tsx` | 全局实时主题预览底部浮动条（助理推送或工作台全屏预览时显示，支持切浅深、保存并应用、取消恢复） |
 | `ThemeImagePicker.tsx` | 主题图片选择 |
 | `ThemePreview.tsx` | 主题预览 |
 | `Downloads.tsx` | 统一下载状态 |
