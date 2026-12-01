@@ -8,7 +8,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { newClientId } from "../replies";
 import type { Message } from "../types";
-import { QuestionCard } from "./Cards";
 import { CompactionProgress } from "./CompactionProgress";
 import { api } from "../api";
 import { Button, Modal } from "./ui";
@@ -20,9 +19,8 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 	const active = useRef<typeof operation>(null);
 	const busy = operation !== null;
 	const reads = useRef<AbortController | null>(null);
-	const [lookup, setLookup] = useState<{ id: string; question?: Message | null; progress?: Message | null; error?: string } | null>(null);
+	const [lookup, setLookup] = useState<{ id: string; progress?: Message | null; error?: string } | null>(null);
 	const currentLookup = operation && lookup?.id === operation.id ? lookup : null;
-	const question = currentLookup?.question;
 	useEffect(() => {
 		if (!operation) return;
 		const controller = new AbortController();
@@ -31,12 +29,12 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 		const current = () => !controller.signal.aborted && active.current === operation;
 		const read = async () => {
 			try {
-				const result = await api<{ question: Message | null; progress?: Message | null }>(`/api/conversations/${operation.conversationId}/compact/question?operationId=${encodeURIComponent(operation.id)}`, {
+				const result = await api<{ progress?: Message | null }>(`/api/conversations/${operation.conversationId}/compact/progress?operationId=${encodeURIComponent(operation.id)}`, {
 					signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
 				});
 				if (current()) setLookup({ id: operation.id, ...result });
 			} catch {
-				if (current()) setLookup({ id: operation.id, error: "暂时无法读取整理确认，稍后会重试；也可以取消整理。" });
+				if (current()) setLookup({ id: operation.id, error: "暂时无法读取整理进度，稍后会重试；也可以暂停整理。" });
 			} finally {
 				if (current()) timer = setTimeout(read, 1000);
 			}
@@ -104,7 +102,6 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 					autoFocus
 					data-testid="compact-instructions"
 				/>
-				{question && <div data-testid="compact-question"><QuestionCard key={question.id} m={question} /></div>}
 				{currentLookup?.progress && <CompactionProgress m={currentLookup.progress} showCancel={false} />}
 				{currentLookup?.error && <p role="status" className="text-sm text-red-500">{currentLookup.error}</p>}
 				{err && (

@@ -11,6 +11,7 @@ import { chmodSync, copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { freePort } from "../src/desktop.ts";
 
 type Json = Record<string, any>;
 const serverDir = join(import.meta.dirname, "..");
@@ -19,7 +20,7 @@ const procs: ReturnType<typeof spawn>[] = [];
 
 async function start(extra: Record<string, string | undefined>) {
 	const dataDir = mkdtempSync(join(tmpdir(), "pia-cc-http-"));
-	const port = 28000 + Math.floor(Math.random() * 3000);
+	const port = await freePort(); // Random ports could query an earlier fixture server before this child even started.
 	const env: Record<string, string | undefined> = { ...process.env, PIA_DATA_DIR: dataDir, PIA_WORKSPACE: join(dataDir, "workspace"), PIA_PORT: String(port), PIA_HOST: "127.0.0.1", PIA_MOCK: "1", PIA_OFFLINE: "1", PIA_SETUP_CHECK_MS: "9999999", ...extra };
 	for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
 	const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", "tsx", "test/launch-memory.ts"], { cwd: serverDir, env: env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });

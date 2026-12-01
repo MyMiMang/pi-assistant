@@ -1,10 +1,11 @@
 import "./setup.ts";
+import { runSummaryPlan } from "../src/pi-adapter/compaction-runner.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { SessionManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { boundedCompaction, explicitContextOverflow } from "../src/pi-adapter/compaction-fallback.ts";
-import { requestSize, runSummaryPlan, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
+import { requestSize, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
 
 const model = (provider: string, api = "openai-completions", contextWindow = 32_000) => ({ provider, id: "summary", api, contextWindow, maxTokens: 1000, baseUrl: `mock://${provider}` }) as Model<string>;
 const user = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
@@ -31,7 +32,7 @@ for (const api of ["openai-completions", "openai-responses", "anthropic-messages
 		const total = summaryPlan(target, history, "", "").parts.length;
 		let requests = 0;
 		const confirmations: number[] = [];
-		const hook = getHook(boundedCompaction({ confirm: async (_n, _m, _s, _id, resumed) => { confirmations.push(resumed ?? 0); return true; } }), manager);
+		const hook = getHook(boundedCompaction({ progress: p => { if (p.status === "running" && p.completed === p.resumed) confirmations.push(p.resumed); } }), manager);
 		const ctx = { model: target, getSystemPrompt: () => "", sessionManager: manager, abort: () => {}, modelRegistry: {
 			find: () => target, hasConfiguredAuth: () => true, streamSimple: () => ({ result: async () => ++requests === 2 ? reply("", "429 quota exceeded") : reply("成功摘要，保留待办") }),
 		} };
@@ -134,7 +135,7 @@ for (const [provider, api] of [["antigravity", "antigravity-cli"], ["codex", "co
 		const tail = manager.appendMessage(user("继续验收"));
 		const before = JSON.stringify(manager.getBranch());
 		let requests = 0;
-		const h = getHook(boundedCompaction({ confirm: async () => { assert.fail("文件清单不能造成多段确认"); } }));
+		const h = getHook(boundedCompaction());
 		const result = await h({ signal: new AbortController().signal, preparation: {
 			messagesToSummarize: [user("历史")], turnPrefixMessages: [], previousSummary, firstKeptEntryId: tail, tokensBefore: 100000,
 		} }, { model: primary, getSystemPrompt: () => "", sessionManager: manager, abort: () => {}, modelRegistry: {

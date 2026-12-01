@@ -41,8 +41,8 @@ for (const mode of ["manual", "overflow"] as const) test(`反重力长历史切�
 	const confirmations: number[] = [];
 	const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
 		model: { provider: "antigravity", id: base.id }, systemPromptAppend: [], tools: [], minimalExtensions: true,
-		extensions: [{ name: "current-model-summary", factory: boundedCompaction({ confirm: async (count, targets) => {
-			confirmations.push(count); assert.deepEqual(targets.map(m => m.provider), ["openai-codex"]); return true;
+		extensions: [{ name: "current-model-summary", factory: boundedCompaction({ progress: p => {
+			if (p.status === "running" && p.completed === 0) confirmations.push(p.total);
 		} }) }],
 	});
 	t.after(() => disposeSession(session));

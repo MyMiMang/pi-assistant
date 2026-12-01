@@ -45,7 +45,7 @@ test("当前 Codex 无工具整理后，携带 115 个工具及中文历史在�
 	const toolNames = ["read", ...customTools.map(t => t.name)];
 	const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
 		model: { provider: CODEX_PROVIDER, id: "gpt-6.1-sol" }, systemPromptAppend: ["中文规则".repeat(2000)], tools: toolNames, customTools, minimalExtensions: true,
-		extensions: [{ name: "current-summary", factory: boundedCompaction({ confirm: async () => true }) }],
+		extensions: [{ name: "current-summary", factory: boundedCompaction() }],
 	});
 	try {
 		const id = session.sessionId;

@@ -13,7 +13,6 @@ import { compactionModelSignal } from "../src/agent-runtime/extensions.ts";
 import { runtime } from "../src/agent-runtime/agent-runtime.ts";
 import { getAgent } from "../src/agent-runtime/rows.ts";
 import { initModels, models as runtimeModels, defaultModel, cliChannelsReady } from "../src/models.ts";
-import { requests } from "../src/requests.ts";
 import { compactionSelectionSignal, saveAgentModel, saveDefaultModel } from "../src/agent-runtime/compaction-selection.ts";
 import { abortSession, applyModelSettings, compactSession, contextUsage, createPiSession, disposeSession, injectContext, lastAssistantText, PiModels, promptSession, sessionStats, subscribeSession, triggerHidden, type AgentEvent, type ExtensionFactory } from "../src/pi-adapter/index.ts";
 import { cliOwnsContext } from "../src/pi-adapter/context-ownership.ts";
@@ -61,7 +60,7 @@ async function fixture(t: TestContext, opts: { provider?: string; dynamic?: bool
 			return { compaction: { summary: "已完成历史步骤；继续当前请求。", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } };
 		});
 	});
-	const s = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"), model: { provider, id: "mock" }, systemPromptAppend: [], extensions: opts.defaultSummary ? [{ name: "fallback", factory: boundedCompaction({ confirm: async () => true, ...opts.summaryOptions }) }] : [{ name: "fixture-compact", factory: compact }], minimalExtensions: true, inMemorySession: true, tools: [] });
+	const s = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"), model: { provider, id: "mock" }, systemPromptAppend: [], extensions: opts.defaultSummary ? [{ name: "fallback", factory: boundedCompaction({ ...opts.summaryOptions }) }] : [{ name: "fixture-compact", factory: compact }], minimalExtensions: true, inMemorySession: true, tools: [] });
 	const events: AgentEvent[] = [];
 	const off = subscribeSession(s, (e) => events.push(e));
 	t.after(async () => { off(); await disposeSession(s); });
@@ -192,7 +191,7 @@ test("普通 API 的手动、阈值和溢出使用同一公开整理 hook；摘�
 	}
 });
 
-test("确认中切模型：旧计划零摘要请求、零提交；成功摘要用量进入会话累计一次", async (t) => {
+test("整理开始即停止：旧计划零摘要请求、零提交；成功摘要用量进入会话累计一次", async (t) => {
 	const success = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true });
 	await success.seed();
 	const before = success.s.getSessionStats().tokens.total;
@@ -200,21 +199,14 @@ test("确认中切模型：旧计划零摘要请求、零提交；成功摘要�
 	await compactSession(success.s);
 	assert.equal(success.s.getSessionStats().tokens.total - before, 100);
 	assert.equal(success.s.sessionManager.getEntries().filter(e => e.type === "usage").length, 1);
-	let ready!: () => void;
-	let allow!: () => void;
-	const entered = new Promise<void>(r => { ready = r; });
-	const consent = new Promise<boolean>(r => { allow = () => r(true); });
-	const f = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true, splitFixture: true, summaryOptions: { confirm: () => { ready(); return consent; } } });
-	const fm = f.faux.getModel();
-	f.models.registerProvider("switch-target", { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: "switch-target" }] });
-	await f.models.setRuntimeApiKey("switch-target", "local-fixture");
+	const selection = new AbortController();
+	const f = await fixture(t, { provider: "ordinary-fixture", defaultSummary: true, splitFixture: true, summaryOptions: {
+		selection: () => selection.signal,
+		progress: p => { if (p.status === "running") selection.abort(new Error("模型已切换")); },
+	} });
 	await f.seed();
 	const requests = f.requestedProviders.length;
-	const attempt = assert.rejects(compactSession(f.s), /模型已切换|线路已变化/);
-	await entered;
-	await applyModelSettings(f.s, f.models, { provider: "switch-target", id: "mock" }, "off");
-	allow();
-	await attempt;
+	await assert.rejects(compactSession(f.s), /模型已切换/);
 	assert.equal(f.requestedProviders.length, requests);
 	assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
 });
@@ -244,9 +236,9 @@ test("批次在途切模型：保留已返回的用量，不发送下一批或�
 	assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
 });
 
-test("持久保存 A→B→A：确认、首/末批及自动忙时均停旧计划", async (t) => {
+test("持久保存 A→B→A：首/末批及自动忙时均停旧计划", async (t) => {
 	const A = { provider: "ordinary-fixture", id: "mock" }, B = { provider: "aba-backup", id: "mock" };
-	for (const mode of ["confirm", "first", "last", "auto"] as const) {
+	for (const mode of ["first", "last", "auto"] as const) {
 		const agent = `selection-${mode}`;
 		db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agent, agent, "A", "#111", now());
 		saveAgentModel(agent, A);
@@ -256,7 +248,6 @@ test("持久保存 A→B→A：确认、首/末批及自动忙时均停旧计划
 		const gate = new Promise<void>(r => { proceed = r; });
 		const f = await fixture(t, { provider: A.provider, defaultSummary: true, splitFixture: true, summaryOptions: {
 			selection: () => compactionSelectionSignal(agent, false),
-			confirm: async () => { if (mode === "confirm" || mode === "auto") { reached(); await gate; } return true; },
 		} });
 		const fm = f.faux.getModel();
 		f.models.registerProvider(B.provider, { api: fm.api, baseUrl: fm.baseUrl, streamSimple: f.streamSimple, models: [{ ...fm, provider: B.provider }] });
@@ -266,13 +257,13 @@ test("持久保存 A→B→A：确认、首/末批及自动忙时均停旧计划
 		const requests = f.requestedProviders.length;
 		const pending = async () => { reached(); await gate; return f.reply("迟到摘要", 100); };
 		const first = f.reply("首批摘要", 100);
-		f.faux.setResponses(mode === "auto" ? [f.overflow()] : mode === "last" ? [first, pending] : [pending]);
+		f.faux.setResponses(mode === "auto" ? [f.overflow(), pending] : mode === "last" ? [first, pending] : [pending]);
 		const op = mode === "auto" ? promptSession(f.s, "自动恢复") : assert.rejects(compactSession(f.s), /模型已切换/);
 		await ready;
 		assert.equal(f.s.model?.provider, A.provider);
 		saveAgentModel(agent, B); saveAgentModel(agent, A);
 		proceed(); await op;
-		const billed = mode === "first" ? 1 : mode === "last" ? 2 : 0;
+		const billed = mode === "last" ? 2 : 1;
 		assert.equal(f.requestedProviders.length - requests, billed + (mode === "auto" ? 1 : 0), mode);
 		assert.equal(f.s.getSessionStats().tokens.total - before, billed * 100, mode);
 		assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0, mode);
@@ -283,12 +274,11 @@ test("实际回落默认时保存 ABA 停旧整理；有效显式同模型不受
 	await initModels(memoryCredentialStore());
 	await cliChannelsReady();
 	const A = { provider: "ordinary-fixture", id: "mock" }, B = { provider: "r4-alternate", id: "mock" };
-	for (const mode of ["confirm", "first", "last", "auto", "inherit", "explicit", "same", "unrelated"] as const) {
+	for (const mode of ["first", "last", "auto", "inherit", "explicit", "same", "unrelated"] as const) {
 		const agent = `r4-${mode}`, cid = `${agent}-conv`;
 		const explicit = ["explicit", "same", "unrelated"].includes(mode);
-		const split = ["confirm", "first", "last"].includes(mode);
+		const split = ["first", "last"].includes(mode);
 		const stop = !["explicit", "same", "unrelated"].includes(mode);
-		const confirm = mode === "confirm";
 		const rt = runtime(agent, cid);
 		db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agent, agent, "A", "#111", now());
 		db.prepare("INSERT INTO conversations(id,agent_id,title,created_at,updated_at) VALUES(?,?,?,?,?)").run(cid, agent, "fixture", now(), now());
@@ -299,13 +289,6 @@ test("实际回落默认时保存 ABA 停旧整理；有效显式同模型不受
 		const gate = new Promise<void>(r => { resume = r; });
 		const f = await fixture(t, { provider: A.provider, defaultSummary: true, splitFixture: split, summaryOptions: {
 			...compactionEffects(agent, cid, null), selection: () => compactionModelSignal(agent, cid, false),
-			confirm: async (count, _targets, signal) => {
-				assert.equal(count, 2);
-				if (!confirm) return true;
-				const result = requests.question(agent, null, "R4 合成确认", ["继续整理", "取消"], false, cid, {}, signal);
-				reached();
-				return (await result).answer === "继续整理";
-			},
 		} });
 		const fm = f.faux.getModel();
 		for (const pick of [A, B]) {
@@ -321,8 +304,6 @@ test("实际回落默认时保存 ABA 停旧整理；有效显式同模型不受
 		const op = (mode === "auto" ? promptSession(f.s, "自动溢出") : compactSession(f.s)).catch((e: unknown) => e);
 		await Promise.race([ready, op.then(result => assert.fail(`${mode}: 未到测试检查点：${String(result)}`))]);
 		if (mode === "auto") assert.equal(f.s.isStreaming, true);
-		const question = confirm ? requests.pendingQuestionId(cid, "R4 合成确认") : null;
-		if (confirm) assert.ok(question);
 		if (mode === "unrelated") {
 			const other = `${agent}-other`;
 			db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(other, other, "B", "#111", now());
@@ -340,14 +321,12 @@ test("实际回落默认时保存 ABA 停旧整理；有效显式同模型不受
 			if (stop) assert.match(String(result), /模型已切换/, mode);
 			else assert.ok(!(result instanceof Error), mode);
 		}
-		const billed = confirm ? 0 : mode === "last" ? 2 : 1;
+		const billed = mode === "last" ? 2 : 1;
 		assert.equal(f.requestedProviders.length - requestsBefore, billed + (mode === "auto" ? 1 : 0), mode);
 		assert.equal(f.s.getSessionStats().tokens.total - before, billed * 100, mode);
 		assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "usage").length, billed, mode);
 		assert.equal(db.prepare("SELECT COUNT(*) AS n FROM usage_calls WHERE agent_id=? AND conversation_id=?").get(agent, cid)?.n, billed, mode);
 		assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, stop ? 0 : 1, mode);
-		assert.equal(requests.pendingQuestionId(cid, "R4 合成确认"), null);
-		if (question) assert.equal(requests.resolve(question, { answer: "继续整理" }, "fixture").error, "already_resolved");
 	}
 });
 

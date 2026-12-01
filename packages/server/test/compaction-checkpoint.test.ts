@@ -1,4 +1,5 @@
 import "./setup.ts";
+import { runSummaryPlan } from "../src/pi-adapter/compaction-runner.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -10,7 +11,7 @@ import { config } from "../src/config.ts";
 import { compactSession, createPiSession, disposeSession, PiModels } from "../src/pi-adapter/index.ts";
 import { boundedCompaction, type CompactionProgress } from "../src/pi-adapter/compaction-fallback.ts";
 import { CHECKPOINT_TYPE, compactionAnchor, compactionModelRoute, summaryCheckpoints } from "../src/pi-adapter/compaction-checkpoint.ts";
-import { requestSize, runSummaryPlan, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
+import { requestSize, summaryPlan } from "../src/pi-adapter/compaction-budget.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 import { codexFixtureCredentials, registerMockCodex, startMockCodex } from "./fixtures/mock-codex-responses.ts";
 
@@ -49,19 +50,19 @@ test("长代码采用带余量的 token 预算，全文保留且每段含前摘�
 	});
 });
 
-test("已验证的段落才落断点，取消后的迟到结果和不完整结果不能保存", async () => {
-	for (const mode of ["late", "length", "tool", "empty", "large"] as const) {
+test("完整生成结果先落断点，取消后不继续；不完整、工具调用与空结果不能保存", async () => {
+	for (const mode of ["late", "length", "tool", "empty"] as const) {
 		const signal = new AbortController();
 		const plan = summaryPlan(model, [user("中".repeat(20_000))], "", "");
 		const saved: number[] = [];
 		await assert.rejects(runSummaryPlan(plan, signal.signal, async () => {
 			if (!saved.length) return reply("第一段已保存");
 			if (mode === "late") signal.abort();
-			return { ...reply(mode === "empty" ? "" : mode === "large" ? "中".repeat(9000) : "第二段"),
+			return { ...reply(mode === "empty" ? "" : "第二段"),
 				...(mode === "length" ? { stopReason: "length" as const } : {}),
 				...(mode === "tool" ? { content: [{ type: "toolCall" as const, name: "write", id: "no", arguments: {} }] } : {}) };
 		}, undefined, undefined, n => saved.push(n)));
-		assert.deepEqual(saved, [1], mode);
+		assert.deepEqual(saved, mode === "late" ? [1, 2] : [1], mode);
 	}
 });
 
@@ -84,8 +85,9 @@ test("真实 Pi 文件和 Codex 登录编码：额度失败后重开会话只发
 	const confirmations: { remaining: number; resumed: number }[] = [];
 	const open = () => createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"), sessionFile: manager.getSessionFile(),
 		model: { provider: "openai-codex", id: "gpt-6-astra" }, tools: [], systemPromptAppend: [], minimalExtensions: true,
-		extensions: [{ name: "resumable", factory: boundedCompaction({ progress: p => progress.push(p), confirm: async (remaining, _m, _s, _id, resumed) => {
-			confirmations.push({ remaining, resumed: resumed ?? 0 }); return true;
+		extensions: [{ name: "resumable", factory: boundedCompaction({ progress: p => {
+			progress.push(p);
+			if (p.status === "running" && p.completed === p.resumed) confirmations.push({ remaining: p.total - p.completed, resumed: p.resumed });
 		} }) }],
 	});
 	let session = await open();

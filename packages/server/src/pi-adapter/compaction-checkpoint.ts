@@ -5,7 +5,8 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { summaryPlan } from "./compaction-budget.ts";
 
 export const CHECKPOINT_TYPE = "pia-compaction-checkpoint";
-// Bump when summary prompt/serialization semantics change; old partials must not cross contracts.
+// Bump when source serialization/summary meaning changes. Length guidance keeps v3 sources
+// compatible; complete oversized replies are durable candidates and must be reduced before use.
 const CHECKPOINT_VERSION = 3;
 export type SummaryCheckpoint = { identity: string; prefix: string; completed: number; summary: string };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -25,7 +26,7 @@ export function summaryCheckpoints(model: Model<string>, plan: ReturnType<typeof
 		const data = entry.data as Partial<SummaryCheckpoint> | null;
 		if (!data || data.identity !== identity || !Number.isSafeInteger(data.completed) || data.completed! <= 0 ||
 			data.completed! > plan.parts.length || data.prefix !== prefixes[data.completed!] || typeof data.summary !== "string" ||
-			!data.summary.trim() || Buffer.byteLength(JSON.stringify(data.summary)) - 2 > plan.carry) continue;
+			!data.summary.trim()) continue;
 		resume = { completed: data.completed!, summary: data.summary };
 		break;
 	}

@@ -76,17 +76,6 @@ export const requests = {
 		const r = db.prepare("SELECT id FROM requests WHERE conversation_id = ? AND status = 'pending' AND kind = 'question' AND json_extract(payload, '$.question') = ? ORDER BY rowid DESC LIMIT 1").get(conversationId, question) as { id: string } | undefined;
 		return r?.id ?? null;
 	},
-	manualCompactionQuestion(agentId: string, conversationId: string, operationId: string) {
-		const row = db.prepare(`SELECT id FROM requests WHERE agent_id = ? AND conversation_id = ?
-			AND task_id IS NULL AND status = 'pending' AND kind = 'question'
-			AND json_extract(payload, '$.purpose') = 'manual-compaction'
-			AND json_extract(payload, '$.operationId') = ? LIMIT 1`).get(agentId, conversationId, operationId) as { id: string } | undefined;
-		const live = row && pending.get(row.id);
-		const m = live && getMessage(live.messageId);
-		return m?.role === "card" && m.agent_id === agentId && m.conversation_id === conversationId && m.task_id == null && m.subagent_id == null &&
-			m.meta.kind === "question" && m.meta.status === "pending" && m.meta.requestId === row?.id && m.meta.taskId == null &&
-			m.meta.purpose === "manual-compaction" && m.meta.operationId === operationId ? m : null;
-	},
 	resolve(id: string, r: { approved?: boolean; answer?: string; note?: string; scope?: "task" }, by: string) {
 		const row = db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
 		if (!row) return { ok: false, error: "not_found" };

@@ -72,7 +72,7 @@ test("四个编程工具来回切换：各自分段停止续跑、传递摘要�
 	const progress: CompactionProgress[] = [];
 	const session = await createPiSession({ models, cwd: dataDir, agentDir: join(dataDir, "agent"), sessionDir: join(dataDir, "sessions"),
 		model: targets[0], modelSelectionSignal: () => modelSelection.signal, systemPromptAppend: ["合成切换验收"], tools: ["echo"], customTools: [echo] as never, minimalExtensions: true,
-		extensions: [{ name: "current-model-summary", factory: boundedCompaction({ confirm: async () => true, progress: p => {
+		extensions: [{ name: "current-model-summary", factory: boundedCompaction({ progress: p => {
 			progress.push(p);
 			if (stopAfterFirst && p.status === "running" && p.completed === 1) session.abortCompaction();
 		} }) }],
@@ -267,7 +267,7 @@ test("四个编程工具来回切换：各自分段停止续跑、传递摘要�
 		const open = (model: typeof targets[number]) => createPiSession({ models, cwd:dataDir, agentDir:join(dataDir,"agent"), sessionDir:join(dataDir,"reopen"), sessionFile:manager.getSessionFile(),
 			model, systemPromptAppend:[], tools:["echo"], customTools:[echo] as never, minimalExtensions:true,
 			extensions:[{name:"observe-cut",factory:pi=>{pi.on("session_before_compact", event=>{ sdkCut=event.preparation.firstKeptEntryId; });}},
-				{name:"bounded-compaction",factory:boundedCompaction({confirm:async()=>true})}], });
+				{name:"bounded-compaction",factory:boundedCompaction()}], });
 		let reopened = await open(targets[1]);
 		try {
 			selectScenario("summary");

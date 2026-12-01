@@ -6,8 +6,10 @@ import { channelCapabilities } from "./channel-capabilities.ts";
 import { planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
 import { compactionFileAppendix as fileAppendix, describeCompactionFiles as describeFiles, splitCompactionFiles } from "./compaction-files.ts";
 import { workingMessages } from "./working-context.ts";
-import { finalPayloadOverBudget, maxSummaryReserve, observeInputLimit, requireSummaryOutputCap, runSummaryPlan, SUMMARY_INPUT_TOO_LARGE, summaryPlan } from "./compaction-budget.ts";
+import { finalPayloadOverBudget, maxSummaryReserve, observeInputLimit, requireSummaryOutputCap, SUMMARY_INPUT_TOO_LARGE, summaryPlan } from "./compaction-budget.ts";
 import { CHECKPOINT_TYPE, compactionAnchor, compactionModelRoute as route, summaryCheckpoints } from "./compaction-checkpoint.ts";
+import { summaryBytes } from "./compaction-output.ts";
+import { runSummaryPlan } from "./compaction-runner.ts";
 
 type ModelRef = { provider: string; id: string };
 type ManualCompaction = { error?: string; operationId?: string };
@@ -19,10 +21,9 @@ export function explicitContextOverflow(message: Pick<AssistantMessage, "stopRea
 		&& (/prompt too long\s*:?\s*\d+\s*>\s*\d+|codex.*input exceeds.*context/i.test(e) || isContextOverflow(message as AssistantMessage));
 }
 
-export type CompactionProgress = { completed: number; total: number; resumed: number; model: string; operationId?: string; status: "running" | "done" | "interrupted" };
+export type CompactionProgress = { completed: number; total: number; resumed: number; needsReduction?: boolean; model: string; operationId?: string; status: "running" | "done" | "interrupted" };
 type SummaryOptions = {
 	selection?: () => AbortSignal;
-	confirm?: (batches: number, targets: readonly ModelRef[], signal: AbortSignal, operationId?: string, resumed?: number) => Promise<boolean>;
 	progress?: (progress: CompactionProgress) => void;
 	failure?: (reason: string) => void;
 	usage?: (model: ModelRef, usage: AssistantMessage["usage"]) => void;
@@ -76,17 +77,18 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			const previous = branch.findLast(e => e.type === "compaction");
 			const plan = summaryPlan(model, history, splitCompactionFiles(p.previousSummary ?? "", previous?.details).summary, event.customInstructions ?? "");
 			const checkpoints = summaryCheckpoints(model, plan, manager.getBranch?.() ?? []);
+			const validateHistory = () => {
+				if (ctx.sessionManager !== manager || manager.getSessionId() !== id || compactionAnchor(manager.getBranch?.() ?? []) !== anchor)
+					throw new Error("整理期间会话历史已变化，请重新整理。");
+			};
 			const validate = () => {
-				signal.throwIfAborted();
-				if (route(ctx.model) !== selectedRoute || ctx.sessionManager !== manager || manager.getSessionId() !== id ||
-					compactionAnchor(manager.getBranch?.() ?? []) !== anchor || route(registry.find(model.provider, model.id)) !== registeredRoute || registry.getProvider?.(model.provider) !== provider)
+				signal.throwIfAborted(); validateHistory();
+				if (route(ctx.model) !== selectedRoute || route(registry.find(model.provider, model.id)) !== registeredRoute || registry.getProvider?.(model.provider) !== provider)
 					throw new Error("整理期间会话或模型线路已变化，请重新整理。");
 			};
-			const remainingBatches = plan.parts.length - checkpoints.resume.completed;
-			const confirmed = remainingBatches <= 1 || await options.confirm?.(remainingBatches, [model], signal, slot?.operationId, checkpoints.resume.completed);
 			validate();
-			if (!confirmed) throw new Error("分段整理已取消，未发送。");
 			progress = { total: plan.parts.length, completed: checkpoints.resume.completed, resumed: checkpoints.resume.completed,
+				needsReduction: summaryBytes(checkpoints.resume.summary) > plan.carry,
 				model: model.name || model.id, operationId: slot?.operationId, status: "running" };
 			notifyProgress(progress);
 			const result = await runSummaryPlan(plan, signal,
@@ -105,16 +107,19 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 					if (response.errorMessage) observeInputLimit(model, response.errorMessage);
 					if (response.usage?.totalTokens > 0) {
 						if (manager instanceof SessionManager) manager.appendUsage("compaction", model.provider, model.id, response.usage);
-						options.usage?.(model, response.usage);
+						try { options.usage?.(model, response.usage); } catch { /* An optional accounting notification cannot discard a saved reply. */ }
 					}
 					validate();
 				}, checkpoints.resume, (completed, summary) => {
-					validate();
+					// Persist complete replies even if a stop/model switch raced the response.
+					// Identity still binds them to the original route; changed branches cannot receive them.
+					validateHistory();
 					pi.appendEntry(CHECKPOINT_TYPE, checkpoints.checkpoint(completed, summary));
-					progress = { ...progress!, completed };
-					notifyProgress(progress);
+					if (progress) {
+						progress = { ...progress, completed, needsReduction: summaryBytes(summary) > plan.carry };
+						notifyProgress(progress);
+					}
 				});
-			if (!result.summary) throw new Error("摘要渠道未完成整理；没有保存摘要。" + (result.error ? ` ${result.error.slice(0, 240)}` : ""));
 			const details = describeFiles(branch, slice.firstKeptEntryId);
 			const summary = result.summary + fileAppendix(details);
 			if (!verifyCompactedContextFit(model, summary, slice.tail, systemPrompt, tools)) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未保存摘要。");

@@ -15,8 +15,8 @@ import { resumableCompactionScenario } from "./resumable-compaction-flow.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const run = makeTempRun("pia-current-model-compact-");
-const out = artifactDir("current-model-compaction");
-const resume = process.argv.some(a => a.startsWith("--resume")) ? resumableCompactionScenario() : null;
+const out = artifactDir(process.argv.includes("--oversized") ? "oversized-compaction" : "current-model-compaction");
+const resume = process.argv.some(a => a.startsWith("--resume") || a === "--oversized") ? resumableCompactionScenario({ oversized: process.argv.includes("--oversized") }) : null;
 const legacyFiles = Array.from({ length: 1200 }, (_, i) => `/synthetic/file-index-${i}/${"long-path-".repeat(8)}.ts`);
 let sessionFile, beforeFileIndex;
 const wireFile = join(run.runDir, "codex-wire.jsonl");
@@ -43,10 +43,10 @@ try {
 	codex = await startMockCodex(body => {
 		assert.equal(body.max_output_tokens, undefined);
 		const input = JSON.stringify(body.input);
-		if (input.includes("<conversation>")) {
+		if (input.includes("<conversation>") || input.includes("<summary-to-shorten>")) {
 			assert.ok(!body.tools?.length);
 			assert.doesNotMatch(input, /file-index-\d+/, "文件清单不能再次消耗摘要请求");
-			if (resume) return resume.summary();
+			if (resume) return resume.summary(input);
 			return "已整理：项目代号青竹；保留停止部署的要求；a.ts 已修改，接下来验收。";
 		}
 		assert.match(input, /项目代号青竹/);
@@ -100,12 +100,7 @@ try {
 	await stableShot(page, dialog, join(out, "before-compact.png"));
 	await page.getByTestId("compact-instructions").fill("保留代号、停止指令和待办");
 	await page.getByTestId("compact-focus").click();
-	const question = page.getByTestId("compact-question");
-	await question.waitFor();
-	assert.doesNotMatch(await question.innerText(), /请选择.*模型|选定后还需/);
-	assert.match(await question.innerText(), /当前模型/);
-	await stableShot(page, dialog, join(out, "current-model-batches.png"));
-	await question.getByRole("button", { name: "继续整理", exact: true }).click();
+	assert.equal(await page.getByTestId("compact-question").count(), 0, "整理自动开始，不再等待提问卡");
 	if (resume) {
 		await resume.verify({ page, dialog, j, cid, out, wait, before: process.argv.includes("--resume-before"), restart: async () => {
 			await server.stop(); server = start();
@@ -161,6 +156,8 @@ try {
 		writeFileSync(join(out, "result.json"), JSON.stringify({ summaryRequests: summaries.length, sameConversation: true, protocols: ["openai-codex-responses", "codex-app-server"], cliTools: threadStart.dynamicTools.length, fileIndexRecords: legacyFiles.length, reopened: true, realAccounts: false }, null, 2));
 		console.log(`PASS：反重力 → Codex 登录协议 → 本机 Codex，${summaries.length} 段整理、${threadStart.dynamicTools.length} 个工具，${legacyFiles.length} 条文件索引重开保留、原对话续聊。截图：${out}`);
 	}
+	const messages = await j(`/api/agents/${agent.id}/messages?conversation=${cid}&limit=500`);
+	assert.ok(messages.every(m => m.meta?.kind !== "question"), "整个整理过程不生成提问卡");
 } catch (error) {
 	console.error(server?.logs().slice(-4000));
 	if (page) await page.screenshot({ path: join(out, "failure.png") }).catch(() => {});

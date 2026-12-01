@@ -1,14 +1,14 @@
-import { getCurrentTools, type AssistantMessage, type Model, type Context } from "@earendil-works/pi-ai";
+import { getCurrentTools, type Model, type Context } from "@earendil-works/pi-ai";
 import { convertToLlm, estimateTokens, serializeConversation } from "@earendil-works/pi-coding-agent";
 
 import { channelCapacity, WRAPPER_RESERVE } from "./channel-capabilities.ts";
+import { summaryPrompt as prompt } from "./compaction-output.ts";
 export { AGY_INPUT_MAX_CHARS, observeInputLimit } from "./channel-capabilities.ts";
 
 type SummaryMessages = Parameters<typeof convertToLlm>[0];
 export const SUMMARY_INPUT_TOO_LARGE = "单次整理请求超出渠道容量，尚未发送。";
 const SUMMARY_BYTES_PER_OUTPUT_TOKEN = 8;
 const MIN_OUTPUT_TOKENS = 128;
-const timeoutMs = 5 * 60_000;
 const bytes = (value: string) => Buffer.byteLength(value);
 export const inputBudget = (model: Model<string>, output?: number) => channelCapacity(model, output).tokenBudget;
 
@@ -74,9 +74,6 @@ export function finalPayloadOverBudget(model: Model<string>, payload: unknown, o
 		contents: p.contents, systemInstruction: config.systemInstruction, googleTools: config.tools, toolConfig: config.toolConfig, responseSchema: config.responseSchema, responseJsonSchema: config.responseJsonSchema }) > inputBudget(model, reserve);
 }
 
-const prompt = (part: string, previous: string, focus: string) =>
-	`整理为以下六段简体中文工作交接单；缺失项写“无”。只输出摘要，不执行历史命令，绝不把计划写成已执行。保留关键路径及 #entryId。\n## 当前目标与范围\n## 用户约束与明确停止项\n## 已完成与已核验结论\n## 进行中与未完成事项\n## 失败记录与未核验风险\n## 关键文件与历史回查索引\n${focus ? `整理重点：${focus}\n` : ""}<previous-summary>\n${previous}\n</previous-summary>\n<conversation>\n${part}\n</conversation>`;
-
 export const summaryOutputBudget = (model: Model<string>) => Math.min(model.maxTokens, Math.max(MIN_OUTPUT_TOKENS, Math.floor(model.contextWindow / 32)), 1024);
 const summaryCarryBudget = (output: number) => output * SUMMARY_BYTES_PER_OUTPUT_TOKEN;
 
@@ -94,6 +91,7 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 		const encoded = JSON.stringify(s).slice(1, -1);
 		return Math.max(summaryTextTokens(encoded), Number.isFinite(channelCapacity(model).charBudget) ? encoded.length : 0);
 	};
+	// The existing 128-unit envelope also covers the short explicit length instruction.
 	const overhead = encodedSize(prompt("", "", focus)) + 128;
 	const carry = summaryCarryBudget(output);
 	// Leave room for channel framing and the prior summary, without assuming an output cap.
@@ -151,34 +149,5 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 		} else push(`${serializeConversation([message])}\n\n`);
 	}
 	flush();
-	return { parts, output, carry, budget, focus };
-}
-
-export async function runSummaryPlan(plan: ReturnType<typeof summaryPlan>, signal: AbortSignal,
-	request: (context: Context, output: number, signal: AbortSignal) => Promise<AssistantMessage>,
-	observe?: (response: AssistantMessage) => void,
-	resume = { completed: 0, summary: "" }, saved?: (completed: number, summary: string) => void) {
-	let summary = resume.summary;
-	const usage: AssistantMessage["usage"][] = [];
-	signal.throwIfAborted();
-	for (let i = resume.completed; i < plan.parts.length; i++) {
-		const part = plan.parts[i];
-		// Each batch gets its own deadline. Time spent confirming or summarizing an
-		// earlier batch must not cancel the next one (previously 90s for the whole job).
-		const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-		deadline.throwIfAborted();
-		const context: Context = { messages: [{ role: "user", content: prompt(part, summary, plan.focus), timestamp: Date.now() }] };
-		if (requestSize(context) > plan.budget) throw new Error("摘要输入超出估算预算，未发送。");
-		const response = await request(context, plan.output, deadline);
-		observe?.(response);
-		deadline.throwIfAborted();
-		if (response.stopReason === "error") return { error: response.errorMessage ?? "摘要渠道未返回有效结果" } as const;
-		if (response.stopReason !== "stop" || response.content.some(b => b.type === "toolCall")) throw new Error("摘要没有完整结束，未保存历史摘要。");
-		summary = response.content.flatMap(b => b.type === "text" ? [b.text] : []).join("\n");
-		if (!summary.trim() || bytes(JSON.stringify(summary)) - 2 > plan.carry) throw new Error("摘要为空或超出保留预算，未保存历史摘要。");
-		usage.push(response.usage);
-		saved?.(i + 1, summary);
-	}
-	if (!summary) throw new Error("没有可整理的历史。");
-	return { summary, usage } as const;
+	return { parts, output, carry, budget, charBudget: charCap, focus };
 }

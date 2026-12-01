@@ -41,7 +41,6 @@ import { insertMessage, roomOfConversation } from "../messages.ts";
 import { localBashOperations } from "../pi-adapter/index.ts";
 import { workingContextExtension } from "../pi-adapter/working-context-extension.ts";
 import { boundedCompaction } from "../pi-adapter/compaction-fallback.ts";
-import { providerNames } from "../models.ts";
 import { compactionEffects } from "./compaction-effects.ts";
 import { compactionSelectionSignal } from "./compaction-selection.ts";
 import { bgJobsExtension, makeBackgroundBashTool } from "../pi-adapter/bg-shell.ts";
@@ -297,9 +296,6 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	exts.push({ name: "pia-compaction", factory: boundedCompaction({
 		selection: () => compactionModelSignal(agentId, conversationId, false),
 		...compactionEffects(agentId, conversationId, taskId, opts.subagentId),
-		confirm: async (batches, targets, signal, operationId, resumed) => !signal.aborted && (await requests.question(agentId, taskId,
-			`${resumed ? `已恢复 ${resumed} 段进度。` : ""}当前模型 ${targets.map(m => `${providerNames().get(m.provider) ?? m.provider}/${m.id}`).join("、")} 将分 ${batches} 段整理${resumed ? "剩余内容" : "这次的长对话"}。继续吗？`,
-			["继续整理", "取消"], false, conversationId, operationId && !taskId && !opts.subagentId ? { purpose: "manual-compaction", operationId } : {}, signal)).answer === "继续整理",
 	}) });
 	if (roomHooks) exts.push(...(roomHooks.extensions(agentId, conversationId, taskId) as never[]));
 	// 单聊的「大事走方案」工具：只给用户可见单聊的主会话（群会话 / 帮手 / 后台任务不挂，工具内部再按对话判断一次）

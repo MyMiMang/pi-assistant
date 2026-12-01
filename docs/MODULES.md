@@ -114,7 +114,7 @@
 | `agent-runtime/` | 运行时实现：`rows` 助理/任务表读写，`system-rules` 系统提示，`room-hooks` 群聊挂钩，`bind-session` Pi 事件写成消息，`extensions` 每个会话挂的扩展/工具与 MCP，`skill-suggest` 技能建议，`agent-runtime` 每个对话的会话（发消息/插话/停止/整理），`background-tasks` 后台 / 定时 / 巡检的帮手入口、旧 tasks 表迁移与降权即停，`subagent-driver` 子代理会话，`agent-session` 建助理会话（主会话 / 后台任务 / 子代理共用 `createAgentSession`），`bg-wiring` 长命令转后台的接线（只给用户看得见的对话：作业落 bg_jobs 表、结束通知、服务重启标「中断」） |
 | `messages.ts` | 消息落库与引用快照；lastContextTokens 共用最近助理消息读入量（上下文接口与群自动整理） |
 | `routes/agent-folders.ts` | 个人助理文件夹管理及原子批量移动；解散仅清除归类 |
-| `routes/compaction.ts` | 手动整理、取消、当前操作待确认卡，复用会话鉴权与 requests，不依赖聊天分页 |
+| `routes/compaction.ts` | 手动整理、取消及当前操作进度，不生成确认提问卡，不依赖聊天分页 |
 | `message-search.ts`、`routes/message-search.ts` | 当前会话/群正文搜索、范围校验和稳定游标；不读取模型上下文或附件内容 |
 | `conversations.ts` | 一个助理多个对话 |
 | `fork.ts` | 从消息另开会话分支 |
@@ -137,13 +137,14 @@
 | `pi-adapter/turn-context.ts` | 将动态提供者的回合快照附到起始消息的发送视图，不改系统提示和原始记录 |
 | `pi-adapter/compaction-tail.ts` | 整理前后按持久化尾部核验，AGY 按实际文字和图片占位核验；保护最终用户入口和完整工具组，只从原始分支附加已成功配对的文件事实 |
 | `pi-adapter/compaction-files.ts`、`test/compaction-files.test.ts` | 文件清单保存在整理元数据，模型只携带有界索引；迁移旧中文 / SDK 附录，复用 history_read 按分支分页回查 |
+| `pi-adapter/compaction-output.ts`、`compaction-runner.ts`、`test/compaction-output.test.ts` | 通用摘要格式和长度约束；完整结果先持久保存，超长只收短摘要一次，失败/停止/重启恢复不重读已处理历史 |
 | `pi-adapter/compaction-checkpoint.ts`、`test/compaction-checkpoint.test.ts` | Pi 公开 custom entry 保存逐段摘要；线路/重点/历史前缀校验、重开续跑、取消与失败不提交半成品 |
 | `test/compaction-fallback.test.ts`、`test/bind-session-compaction.test.ts` | 五种 API 共用整理 hook 的失败续跑、切换失效与通知故障保护；持久进度卡更新及操作/对话隔离 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
 | `agent-runtime/compaction-effects.ts` | 整理终止、逐段进度卡和摘要用量落盘；手动弹窗按操作读取同一卡片，复用消息与用量账本 |
 | `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 普通 CLI 复用 Pi token 估算；摘要对英文留双倍估算余量、非英文保留 UTF-8 上界，并独立检查 AGY 字符数；按线路观察上限、断点滚动摘要；完整 CLI 帧检查共用 `cli-models/channel-core.ts` |
 | `test/codex-login-compaction.test.ts`、`test/fixtures/mock-codex-responses.ts`、`e2e/current-model-compaction-ui.mjs` | 真实 Codex 登录编码器 + 合成 OAuth / 本地 SSE：长历史分段与失败保留，反重力→登录→本机 Codex 携带长中文和完整工具集原对话续聊；复用 Responses 流格式 |
-| `e2e/resumable-compaction-flow.mjs` | 复用上述页面夹具的进度/刷新/取消/重启续跑场景（`--resume`），桌面与窄屏截图 |
+| `e2e/resumable-compaction-flow.mjs` | 复用上述页面夹具的进度/刷新/取消/重启续跑场景（`--resume` / `--oversized`），桌面与窄屏截图 |
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
