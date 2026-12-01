@@ -42,7 +42,8 @@ try {
 
 	// ---- 1) 模型服务页卡片：没装 → 未登录 → 已登录
 	await page.goto(`${base}/?settings=models`);
-	await page.getByTestId("cli-agents-toggle").click(); // 编程工具默认折叠
+	await page.getByTestId("more-cli-fold-toggle").click();
+	await page.getByTestId("cli-nav-antigravity").click();
 	const card = page.getByTestId("antigravity-card");
 	await card.waitFor();
 	await page.getByTestId("antigravity-status").getByText("没装").waitFor();
@@ -77,9 +78,9 @@ try {
 	await card.getByText("已安装 v1.0.1", { exact: true }).waitFor();
 	await card.getByRole("button", { name: "检查更新", exact: true }).waitFor();
 	assert.equal(await card.getAttribute("data-logged-in"), "true", "更新保留私有登录");
-	await page.getByTestId("service-list-toggle").click();
-	await page.getByTestId("service-grid").waitFor();
-	assert.equal(await page.locator('[data-testid=service-card][data-service="antigravity"]').count(), 0, "不重复成普通服务卡片");
+	await page.getByTestId("channel-sidebar").waitFor();
+	assert.equal(await page.getByTestId("cli-nav-antigravity").count(), 1, "本机工具只有一个入口");
+	assert.equal(await page.getByTestId("service-toggle-antigravity").count(), 0, "不重复成普通渠道");
 	await noOverflow(page, "桌面设置页");
 
 	// ---- 2) 模型列表：agy models 按家族去重；没有 Fast；只有一个档位的家族没有思考强度
@@ -128,7 +129,7 @@ try {
 	// ---- 5) 390 宽
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(`${base}/?settings=models`);
-	await page.getByTestId("cli-agents-toggle").click(); // 编程工具默认折叠
+	await page.getByTestId("cli-nav-antigravity").click();
 	await page.getByTestId("antigravity-card").waitFor();
 	await page.getByTestId("antigravity-status").getByText("已登录").waitFor();
 	await noOverflow(page, "390 设置页");

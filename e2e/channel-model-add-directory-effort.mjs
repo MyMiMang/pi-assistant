@@ -104,12 +104,15 @@ try {
 	let page = await newPage();
 	const openDetail = async () => {
 		await page.goto(`${base}/?settings=models`);
-		const toggle = page.getByTestId(`service-toggle-${created.id}`);
-		if (!(await toggle.isVisible())) await page.getByTestId("service-list-toggle").click();
-		await toggle.click();
+		await page.getByTestId("channel-sidebar").waitFor();
+		const nav = page.getByTestId(`service-toggle-${created.id}`);
+		await nav.click();
+		assert.equal(await nav.getAttribute("aria-current"), "true");
+		await page.getByTestId("relay-detail").waitFor();
+		await page.getByTestId("channel-tab-models").click();
 	};
 	await openDetail();
-	const detail = page.getByTestId(`relay-detail-${created.id}`);
+	const detail = page.getByTestId("relay-detail");
 	const panel = detail.getByTestId("relay-add-panel");
 	const open = () => detail.getByTestId("relay-add-open").click();
 	const save = async () => {

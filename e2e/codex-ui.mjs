@@ -52,7 +52,8 @@ try {
 
 	// ---- 1) 模型服务页卡片：没装 → 未登录 → 已登录
 	await page.goto(`${base}/?settings=models`);
-	await page.getByTestId("cli-agents-toggle").click(); // 编程工具默认折叠
+	await page.getByTestId("more-cli-fold-toggle").click();
+	await page.getByTestId("cli-nav-codex").click();
 	const card = page.getByTestId("codex-card");
 	await card.waitFor();
 	await page.getByTestId("codex-status").getByText("没装").waitFor();
@@ -77,9 +78,9 @@ try {
 	assert.equal(await page.getByTestId("codex-hint").count(), 0);
 	await card.getByRole("button", { name: "检查更新", exact: true }).waitFor();
 	await card.screenshot({ path: join(OUT, "03-card-ready.png") });
-	await page.getByTestId("service-list-toggle").click();
-	await page.getByTestId("service-grid").waitFor();
-	assert.equal(await page.locator('[data-testid=service-card][data-service="codex"]').count(), 0, "不重复成普通服务卡片");
+	await page.getByTestId("channel-sidebar").waitFor();
+	assert.equal(await page.getByTestId("cli-nav-codex").count(), 1, "本机工具只有一个入口");
+	assert.equal(await page.getByTestId("service-toggle-codex").count(), 0, "不重复成普通渠道");
 	await noOverflow(page, "桌面设置页");
 
 	// ---- 2) 模型列表：来自 model/list，隐藏的不要；luna 没有 max 档；没有 Fast
@@ -126,7 +127,7 @@ try {
 	// ---- 5) 390 宽
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(`${base}/?settings=models`);
-	await page.getByTestId("cli-agents-toggle").click(); // 编程工具默认折叠
+	await page.getByTestId("cli-nav-codex").click();
 	await page.getByTestId("codex-card").waitFor();
 	await page.getByTestId("codex-status").getByText("已登录").waitFor();
 	await noOverflow(page, "390 设置页");

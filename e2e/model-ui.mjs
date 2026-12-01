@@ -4,9 +4,8 @@
  * 2) 常用 5：按选择频次置顶、原渠道分组里仍保留同一模型（常用是快捷入口）、刷新后仍在（服务端持久化）
  * 3) 模型 + 思考强度合并在同一个菜单 / 同一个按钮
  * 4) 390 窄中栏：按钮只留图标、无横向溢出、上下文圆环独立
- * 5) 设置 › 模型：顶部紧凑（默认使用 / 识图模型都是合一的按钮）、整个「模型服务 / 渠道」（添加渠道 + 内置 + 我的渠道）
- *    是一个带图标 / 数量 / 箭头的可折叠大分类、可一键全部关上；里面渠道按内置/我的分组成「带服务图标的卡片网格」，
- *    点卡片展开看该服务模型、模型行内改能力标签、编辑/删除沿用应用内确认框（无原生 confirm）
+ * 5) 设置 › 模型：紧凑默认模型、常驻渠道导航与单渠道详情（Master-Detail），
+ *    模型行内改能力标签、连接标签页、删除沿用应用内确认框（无原生 confirm），窄屏列表/详情返回
  * 6) 群聊成员与子代理的模型入口复用同一个菜单
  * 隔离：每次 mkdtemp 的临时 DATA / WORKSPACE / HOME / TMPDIR，服务走 `test/launch-memory.ts`
  * （内存凭据，不构造生产后端）；原生 Chrome 用 `e2e/fixtures/native-launch-env.mjs` 的真实 HOME / TMPDIR。
@@ -220,9 +219,8 @@ try {
 	await closeModelPanel(page);
 	ok("390 窄中栏只留图标、无溢出、圆环独立");
 
-	// ============================================================ 5) 设置 › 模型：新版排版 + 折叠渠道 + 渠道内能力 + 编辑/删除
-	// ============================================================ 5) 设置 › 模型：统一面板 + 卡片网格 + 擅长标签 + 编辑/删除确认
-	console.log("\n[5] 设置 › 模型：默认使用紧凑、统一模型服务面板、卡片网格、模型行内擅长标签、编辑/删除走应用内确认框");
+	// ============================================================ 5) 设置 › 模型：Master-Detail + 擅长标签 + 编辑/删除确认
+	console.log("\n[5] 设置 › 模型：常驻导航、渠道详情、模型行内擅长标签、编辑/删除走应用内确认框");
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto(`${BASE}/?agent=${agent.id}&settings=models`);
 	const panel = page.getByTestId("model-services-panel");
@@ -231,62 +229,56 @@ try {
 	assert.equal(await page.getByTestId("default-model-picker").count(), 1, "默认使用应是一个按钮");
 	assert.equal(await page.getByTestId("vision-model-picker").count(), 0, "不再有独立识图模型选择器");
 	assert.equal(await page.getByTestId("default-model-select").count(), 0, "默认模型不再是下拉框");
-	// 渠道列表默认折叠（和编程工具一样），点开才渲染服务卡片
-	assert.equal(await page.getByTestId("service-list-toggle").getAttribute("aria-expanded"), "false", "渠道列表默认折叠");
-	assert.equal(await page.getByTestId("service-grid").count(), 0, "折叠时不渲染服务网格");
-	await page.getByTestId("service-list-toggle").click();
-	// 服务卡片网格：每张卡都有可区分图标
-	const grid = page.getByTestId("service-grid");
-	await grid.waitFor();
-	const cardIcons = await grid.locator("[data-testid=service-icon]").evaluateAll((els) => els.map((e) => `${e.getAttribute("data-service-icon-kind")}:${e.innerHTML}`));
+	// 已配置渠道常驻左栏，不再通过折叠才能找到。
+	const sidebar = page.getByTestId("channel-sidebar");
+	await sidebar.waitFor();
+	for (const provider of providers) assert.ok(await sidebar.getByTestId(`service-toggle-${provider.id}`).isVisible(), `${provider.name} 导航常驻`);
+	const cardIcons = await sidebar.locator("[data-testid=service-icon]").evaluateAll((els) => els.map((e) => `${e.getAttribute("data-service-icon-kind")}:${e.innerHTML}`));
 	assert.ok(cardIcons.length >= 6, `应至少有 6 个服务卡片图标：${cardIcons.length}`);
 	assert.ok(new Set(cardIcons).size >= 2, "服务图标不能所有服务一个样");
-	// 展开一个自定义渠道：看模型 + 在模型行内改「擅长」标签（建群按这个挑）
 	const target = providers[0];
-	const serviceCard = page.locator(`[data-testid=service-card][data-service=${target.id}]`);
-	await serviceCard.getByTestId(`service-toggle-${target.id}`).click();
+	const nav = sidebar.getByTestId(`service-toggle-${target.id}`);
+	await nav.click();
+	assert.equal(await nav.getAttribute("aria-current"), "true");
+	const serviceCard = page.getByTestId("relay-detail");
+	await serviceCard.getByTestId("channel-tab-models").click();
 	const modelRow = serviceCard.getByTestId("service-model").first();
 	await modelRow.waitFor();
-	// 擅长标签在模型展开后的「更多」里
-	await modelRow.getByTestId("relay-model-toggle").click();
-	await modelRow.getByRole("button", { name: /更多/ }).click();
-	const tag = page.getByTestId("strength-row").first().getByTestId("tag-coding");
+	assert.equal(await serviceCard.getByTestId("service-model").count(), 8);
+	// 能力门禁：新版自定义渠道未渲染 StrengthTags，保留严格断言，不跳过。
+	const tag = modelRow.getByTestId("strength-row").getByTestId("tag-coding");
 	await tag.waitFor();
 	const was = await tag.getAttribute("aria-pressed");
 	await tag.click();
 	await wait(async () => (await page.getByTestId("strength-row").first().getByTestId("tag-coding").getAttribute("aria-pressed")) !== was);
-	// 编辑连接：原地编辑（显式保存），取消回摘要
-	await serviceCard.getByTestId(`service-edit-${target.id}`).click();
-	const form = serviceCard.getByTestId("relay-connection-edit");
-	await form.waitFor();
-	await form.getByRole("button", { name: "取消" }).click();
+	// 连接配置改由独立标签页呈现，切回模型页不应写入。
+	await serviceCard.getByTestId("channel-tab-connection").click();
+	await serviceCard.getByTestId("relay-connection").waitFor();
+	await serviceCard.getByTestId("channel-tab-models").click();
+	await modelRow.waitFor();
 	// 删除：应用内确认框（不是原生 confirm）；取消后服务仍在
-	await serviceCard.getByTestId(`service-delete-${target.id}`).click();
+	await serviceCard.getByTestId("relay-delete").click();
 	await page.getByTestId("confirm-dialog").waitFor();
 	await page.getByTestId("confirm-cancel").click();
 	await page.waitForTimeout(80);
 	assert.ok((await j("/api/models/custom")).providers.some((p) => p.id === target.id), "取消后服务仍在");
 	assert.equal(nativeDialogs, 0, "不得调用原生 confirm");
-	// 大分类折叠：整个「模型服务」可一键关上，默认使用不受影响
-	const foldToggle = page.getByTestId("model-services-toggle");
-	await foldToggle.waitFor();
-	assert.equal(await foldToggle.getAttribute("aria-expanded"), "true", "模型服务默认展开");
-	assert.match(await foldToggle.innerText(), /模型服务/, "保留标题");
-	await foldToggle.click();
-	assert.equal(await page.getByTestId("model-services-toggle").getAttribute("aria-expanded"), "false", "可一键收起");
-	assert.equal(await page.getByTestId("service-grid").count(), 0, "父级收起应完全不渲染服务网格");
-	assert.equal(await page.getByTestId("default-model-picker").count(), 1, "默认使用不受父级折叠影响");
-	await foldToggle.click();
-	await page.getByTestId("service-grid").waitFor();
-	// 390 窄屏：单列、不横向溢出
+	assert.ok(await sidebar.isVisible(), "桌面查看详情时渠道导航仍常驻");
+	assert.equal(await page.getByTestId("default-model-picker").count(), 1, "默认使用不受渠道选择影响");
+	// 390 窄屏：列表与详情互斥，可返回，不横向溢出
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.waitForTimeout(300);
-	const cols390 = await page.getByTestId("service-grid").evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
-	assert.equal(cols390, 1, `390 应是单列网格，实际 ${cols390} 列`);
+	assert.ok(await serviceCard.isVisible(), "窄屏显示当前详情");
+	assert.equal(await sidebar.isVisible(), false, "窄屏详情不挤压导航");
+	await page.getByTestId("channel-mobile-back").click();
+	assert.ok(await sidebar.isVisible(), "返回后显示渠道导航");
+	assert.equal(await page.getByTestId("channel-detail-pane").isVisible(), false);
+	await nav.click();
+	assert.ok(await serviceCard.isVisible(), "可从列表再次进入详情");
 	assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 1, "390 展开不应横向溢出");
 	await page.screenshot({ path: join(OUT, "13-services-expanded-390.png") });
 	await page.setViewportSize({ width: 1280, height: 900 });
-	ok("设置统一面板：卡片网格、模型行内擅长标签、编辑/删除应用内确认、可一键折叠、390 单列不溢出");
+	ok("设置 Master-Detail：常驻导航、模型行内擅长标签、连接标签页/删除确认、390 列表详情返回不溢出");
 	// ============================================================ 5b) 模型菜单锚定触发器（回归：设置弹窗里跑到容器右边 / 出屏 / 被裁）
 	console.log("\n[5b] 模型菜单锚定触发器：设置弹窗里不再跑到右边，多视口 / 滚动 / 翻转都贴住按钮");
 	const geom = async (btnId, menuId) => ({ btn: await page.getByTestId(btnId).boundingBox(), menu: await page.getByTestId(menuId).boundingBox() });

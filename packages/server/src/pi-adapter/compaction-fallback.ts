@@ -2,7 +2,7 @@
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { SessionManager, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { channelCapabilities } from "./channel-capabilities.ts";
+import { channelCapabilities, channelCapacity } from "./channel-capabilities.ts";
 import { planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
 import { compactionFileAppendix as fileAppendix, describeCompactionFiles as describeFiles, splitCompactionFiles } from "./compaction-files.ts";
 import { workingMessages } from "./working-context.ts";
@@ -93,7 +93,7 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 				const details = describeFiles(branch, kept[0].sourceEntry.id);
 				// Only persisted edits survive the compaction and reopening the session.
 				return verifyCompactedContextFit(model, maxSummaryReserve(model, fileAppendix(details).length), tail, systemPrompt, tools);
-			});
+			}, Math.min(20_000, Math.floor(channelCapacity(model).tokenBudget * 0.35)));
 			if (!slice) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未发送整理请求。");
 			const history = workingMessages([...p.messagesToSummarize, ...p.turnPrefixMessages, ...slice.moved], entries, model.contextWindow, { mode: "compact" });
 			const previous = branch.findLast(e => e.type === "compaction");
