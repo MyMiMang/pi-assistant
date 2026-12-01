@@ -295,7 +295,7 @@ function OverrideForm({ m, ov, onSave }: { m: PriceModel; ov?: Override; onSave:
 			)}
 			<div className="flex gap-2">
 				<button
-					className="pa-chip sm !bg-accent !text-white"
+					className="pa-chip sm !bg-accent !text-accent-fg"
 					data-testid="price-save"
 					onClick={() => onSave(key, mode === "discount" ? { mode, discount: Number(disc) } : { mode, currency: cur, input: Number(vals.input) || 0, output: Number(vals.output) || 0, cacheRead: num(vals.cacheRead), cacheWrite: num(vals.cacheWrite) })}
 				>

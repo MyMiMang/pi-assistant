@@ -8,7 +8,7 @@
  */
 (function () {
 	try {
-		var DATA = { "default": "warm", "legacy": { "linear": "warm" }, "themes": { "warm": { "light": "#faf9f5", "dark": "#21201d" }, "noir": { "mode": "dark", "light": "#f4f4f6", "dark": "#09090b" }, "glass": { "light": "#eef1f8", "dark": "#0b0d1a" }, "pixel": { "light": "#fbf7ef", "dark": "#181524" } } };
+		var DATA = { "default": "default", "legacy": { "linear": "default", "warm": "default", "noir": "default", "glass": "default", "pixel": "default" }, "themes": { "default": { "light": "#ffffff", "dark": "#000000" } } };
 		var store = window.localStorage;
 		var skin = store.getItem("pia.skin") || "";
 		skin = DATA.legacy[skin] || skin;

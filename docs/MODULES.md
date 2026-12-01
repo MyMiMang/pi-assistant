@@ -298,7 +298,7 @@
 | `novnc.d.ts` | noVNC 类型 |
 | `styles.css` | 全局样式入口 |
 | `hooks/` | useVoiceInput、useDefaultVoicePrep、useLocalAsrCatalog |
-| `themes/` | 主题 CSS 与注册表（默认主题为「暖纸」日夜双模式，保留暗夜/毛玻璃/像素风与 DIY；开关、帮助气泡、下载条样式在 `app.css` 末尾） |
+| `themes/` | 主题 CSS 与注册表（唯一默认主题为纯白浅色 / 纯黑深色 `default`，支持本机自定义主题库同步与非破坏性全局预览） |
 | `pet/` | 桌宠页面与孵化 |
 | `components/` | 见下节 |
 
@@ -363,19 +363,20 @@
 | `ModelSettingsContent.tsx` | 助理详情模型分类（ModelPicker/ContextDetails/画图/帮手），使用明确的助理身份及原即时保存队列；e2e `workspace-model-theme-ui.mjs` |
 | `ResponsiveTabs.tsx` | 自适应标签 + 更多 |
 | `Resizer.tsx` | 拖动调栏宽 |
-| `Settings.tsx` | 设置各页组装与远程/入口/外观/关于面板 |
+| `Settings.tsx` | 设置各页组装与远程/入口/关于面板 |
 | `SettingsShell.tsx` | 全屏左右双栏设置外壳、5 组 17 项导航元数据与旧深链别名 |
+| `AppearanceTab.tsx` | 设置 › 外观（纯白/纯黑/跟随系统、强调色、默认主题与我的主题管理、引导助理设计入口） |
 | `ChatSettings.tsx` | 设置 › 聊天与输入 |
 | `Models.tsx` | provider 列表、登录、默认模型 |
-| `ModelServices.tsx` | 统一模型服务 |
-| `CliAgentCard.tsx` | 本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`KINDS` 放每家文案，`CliAgentCards` 渲染全部，`CLI_KINDS` 供模型与渠道页过滤） |
+| `ModelServices.tsx` | 设置 › 模型与渠道 Master-Detail 左右分栏工作台（顶部默认模型条、左侧已配置渠道与本机工具栏、右侧渠道工作台） |
+| `OfficialChannelDetail.tsx` | 官方内置渠道与独立生图渠道右栏详情，及共用 `ServiceIcon` / 生图适配 / 语音适配组件 |
+| `CustomChannelDetail.tsx` | 自定义/中转渠道右栏（模型与能力 2 页签、多选批量原子操作、直接可点识图/思考/上下文胶囊） |
+| `CustomChannelConnection.tsx` | 自定义渠道「连接与高级」页签（地址/协议/Key 与单层折叠请求头、协议地址、生图/语音/分类器） |
+| `ChannelAddWizard.tsx` | 统一「+ 添加渠道」引导弹窗（自定义中转 2 步向导、常用服务商快捷模板、官方登录与独立生图入口，Onboarding 共用） |
+| `ChannelAddModels.tsx` | 模型能力预览胶囊与已有自定义渠道追加/获取模型弹窗 |
+| `CliAgentCard.tsx` | 本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`cliTitle`、`useCliStatuses`、`CLI_KINDS` 供左侧渠道栏分组） |
 | `AgyQuotaPanel.tsx` | Antigravity 多账号实时额度按需读取与手动刷新（卡片摘要 `AgyQuotaSummary`、多账号弹窗单号额度 `AgyAccountQuotaCard`、`useAgyQuota`、本机守卫与时间格式化） |
-| `ClaudeCodeCard.tsx` | 模型服务页的「Claude Code（本机）」卡片：检测状态、重新检测、登录提示 |
-| `CustomProvider.tsx` | 自定义服务表单 |
-| `RelayDetail.tsx` | 中转服务详情（单列） |
-| `RelayModelAdd.tsx` | 已配置渠道的型号预览、目录多选与显式添加 |
-| `RelayCapabilityScope.tsx` | 渠道高级设置的能力范围、默认值及精确例外表单 |
-| `ModelReasoning.tsx` | 自定义模型编辑共用的三态推理支持及按渠道文档声明档位/协议值；复用 Select、Fold 与 ThinkingLevel 常量 |
+| `CustomProvider.tsx` | 自定义渠道共用工具：常用服务商兜底预设、`useCustomProviders`、原子批量更新 `patchCustomModels`、`LimitField` 与 `deleteImpact` |
 | `provider-icons.ts` | 自动生成的服务图标（勿手改） |
 | `ModelStrengths.tsx` | 模型擅长标签 |
 | `ImageModels.tsx` | 图片生成模型 |
@@ -396,7 +397,9 @@
 | `Usage.tsx` | 用量 |
 | `usage-fmt.ts` | 币种与汇率 |
 | `PetSettings.tsx` | 桌宠设置 |
-| `ThemeDesigner.tsx` | AI 主题设计 |
+| `ThemeStudio.tsx` | 主题工作台（可视化调色 / AI 生成 / 开发者 JSON 三页签 + 浅深双模式实时缩略预览 + 全屏实时预览） |
+| `ThemeStudioVisual.tsx` | 主题工作台「可视化调色」分组取色器与圆角/字体/装饰/动效微调面板 |
+| `ThemePreviewBanner.tsx` | 全局实时主题预览顶部浮动条（助理推送或工作台全屏预览时显示，支持切浅深、保存并应用、取消恢复） |
 | `ThemeImagePicker.tsx` | 主题图片选择 |
 | `ThemePreview.tsx` | 主题预览 |
 | `Downloads.tsx` | 统一下载状态 |

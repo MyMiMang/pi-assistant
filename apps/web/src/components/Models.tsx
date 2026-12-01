@@ -290,7 +290,7 @@ function ProviderModelRow({ provider, m, labels, strength, onPut }: { provider: 
 							<div key={i} className="rounded-xl border border-zinc-200 p-3 text-sm dark:border-zinc-800">
 								<div className="mb-2">{ev.instructions ?? "在浏览器中完成登录授权："}</div>
 								<div className="flex gap-2">
-									<a href={ev.url} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-sm font-medium text-white">
+									<a href={ev.url} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-sm font-medium text-accent-fg">
 										<ExternalLink size={14} /> 打开登录页面
 									</a>
 									<Button size="sm" variant="outline" onClick={() => void copyText(ev.url)}>

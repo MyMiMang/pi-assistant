@@ -5,8 +5,63 @@
  * 内置中性默认。**不做 token 继承**（`basedOn` 仅作来源标注），避免「内置主题 token 在 CSS 里、引擎读不到」
  * 造成静默缺变量白屏。装饰只走 enum → 内置纯 CSS（渐变），不引入 url() / SVG / 远程资源。
  */
-import { DEFAULT_THEME_MOTION, MOTION_EASE_CSS, MOTION_GLOW_VALUE, OPTIONAL_COLOR_TOKENS, OPTIONAL_FONT_TOKENS, OPTIONAL_SIZE_TOKENS, REQUIRED_COLOR_TOKENS, validateThemeManifest, type ThemeDecor, type ThemeManifestV1, type ThemeMotion } from "@pi-assistant/shared";
+import { DEFAULT_THEME_MOTION, KNOWN_TOKEN_SET, MOTION_EASE_CSS, MOTION_GLOW_VALUE, OPTIONAL_COLOR_TOKENS, OPTIONAL_FONT_TOKENS, OPTIONAL_SIZE_TOKENS, REQUIRED_COLOR_TOKENS, validateThemeManifest, type ThemeDecor, type ThemeManifestV1, type ThemeMotion } from "@pi-assistant/shared";
 import type { Mode, ThemeDef } from "./registry.ts";
+
+export type ThemeValidationCompat = ReturnType<typeof validateThemeManifest>;
+
+const SAFE_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?)\([0-9.,%\s/+-]+\)|transparent)$/i;
+
+/** 计算某个 hex 强调色上最清晰的前景色（黑或白），避免纯白/纯黑强调色出现白底白字或黑底黑字。 */
+export function contrastFgForColor(color: string): string {
+	const m = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+	if (!m) return "#ffffff";
+	const hex = m[1].length === 3 ? m[1].split("").map((c) => c + c).join("") : m[1];
+	const r = parseInt(hex.slice(0, 2), 16) / 255;
+	const g = parseInt(hex.slice(2, 4), 16) / 255;
+	const b = parseInt(hex.slice(4, 6), 16) / 255;
+	const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+	const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+	return lum > 0.45 ? "#000000" : "#ffffff";
+}
+
+/**
+ * 兼容校验 ThemeManifestV1：在当前 shared 尚未合入 `--danger` 可选色前也能安全接受合法 `--danger` 颜色值，
+ * 合入后自动直走 shared 的 `validateThemeManifest`。
+ */
+export function validateThemeManifestCompat(input: unknown): ThemeValidationCompat {
+	if (KNOWN_TOKEN_SET.has("--danger") || !input || typeof input !== "object") return validateThemeManifest(input);
+	const obj = input as Record<string, unknown>;
+	const modes = obj.modes as Record<string, Record<string, unknown>> | undefined;
+	if (!modes || typeof modes !== "object") return validateThemeManifest(input);
+	const saved: Partial<Record<Mode, string>> = {};
+	const extraErrors: { path: string; code: "value"; message: string }[] = [];
+	const strippedModes: Record<string, unknown> = { ...modes };
+	for (const mode of ["light", "dark"] as const) {
+		const m = modes[mode];
+		if (m && typeof m === "object" && "--danger" in m) {
+			const val = m["--danger"];
+			if (typeof val !== "string" || !SAFE_COLOR_RE.test(val.trim())) {
+				extraErrors.push({ path: `modes.${mode}.--danger`, code: "value", message: "危险色必须是合法颜色（hex / rgb / rgba / hsl）" });
+			} else {
+				saved[mode] = val.trim();
+			}
+			const { "--danger": _drop, ...rest } = m;
+			strippedModes[mode] = rest;
+		}
+	}
+	const res = validateThemeManifest({ ...obj, modes: strippedModes });
+	if (!res.ok) return { ok: false, errors: [...res.errors, ...extraErrors], warnings: res.warnings };
+	if (extraErrors.length) return { ok: false, errors: extraErrors, warnings: res.warnings };
+	const merged: ThemeManifestV1 = {
+		...res.manifest,
+		modes: {
+			light: saved.light ? { ...res.manifest.modes.light, "--danger": saved.light } : res.manifest.modes.light,
+			dark: saved.dark ? { ...res.manifest.modes.dark, "--danger": saved.dark } : res.manifest.modes.dark,
+		},
+	};
+	return { ok: true, manifest: merged, warnings: res.warnings };
+}
 
 /** 自定义主题在 DOM / 注册表里的 skin id 前缀（与 manifest.id 一一对应，避免撞内置 id）。 */
 export const CUSTOM_SKIN_PREFIX = "custom-";
@@ -81,6 +136,7 @@ export function completeTokens(manifest: ThemeManifestV1, mode: Mode): Record<st
 	for (const t of OPTIONAL_FONT_TOKENS) out[t] = src[t] ?? DEFAULT_FONT[t];
 	out["--acc2"] = src["--acc2"] ?? src["--acc"] ?? "#8b7bff";
 	out["--live"] = src["--live"] ?? src["--ok"] ?? "#4fe3c1";
+	out["--danger"] = src["--danger"] ?? (mode === "dark" ? "#f87171" : "#dc2626");
 	out["--label-ls"] = ".16em";
 	out["--side-w"] = "256px";
 	out["--pane-w"] = "312px";
@@ -186,7 +242,7 @@ export function builtinManifestFromComputed(builtinId: string, name: string): Th
 		const c = globalThis.crypto as Crypto | undefined;
 		const id = c?.randomUUID ? c.randomUUID() : `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 		const candidate = { manifestVersion: 1, id, name, basedOn: builtinId, modes: { light, dark }, createdAt: now, updatedAt: now };
-		const r = validateThemeManifest(candidate);
+		const r = validateThemeManifestCompat(candidate);
 		return r.ok ? r.manifest : null;
 	} finally {
 		if (prevSkin) el.dataset.skin = prevSkin;

@@ -32,47 +32,28 @@ export interface ThemeDef {
 
 export const THEMES: ThemeDef[] = [
 	{
-		id: "warm",
-		name: "暖纸",
-		tagline: "微暖羊皮纸白与温润炭褐双模式，大留白、克制陶土点缀",
-		accent: { light: "#c96442", dark: "#d97757" },
-		accents: ["#c96442", "#d97757", "#4f6b5a", "#3f5368", "#b38336", "#1c1b18"],
-		chrome: { light: "#faf9f5", dark: "#21201d" },
-	},
-	{
-		id: "noir",
-		name: "暗夜",
-		tagline: "深黑底、霓虹紫青渐变、流光与辉光动效",
-		accent: { light: "#6a57ff", dark: "#8b7bff" },
-		accents: ["#8b7bff", "#4fe3c1", "#ff7ab6", "#5b9dff", "#ffb547", "#f4f4f5"],
-		chrome: { light: "#f4f4f6", dark: "#09090b" },
-		defaultMode: "dark",
-	},
-	{
-		id: "glass",
-		name: "毛玻璃",
-		tagline: "半透明磨砂层叠、柔和光晕、圆润大圆角",
-		accent: { light: "#0a84ff", dark: "#409cff" },
-		accents: ["#0a84ff", "#5e5ce6", "#30d158", "#ff9f0a", "#ff375f", "#bf5af2"],
-		chrome: { light: "#eef1f8", dark: "#0b0d1a" },
-	},
-	{
-		id: "pixel",
-		name: "像素风",
-		tagline: "奶油底 + 薄荷/桃粉/淡紫点缀，8bit 阶梯边角，正文仍是系统字体",
-		accent: { light: "#6fc7b2", dark: "#c3b6f0" },
-		accents: ["#6fc7b2", "#f2b8c6", "#c3b6f0", "#d9932f", "#5aa88f", "#8fd3c1"],
-		chrome: { light: "#fbf7ef", dark: "#181524" },
+		id: "default",
+		name: "默认",
+		tagline: "纯白浅色与纯黑深色，克制留白、清晰易读",
+		accent: { light: "#0a0a0a", dark: "#ffffff" },
+		accents: ["#0a0a0a", "#ffffff", "#2563eb", "#16a34a", "#d97706", "#dc2626"],
+		chrome: { light: "#ffffff", dark: "#000000" },
 	},
 ];
-/** 默认主题：暖纸（日夜双模式）。首次安装 / 清空存储 / 无效 id 都落到它。 */
-export const DEFAULT_THEME = "warm";
+/** 默认主题：纯白浅色与纯黑深色。首次安装 / 清空存储 / 无效 id 都落到它。 */
+export const DEFAULT_THEME = "default";
 
 /**
  * 已移除的内置主题 id → 迁移目标。只用于解析**注册表里没有**的旧 id，
  * 所以用户自己通过 registerTheme() 注册成同名 id 的主题不会被误并。
  */
-export const REMOVED_SKINS: Record<string, string> = { linear: "warm" };
+export const REMOVED_SKINS: Record<string, string> = {
+	linear: "default",
+	warm: "default",
+	noir: "default",
+	glass: "default",
+	pixel: "default",
+};
 
 const registry = new Map(THEMES.map((t) => [t.id, t]));
 /** 预留：运行时注册额外主题（例如从已保存的 DIY manifest 注册）。不写入 THEMES（THEMES 始终是内置列表）。 */

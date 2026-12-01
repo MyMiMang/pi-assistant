@@ -1,5 +1,5 @@
 /**
- * 外观主题回归：默认主题改为「暖纸（日夜双模式）」、移除内置「极简（linear）」、旧存储值迁移、首屏预置脚本与注册表一致。
+ * 外观主题回归：单默认纯白/纯黑双模式主题、旧内置主题迁移、首屏预置脚本与注册表一致。
  *
  * 纯 fixture：只读源码与静态文件 + 跑纯函数迁移逻辑，不起服务、不读真实 localStorage / 配置 / 凭据。
  */
@@ -26,57 +26,80 @@ function fakeStorage(init: Record<string, string> = {}) {
 	};
 }
 
-test("默认主题是暖纸（日夜双模式），且内置极简（linear）已移除", () => {
-	assert.equal(DEFAULT_THEME, "warm");
-	assert.equal(getTheme("warm").defaultMode, undefined, "暖纸应为日夜双模式，不锁死默认明暗");
-	assert.equal(THEMES.length, 4);
+test("默认主题精简为唯一「默认」（纯白浅色 / 纯黑深色），旧内置皮肤 CSS 已移除", () => {
+	assert.equal(DEFAULT_THEME, "default");
+	assert.equal(getTheme("default").defaultMode, undefined, "默认主题应为日夜双模式，不锁死默认明暗");
+	assert.equal(THEMES.length, 1);
 	assert.deepEqual(
 		THEMES.map((t) => t.id),
-		["warm", "noir", "glass", "pixel"],
+		["default"],
 	);
-	assert.equal(existsSync(join(THEME_DIR, "linear.css")), false, "linear.css 应已删除");
-	assert.equal(read(join(THEME_DIR, "index.css")).includes("linear.css"), false, "index.css 不应再 @import linear");
-	assert.equal(/data-skin=linear\b/.test(read(join(THEME_DIR, "app.css"))), false, "app.css 不应残留 linear 专属规则");
-});
-
-test("注册表：显式选择的其他主题不受影响，未知/已移除 id 落到暖纸", () => {
-	// 用户显式选过的主题原样保留（“不动其他 selected”）
-	for (const id of ["warm", "noir", "glass", "pixel"]) assert.equal(getTheme(id).id, id);
-	// 已移除的旧默认 id → 暖纸
-	assert.equal(getTheme("linear").id, "warm");
-	assert.equal(normalizeSkin("linear"), "warm");
-	// 空 / 无效值 → 暖纸（避免解析不出 token 白屏）
-	assert.equal(getTheme(null).id, "warm");
-	assert.equal(getTheme("").id, "warm");
-	assert.equal(getTheme("不存在").id, "warm");
-	assert.deepEqual(REMOVED_SKINS, { linear: "warm" });
-});
-
-test("每个主题元数据完整、id 唯一（含浅/深强调色与地址栏颜色）", () => {
-	const ids = THEMES.map((t) => t.id);
-	assert.equal(new Set(ids).size, ids.length, "主题 id 必须唯一");
-	for (const t of THEMES) {
-		assert.ok(t.name && t.tagline, `${t.id} 缺名称/简介`);
-		for (const m of ["light", "dark"] as const) {
-			assert.match(t.accent[m], /^#[0-9a-f]{6}$/i, `${t.id} ${m} 强调色`);
-			assert.match(t.chrome[m], /^#[0-9a-f]{6}$/i, `${t.id} ${m} 地址栏颜色`);
-		}
-		assert.ok(t.accents.length > 0, `${t.id} 缺可选强调色`);
+	assert.equal(existsSync(join(THEME_DIR, "default.css")), true, "default.css 应存在");
+	for (const old of ["linear", "warm", "noir", "glass", "pixel"]) {
+		assert.equal(existsSync(join(THEME_DIR, `${old}.css`)), false, `${old}.css 应已删除`);
+		assert.equal(read(join(THEME_DIR, "index.css")).includes(`${old}.css`), false, `index.css 不应再 @import ${old}`);
+		assert.equal(new RegExp(`data-skin=${old}\\b`).test(read(join(THEME_DIR, "app.css"))), false, `app.css 不应残留 ${old} 专属规则`);
 	}
+	assert.equal(read(join(THEME_DIR, "index.css")).includes("default.css"), true, "index.css 应 @import default.css");
 });
 
-test("外观值迁移：极简 → 暖纸，其他主题与空值不动，旧默认强调色被清掉", () => {
-	const removedAccent = migrateAppearance(fakeStorage({ "pia.accent": "#6366f1", "pia.skin": "linear" }));
-	assert.deepEqual(removedAccent, { accentRemoved: true, skinMigrated: "warm" });
+test("注册表：已移除旧内置 id 与无效 id 统一落到 default", () => {
+	assert.equal(getTheme("default").id, "default");
+	assert.deepEqual(REMOVED_SKINS, {
+		linear: "default",
+		warm: "default",
+		noir: "default",
+		glass: "default",
+		pixel: "default",
+	});
+	for (const old of ["linear", "warm", "noir", "glass", "pixel"]) {
+		assert.equal(getTheme(old).id, "default", `${old} 应迁移到 default`);
+		assert.equal(normalizeSkin(old), "default");
+	}
+	assert.equal(getTheme(null).id, "default");
+	assert.equal(getTheme("").id, "default");
+	assert.equal(getTheme("不存在").id, "default");
+});
 
-	for (const id of ["glass", "warm", "pixel", "noir"]) {
-		const s = fakeStorage({ "pia.skin": id, "pia.accent": "#0a84ff" });
-		assert.deepEqual(migrateAppearance(s), { accentRemoved: false, skinMigrated: null });
-		assert.equal(s.getItem("pia.skin"), id, `${id} 不应被迁移改动`);
-		assert.equal(s.getItem("pia.accent"), "#0a84ff", `${id} 自选强调色不应被清`);
+test("默认主题元数据与纯白/纯黑双色 token 完整", () => {
+	const [def] = THEMES;
+	assert.equal(def.name, "默认");
+	assert.ok(def.tagline, "缺简介");
+	assert.deepEqual(def.accent, { light: "#0a0a0a", dark: "#ffffff" });
+	assert.deepEqual(def.chrome, { light: "#ffffff", dark: "#000000" });
+	assert.ok(def.accents.length >= 6);
+
+	const css = read(join(THEME_DIR, "default.css"));
+	const block = (mode: string) => {
+		const m = css.match(new RegExp(`\\[data-skin=default\\]\\[data-mode=${mode}\\]\\s*\\{([^}]*)\\}`));
+		assert.ok(m, `default.css 缺 ${mode} 模式块`);
+		return m![1];
+	};
+	const light = block("light");
+	const dark = block("dark");
+	for (const tok of ["--bg", "--side", "--panel", "--card", "--fg", "--mut", "--mut2", "--line", "--line-strong", "--hover", "--active", "--user-bg", "--user-fg", "--acc", "--acc-fg", "--acc-soft", "--ok", "--warn", "--danger"]) {
+		assert.ok(light.includes(`${tok}:`), `浅色缺 ${tok}`);
+		assert.ok(dark.includes(`${tok}:`), `深色缺 ${tok}`);
+	}
+	assert.match(light, /--bg:\s*#ffffff/i, "浅色应为纯白主画布");
+	assert.match(dark, /--bg:\s*#000000/i, "深色应为纯黑主画布");
+	assert.match(dark, /--acc:\s*#ffffff/i, "深色默认强调色应为纯白");
+	assert.match(dark, /--acc-fg:\s*#000000/i, "深色强调色前景色应为纯黑");
+});
+
+test("外观值迁移：5 个旧内置皮肤 → default，自定义主题与空值不动，旧默认强调色被清掉", () => {
+	for (const old of ["linear", "warm", "noir", "glass", "pixel"]) {
+		const s = fakeStorage({ "pia.accent": "#6366f1", "pia.skin": old });
+		assert.deepEqual(migrateAppearance(s), { accentRemoved: true, skinMigrated: "default" });
+		assert.equal(s.getItem("pia.skin"), "default");
+		assert.equal(s.getItem("pia.accent"), null);
 	}
 
-	// 首次安装 / 无存储：什么都不写，交给注册表默认值
+	const custom = fakeStorage({ "pia.skin": "custom-my-theme", "pia.accent": "#2563eb" });
+	assert.deepEqual(migrateAppearance(custom), { accentRemoved: false, skinMigrated: null });
+	assert.equal(custom.getItem("pia.skin"), "custom-my-theme", "用户自定义主题不应被迁移覆盖");
+	assert.equal(custom.getItem("pia.accent"), "#2563eb");
+
 	const empty = fakeStorage();
 	assert.deepEqual(migrateAppearance(empty), { accentRemoved: false, skinMigrated: null });
 	assert.deepEqual(empty.dump(), {});
@@ -102,7 +125,7 @@ test("首屏预置脚本 theme-boot.js 与注册表保持一致（防止两边�
 	}
 });
 
-test("首屏预置脚本真正跑起来的结果：默认暖纸（跟随系统）、旧值迁移、其他选择保留（直接执行 theme-boot.js）", () => {
+test("首屏预置脚本真正跑起来的结果：默认纯白/纯黑跟随系统、旧值迁移、自定义皮肤保留", () => {
 	const boot = read(join(ROOT, "apps/web/public/theme-boot.js"));
 	const run = (store: Record<string, string>, prefersDark: boolean) => {
 		const map = new Map(Object.entries(store));
@@ -121,49 +144,22 @@ test("首屏预置脚本真正跑起来的结果：默认暖纸（跟随系统�
 		return { skin: dataset.skin, mode: dataset.mode, dark: classes.has("dark"), chrome: meta.content };
 	};
 
-	// 首次安装：无存储 → 暖纸跟随系统明暗（深色系统 → 深色暖纸；浅色系统 → 浅色暖纸）
-	assert.deepEqual(run({}, true), { skin: "warm", mode: "dark", dark: true, chrome: "#21201d" });
-	assert.deepEqual(run({}, false), { skin: "warm", mode: "light", dark: false, chrome: "#faf9f5" });
-	// 旧值 linear → 迁移到暖纸并跟随系统
-	assert.deepEqual(run({ "pia.skin": "linear" }, false), { skin: "warm", mode: "light", dark: false, chrome: "#faf9f5" });
-	assert.deepEqual(run({ "pia.skin": "linear" }, true), { skin: "warm", mode: "dark", dark: true, chrome: "#21201d" });
-	// 无效 skin → 暖纸
-	assert.deepEqual(run({ "pia.skin": "不存在" }, false), { skin: "warm", mode: "light", dark: false, chrome: "#faf9f5" });
-	// 显式选过暗夜（带 defaultMode: "dark"）：无 pia.theme 时优先深色
-	assert.deepEqual(run({ "pia.skin": "noir" }, false), { skin: "noir", mode: "dark", dark: true, chrome: "#09090b" });
-	// 显式选过暖纸 + 浅色：保留
-	assert.deepEqual(run({ "pia.skin": "warm", "pia.theme": "light" }, true), { skin: "warm", mode: "light", dark: false, chrome: "#faf9f5" });
-	// 显式选过暖纸 + 深色：保留
-	assert.deepEqual(run({ "pia.skin": "warm", "pia.theme": "dark" }, false), { skin: "warm", mode: "dark", dark: true, chrome: "#21201d" });
-	// 跟随系统：深色
-	assert.deepEqual(run({ "pia.skin": "glass", "pia.theme": "system" }, true), { skin: "glass", mode: "dark", dark: true, chrome: "#0b0d1a" });
+	assert.deepEqual(run({}, true), { skin: "default", mode: "dark", dark: true, chrome: "#000000" });
+	assert.deepEqual(run({}, false), { skin: "default", mode: "light", dark: false, chrome: "#ffffff" });
+	for (const old of ["linear", "warm", "noir", "glass", "pixel"]) {
+		assert.deepEqual(run({ "pia.skin": old }, false), { skin: "default", mode: "light", dark: false, chrome: "#ffffff" });
+		assert.deepEqual(run({ "pia.skin": old }, true), { skin: "default", mode: "dark", dark: true, chrome: "#000000" });
+	}
+	assert.deepEqual(run({ "pia.skin": "不存在" }, false), { skin: "default", mode: "light", dark: false, chrome: "#ffffff" });
+	assert.deepEqual(run({ "pia.skin": "default", "pia.theme": "light" }, true), { skin: "default", mode: "light", dark: false, chrome: "#ffffff" });
+	assert.deepEqual(run({ "pia.skin": "default", "pia.theme": "dark" }, false), { skin: "default", mode: "dark", dark: true, chrome: "#000000" });
+	assert.deepEqual(run({ "pia.skin": "custom-abc", "pia.theme": "dark" }, false), { skin: "custom-abc", mode: "dark", dark: true, chrome: "" });
 });
 
-test("首屏不闪白：index.html 默认 theme-color 跟随默认主题深色、并阻塞加载 theme-boot.js；SW 预缓存它", () => {
+test("首屏不闪白：index.html 默认 theme-color 为纯黑 #000000、阻塞加载 theme-boot.js；SW 预缓存它", () => {
 	const html = read(join(ROOT, "apps/web/index.html"));
 	const def = getTheme(DEFAULT_THEME);
-	assert.ok(html.includes(`<meta name="theme-color" content="${def.chrome.dark}" />`), "theme-color 默认应为暖纸深色");
+	assert.ok(html.includes(`<meta name="theme-color" content="${def.chrome.dark}" />`), "theme-color 默认应为纯黑 #000000");
 	assert.ok(/<script src="\/theme-boot\.js"><\/script>/.test(html), "index.html 应在打包前同步加载 theme-boot.js");
 	assert.ok(read(join(ROOT, "apps/web/public/sw.js")).includes('"/theme-boot.js"'), "SW 应预缓存 theme-boot.js");
-});
-
-test("像素风：浅深双版 token 齐全、装饰纯 CSS（无远程资源 / url / 像素字体下载），正文仍是系统字体", () => {
-	const css = read(join(THEME_DIR, "pixel.css"));
-	assert.ok(read(join(THEME_DIR, "index.css")).includes("pixel.css"), "index.css 应 @import pixel.css");
-	const block = (mode: string) => {
-		const m = css.match(new RegExp(`\\[data-skin=pixel\\]\\[data-mode=${mode}\\]\\{([^}]*)\\}`));
-		assert.ok(m, `pixel.css 缺 ${mode} 模式块`);
-		return m![1];
-	};
-	const light = block("light");
-	const dark = block("dark");
-	for (const tok of ["--bg", "--fg", "--card", "--line", "--acc", "--acc-soft"]) {
-		assert.ok(light.includes(`${tok}:`), `浅色缺 ${tok}`);
-		assert.ok(dark.includes(`${tok}:`), `深色缺 ${tok}`);
-	}
-	assert.match(light, /--bg:#fbf7ef/i, "浅色应是奶油底");
-	assert.ok(!/url\s*\(/.test(css), "像素风不得引入 url() / 远程资源");
-	assert.ok(!/@import/.test(css), "像素风不得 @import");
-	assert.match(css, /\[data-skin=pixel\]\{[^}]*--font:-apple-system/, "正文应保留系统字体（不做全像素字体）");
-	assert.equal(getTheme("pixel").name, "像素风");
 });

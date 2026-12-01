@@ -1,9 +1,6 @@
-/* 主题系统入口：公共组件样式（来自设计稿）+ 各主题 token。新增主题在此 @import。 */
+/* 主题系统入口：公共组件样式（来自设计稿）+ 默认主题 token。 */
 @import "./base.css";
-@import "./glass.css";
-@import "./warm.css";
-@import "./pixel.css";
-@import "./noir.css";
+@import "./default.css";
 @import "./app.css";
 /* 思考强度滑块的环境动效（胶囊内色流 / 光晕 / 粒子）：只含 .pa-think-* 选择器，晚于 app.css 导入 */
 @import "./thinking-slider-motion.css";

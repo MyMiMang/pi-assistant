@@ -11,7 +11,7 @@ import { ApiError, api } from "../api";
 import { AGY_ACCOUNTS_URL, AGY_DEFAULT_QUOTA_KEY, AgyAccountQuotaCard, AgyQuotaSummary, isLocalAgyPage, useAgyQuota, type AgyQuotaController } from "./AgyQuotaPanel";
 import { Badge, Button, Fold, Help, Input, Modal, useConfirm } from "./ui";
 
-interface CliInfo extends NativeCliStatus {
+export interface CliInfo extends NativeCliStatus {
 	statusPending?: boolean;
 	previousLoggedIn?: boolean;
 	/** Codex：`~/.codex/AGENTS.md` 存在（只检查文件在不在） */
@@ -22,7 +22,7 @@ interface CliInfo extends NativeCliStatus {
 type BrainKind = "claude-code" | "codex" | "antigravity" | "opencode-cli";
 export type CliKind = BrainKind | NativeProviderId;
 /** 模型服务页里要显示的编程工具渠道，也从普通服务列表里去掉。 */
-const BRAIN_KINDS: BrainKind[] = ["claude-code", "codex", "antigravity", "opencode-cli"];
+export const BRAIN_KINDS: BrainKind[] = ["claude-code", "codex", "antigravity", "opencode-cli"];
 export const CLI_KINDS: CliKind[] = [...BRAIN_KINDS, ...NATIVE_ACP_AGENTS.map((agent) => agent.provider)];
 
 /** 每家的文案：命令名、登录命令、一句话说明、「?」说明、已注册后显示的模型 */
@@ -553,29 +553,28 @@ function ClaudeCustomModels({ onChanged }: { onChanged?: () => void }) {
 	);
 }
 
-/** 模型服务页里的全部编程工具卡片：会越来越多，默认折叠、显示数量，展开后限高内部滚动 */
-export function CliAgentCards({ onChanged }: { onChanged?: () => void }) {
-	const [open, setOpen] = useState(false);
+export const cliTitle = (kind: CliKind) => KINDS[kind]?.title ?? kind;
+
+/** 轻量读取本机编程工具安装/登录状态，供左侧渠道栏分组排序（已安装/已登录置顶，未安装折叠）。 */
+export function useCliStatuses() {
 	const [statuses, setStatuses] = useState<Partial<Record<CliKind, CliInfo>>>({});
+	useEffect(() => {
+		let live = true;
+		void Promise.all(
+			CLI_KINDS.map((kind) =>
+				api<CliInfo>(`/api/models/${kind}`)
+					.then((info) => live && setStatuses((prev) => ({ ...prev, [kind]: info })))
+					.catch(() => {}),
+			),
+		);
+		return () => { live = false; };
+	}, []);
 	const reportStatus = useCallback<StatusReport>((kind, info) => {
 		setStatuses((prev) => {
 			const old = prev[kind];
-			if (old?.installed === info.installed && old?.registered === info.registered && old?.platformSupported === info.platformSupported) return prev;
+			if (old?.installed === info.installed && old?.loggedIn === info.loggedIn && old?.registered === info.registered && old?.platformSupported === info.platformSupported) return prev;
 			return { ...prev, [kind]: info };
 		});
 	}, []);
-	const rank = (kind: CliKind) => {
-		const info = statuses[kind];
-		return info?.platformSupported === false ? 3 : info?.registered ? 0 : info?.installed ? 1 : 2;
-	};
-	const sorted = [...CLI_KINDS].sort((a, b) => rank(a) - rank(b));
-	return (
-		<Fold testId="cli-agents" icon={Terminal} title="编程工具" count={CLI_KINDS.length} hint="Claude Code、Codex、Gemini CLI 等，装好登录后可当助理的模型用" open={open} onToggle={() => setOpen((v) => !v)}>
-			<div className="max-h-[60dvh] space-y-2 overflow-y-auto pr-1" data-testid="cli-agents-list">
-				{sorted.map((k) => (
-					<CliAgentCard key={k} kind={k} onChanged={onChanged} onStatus={reportStatus} />
-				))}
-			</div>
-		</Fold>
-	);
+	return { statuses, reportStatus };
 }

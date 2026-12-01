@@ -16,6 +16,8 @@ import { SubagentChat } from "./components/Subagents";
 import { SidePanelDock, useSidePanelShown } from "./components/SidePanel";
 import { AppContextMenuHost } from "./components/ContextMenu";
 import { ImageViewerHost } from "./components/ImageViewer";
+import { ThemePreviewBanner } from "./components/ThemePreviewBanner";
+import { useThemeLibrary } from "./themes/live-preview";
 import { useWorkspace } from "./workspace";
 
 export default function App() {
@@ -46,6 +48,7 @@ export default function App() {
 			if (c && c.base && c.base !== location.origin) await refreshFromRendezvous();
 			try {
 				await loadSystem();
+				void useThemeLibrary.getState().refresh();
 				await loadAgents();
 				await loadRooms().catch(() => {});
 			} catch (e) {
@@ -149,6 +152,7 @@ export default function App() {
 			</main>
 			<SidePanelDock docked={L.previewDocked} width={L.previewW} />
 			<Settings />
+			<ThemePreviewBanner />
 			<DeviceApproval />
 			<ImageViewerHost />
 			<AppContextMenuHost />

@@ -1,3 +1,5 @@
+import type { ThemeManifestV1 } from "@pi-assistant/shared";
+
 export interface Attachment { fileId: string; name: string; mime: string; size: number; direction?: string; workspacePath?: string | null }
 /** 引用快照：服务端生成、客户端只读（镜像 packages/server/src/messages.ts 的 ReplySnapshot）。 */
 export interface ReplySnapshot {
@@ -163,3 +165,48 @@ export interface PhaseDto {
 
 /** 任务详情里和这个任务有关的成员提问（服务端 GET /api/work-items/:id 的 asks；没有就是缺省）。 */
 export interface WorkAsk { id: string; to: string; toName: string; from: string; fromName: string; kind: "question" | "upstream"; status: "open" | "answered" | "escalated" | "closed"; rounds: number; question: string; updatedAt: number }
+
+// ---- 主题库与预览冻结接口类型（与后端 routes/themes.ts 对齐）----
+export interface ServerThemesResponse {
+	themes: ThemeManifestV1[];
+	themesDir: string;
+}
+export interface ThemeSchemaInfo {
+	version: number;
+	requiredColors: string[];
+	optionalColors: string[];
+	optionalSizes: string[];
+	optionalFonts: string[];
+	decor: Record<string, string[]>;
+	motion: Record<string, unknown>;
+	starterTemplate: ThemeManifestV1;
+	tokenDescriptions: Record<string, string>;
+}
+
+// ---- 自定义渠道预设与原子批量更新冻结接口类型（与后端 routes/models.ts 对齐）----
+export interface CustomProviderPreset {
+	id: string;
+	name: string;
+	api: string;
+	baseUrl: string;
+	noKey?: boolean;
+	tagline?: string;
+}
+export interface CustomModelPatchItem {
+	id: string;
+	api?: string;
+	name?: string;
+	input?: ("text" | "image")[];
+	visionOverride?: boolean | null;
+	reasoning?: boolean | null;
+	reasoningAuto?: boolean;
+	thinkingLevelMap?: Record<string, string | null> | null;
+	thinkingLevelSource?: string | null;
+	contextWindow?: number | null;
+	maxTokens?: number | null;
+	limitsSource?: CustomModel["limitsSource"] | null;
+}
+export interface CustomModelsPatchRequest {
+	updates?: CustomModelPatchItem[];
+	remove?: string[];
+}
