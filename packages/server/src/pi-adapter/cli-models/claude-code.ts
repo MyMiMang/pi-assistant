@@ -162,6 +162,7 @@ export async function registerClaudeCodeModels(models: PiModels, channel: Claude
 		api: CLAUDE_CODE_API,
 		baseUrl: "claude-code://local",
 		streamSimple: channel.streamSimple as never,
+		predictFrame: channel.predictFrame,
 		models: list.map((m) => ({
 			id: m.id,
 			name: m.name,

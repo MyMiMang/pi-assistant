@@ -204,6 +204,7 @@ export async function registerCodexModels(models: PiModels, channel: CodexChanne
 		api: CODEX_API,
 		baseUrl: "codex://local",
 		streamSimple: channel.streamSimple as never,
+		predictFrame: channel.predictFrame,
 		models: list.map((m) => ({ id: m.id, name: `Codex · ${m.name}`, reasoning: m.efforts.length > 0, thinkingLevelMap: thinkingMapOf(m.efforts), image: m.image, contextWindow: 258_400, maxTokens: 64_000 })),
 	});
 	return list;

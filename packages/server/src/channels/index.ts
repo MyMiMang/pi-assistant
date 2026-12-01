@@ -23,6 +23,7 @@ import { type WecomAdapter, wecomAdapter } from "./wecom.ts";
 import { wecomBotAdapter } from "./wecom-bot.ts";
 import { type ClawbotConfig, cancelLogin, loginStatus, startLogin, submitVerifyCode, wechatClawbotAdapter } from "./wechat-clawbot.ts";
 import { DeferredSend } from "./types.ts";
+import { compactionNotices } from "./compaction-notices.ts";
 import { attachmentInputFor, fileInfo, getFile, saveUpload } from "../files.ts";
 import { notify } from "../push.ts";
 import { existsSync } from "node:fs";
@@ -525,8 +526,8 @@ export function cardFor(meta: Record<string, unknown>): OutCard | null {
 
 // ---------------------------------------------------------------- 出站：把这个对话里助理的回复发回渠道
 const forwarded = new Set<string>();
-function format(msg: MessageRow): string | null {
-	const meta = (typeof msg.meta === "string" ? JSON.parse(msg.meta || "{}") : (msg.meta ?? {})) as Record<string, unknown>;
+const notifyCompaction = compactionNotices();
+function format(msg: MessageRow, meta: Record<string, unknown>): string | null {
 	if (msg.role === "card") {
 		// 单聊的方案卡 / 交付卡（没有 requestId，不是审批也不是提问）：渠道里没有按钮，发一段文字，用户回「可以」即可（chat-projects/rules.ts）
 		if (meta.kind === "room-plan" || meta.kind === "project-delivery") return chatCardText(meta);
@@ -535,6 +536,7 @@ function format(msg: MessageRow): string | null {
 		const opts = (meta.options as string[] | undefined) ?? [];
 		return `**${String(meta.question ?? "")}**\n${opts.map((o, i) => `${i + 1}. ${o}`).join("\n")}\n\n${opts.length ? "回复序号" : "直接回复"}${opts.length && meta.allowFreeText !== false ? "或直接回答" : ""}`;
 	}
+	if (meta.supersededByCompaction || meta.compactionRecovering) return null;
 	if (msg.role === "assistant" && msg.status === "done") {
 		// 附件由 reply() 按渠道能力发送（原生图片 / 文件 / 下载链接 / 提示），这里只给正文；思考内容不外发
 		const files = (meta.attachments as unknown[] | undefined) ?? [];
@@ -553,22 +555,23 @@ bus.on((e) => {
 	if ((msg as MessageRow & { room_id?: string | null }).room_id && msg.role === "card") return void forwardRoomCard(msg);
 	// 消息已经写进 Pi Assistant（message.created 在写库之后才发出）→ 把副本镜像到绑定了这个对话的每个渠道会话
 	const peers = db.prepare("SELECT * FROM channel_peers WHERE conversation_id = ?").all(msg.conversation_id) as unknown as PeerRow[];
-	if (!peers.length) return;
-	let sent = false;
+	const rawMeta = (typeof msg.meta === "string" ? JSON.parse(msg.meta || "{}") : (msg.meta ?? {})) as Record<string, unknown>;
+	if (msg.role === "card" && rawMeta.kind === "compaction-progress") {
+		return notifyCompaction(msg.id, msg.status, rawMeta.errorReason, peers.length ? (text) => {
+			for (const p of peers) void reply(p.channel_id, p.ctx ? JSON.parse(p.ctx) : {}, text, undefined, [], p.peer_id);
+		} : undefined);
+	}
+	const text = peers.length ? format(msg, rawMeta) : null;
+	if (text === null) return;
 	for (const p of peers) {
-		const text = format(msg);
-		if (text === null) continue;
-		sent = true;
-		const meta = msg.role === "card" ? ((typeof msg.meta === "string" ? JSON.parse(msg.meta || "{}") : (msg.meta ?? {})) as Record<string, unknown>) : null;
-		const mm = (typeof msg.meta === "string" ? JSON.parse(msg.meta || "{}") : (msg.meta ?? {})) as { attachments?: OutFile[] };
+		const meta = msg.role === "card" ? rawMeta : null;
+		const mm = rawMeta as { attachments?: OutFile[] };
 		const files = msg.role === "assistant" ? (mm.attachments ?? []) : meta?.kind === "project-delivery" ? ((meta.files as OutFile[] | undefined) ?? []) : [];
 		void reply(p.channel_id, p.ctx ? JSON.parse(p.ctx) : {}, text, (meta && cardFor(meta)) || undefined, files, p.peer_id);
 	}
-	if (!sent) return;
 	forwarded.add(msg.id);
 	if (forwarded.size > 5000) forwarded.clear();
 });
-
 
 /**
  * 群聊里的审批 / 提问卡片 → 转发到用户绑定的渠道单聊（和单聊审批一样能在渠道里批准 / 拒绝 / 回答）。
@@ -578,7 +581,7 @@ function forwardRoomCard(msg: MessageRow) {
 	const meta = (typeof msg.meta === "string" ? JSON.parse(msg.meta || "{}") : (msg.meta ?? {})) as Record<string, unknown>;
 	if (meta.status !== "pending" || !meta.requestId || (meta.kind !== "approval" && meta.kind !== "question")) return;
 	const card = cardFor(meta);
-	const text = format(msg);
+	const text = format(msg, meta);
 	if (!card || text === null) return;
 	const roomId = (msg as MessageRow & { room_id?: string | null }).room_id!;
 	const room = db.prepare("SELECT name FROM rooms WHERE id = ?").get(roomId) as { name: string } | undefined;

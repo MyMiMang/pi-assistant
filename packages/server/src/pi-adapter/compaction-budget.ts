@@ -1,7 +1,8 @@
 import { getCurrentTools, type Model, type Context } from "@earendil-works/pi-ai";
-import { convertToLlm, estimateTokens, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 
 import { channelCapacity, WRAPPER_RESERVE } from "./channel-capabilities.ts";
+import { estimatePayloadTokens, measureUnifiedTokens, estimateUnifiedTokens } from "./budget-meter.ts";
 import { summaryPrompt as prompt } from "./compaction-output.ts";
 export { AGY_INPUT_MAX_CHARS, observeInputLimit } from "./channel-capabilities.ts";
 
@@ -12,41 +13,13 @@ const MIN_OUTPUT_TOKENS = 128;
 const bytes = (value: string) => Buffer.byteLength(value);
 export const inputBudget = (model: Model<string>, output?: number) => channelCapacity(model, output).tokenBudget;
 
-/** Code/log ASCII gets twice Pi's usual token estimate. Non-ASCII keeps its
- * UTF-8 upper bound; this avoids treating a Chinese character as 1/4 token.
- * Not a tokenizer: real route limits remain observable and final encoding is checked. */
-function summaryTextTokens(text: string): number {
-	let ascii = 0;
-	for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) ascii++;
-	return bytes(text) - ascii / 2;
-}
-
 export function requestSize(context: Context): number {
-	return estimatedSummaryTokens(context.messages.map(m => m.role === "assistant" ? { role: m.role, content: m.content } : m))
-		+ summaryTextTokens(context.systemPrompt ?? "") + estimatedSummaryTokens(context.tools ?? getCurrentTools(context.messages));
+	return estimatePayloadTokens(context.messages.map(m => m.role === "assistant" ? { role: m.role, content: m.content } : m))
+		+ estimateUnifiedTokens(context.systemPrompt ?? "") + estimatePayloadTokens(context.tools ?? getCurrentTools(context.messages));
 }
 
-function payloadContent(value: unknown) {
-	let pictures = 0;
-	const encoded = JSON.stringify(value, (_key, item) => {
-		if (!["image", "image_url", "input_image"].includes(item?.type) && !/^image\//.test(item?.inlineData?.mimeType ?? "")) return item;
-		pictures++;
-		return { type: "image" };
-	});
-	return { encoded: encoded ?? "", pictures };
-}
+export { estimatePayloadTokens as estimatedSummaryTokens, estimatePayloadTokens as estimatedPayloadTokens };
 
-export function estimatedSummaryTokens(value: unknown): number {
-	const { encoded, pictures } = payloadContent(value);
-	return summaryTextTokens(encoded) + pictures * 1200;
-}
-
-/** Ordinary CLI frames include history, system text and tool schemas. Compare
- * tokens with the model window; summaries use the more conservative estimate above. */
-export function estimatedPayloadTokens(value: unknown): number {
-	const { encoded, pictures } = payloadContent(value);
-	return estimateTokens({ role: "user", content: encoded, timestamp: 0 }) + pictures * 1200;
-}
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
 const googleShape = (api: string) => api === "google-generative-ai" || api === "google-vertex";
@@ -68,8 +41,8 @@ export function requireSummaryOutputCap(model: Model<string>, payload: unknown, 
 export function finalPayloadOverBudget(model: Model<string>, payload: unknown, output?: number): boolean {
 	const p = record(payload);
 	const config = googleShape(model.api) ? record(p.config) : {};
-	const reserve = effectiveOutputCap(model, payload) ?? Math.max(output ?? 0, model.maxTokens);
-	return estimatedSummaryTokens({ messages: p.messages, input: p.input, instructions: p.instructions,
+	const reserve = effectiveOutputCap(model, payload) ?? output;
+	return estimatePayloadTokens({ messages: p.messages, input: p.input, instructions: p.instructions,
 		system: p.system, systemPrompt: p.systemPrompt, tools: p.tools, response_format: p.response_format, text: p.text,
 		contents: p.contents, systemInstruction: config.systemInstruction, googleTools: config.tools, toolConfig: config.toolConfig, responseSchema: config.responseSchema, responseJsonSchema: config.responseJsonSchema }) > inputBudget(model, reserve);
 }
@@ -85,11 +58,11 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 	const output = summaryOutputBudget(model);
 	// Login and CLI protocols may not encode maxTokens. Use the same conservative
 	// output reservation before splitting and at the final payload boundary.
-	const budget = inputBudget(model, model.maxTokens);
+	const budget = inputBudget(model, output);
 	// The character-limited AGY protocol must satisfy both dimensions, including escapes.
-	const encodedSize = (s: string) => {
+	const encodedSize = (s: string, fragment = false) => {
 		const encoded = JSON.stringify(s).slice(1, -1);
-		return Math.max(summaryTextTokens(encoded), Number.isFinite(channelCapacity(model).charBudget) ? encoded.length : 0);
+		return Math.max(measureUnifiedTokens(encoded, fragment), Number.isFinite(channelCapacity(model).charBudget) ? encoded.length : 0);
 	};
 	// The existing 128-unit envelope also covers the short explicit length instruction.
 	const overhead = encodedSize(prompt("", "", focus)) + 128;
@@ -116,7 +89,7 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 		// Split without dropping content or breaking a Unicode scalar. Quotes/control characters
 		// count by their JSON representation, not raw UTF-16 length.
 		for (const ch of block) {
-			const b = encodedSize(ch);
+			const b = encodedSize(ch, true);
 			if (b > limit) throw new Error("整理模型窗口太小，未发送摘要请求。");
 			if (size + b > limit) flush();
 			part += ch; size += b;
@@ -131,7 +104,7 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 		if (room < 16) throw new Error("工具记录包装超过整理预算，未发送。");
 		const emit = () => { push(frame(source.slice(start, end), end)); start = end; encoded = 0; fragment++; };
 		for (const ch of source) {
-			const n = encodedSize(JSON.stringify(ch).slice(1, -1));
+			const n = encodedSize(JSON.stringify(ch).slice(1, -1), true);
 			if (encoded + n > room) emit();
 			encoded += n; end += ch.length;
 		}

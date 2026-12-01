@@ -21,10 +21,10 @@ import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
 let serial = 0;
 const textOf = (m: { content: unknown }) => typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: { text?: string }) => b.text ?? "").join("") : "";
-async function fixture(t: TestContext, opts: { provider?: string; dynamic?: boolean; compact?: ExtensionFactory; defaultSummary?: boolean; splitFixture?: boolean; summaryOptions?: Parameters<typeof boundedCompaction>[0] } = {}) {
+async function fixture(t: TestContext, opts: { provider?: string; dynamic?: boolean; compact?: ExtensionFactory; defaultSummary?: boolean; splitFixture?: boolean; contextWindow?: number; recentChars?: number; summaryOptions?: Parameters<typeof boundedCompaction>[0] } = {}) {
 	const provider = opts.provider ?? "antigravity";
 	const api = opts.dynamic ? `${provider}-acp-native` : opts.defaultSummary ? "openai-completions" : `ownership-fixture-${++serial}`;
-	const fm = { provider, api, id: "mock", name: "Mock CLI", baseUrl: "mock://local", reasoning: false, contextWindow: provider === "ordinary-fixture" && !opts.splitFixture ? 400_000 : opts.defaultSummary ? 64_000 : 32_000, maxTokens: 1_000, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+	const fm = { provider, api, id: "mock", name: "Mock CLI", baseUrl: "mock://local", reasoning: false, contextWindow: opts.contextWindow ?? (provider === "ordinary-fixture" && !opts.splitFixture ? 400_000 : opts.defaultSummary ? 64_000 : 32_000), maxTokens: 1_000, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 	type Response = AssistantMessage | ((ctx: Context) => AssistantMessage | Promise<AssistantMessage>);
 	let responses: Response[] = [];
 	const faux = { getModel: () => fm, setResponses: (r: Response[]) => { responses = [...r]; } };
@@ -67,10 +67,13 @@ async function fixture(t: TestContext, opts: { provider?: string; dynamic?: bool
 	const reply = (text = "完成", tokens = 500): AssistantMessage => ({ role: "assistant", content: text ? [{ type: "text", text }] : [], provider, model: "mock", api, timestamp: Date.now(), stopReason: "stop", usage: { input: tokens ? tokens - 50 : 0, output: tokens ? 30 : 0, cacheRead: tokens ? 10 : 0, cacheWrite: tokens ? 10 : 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
 	const overflow = (): AssistantMessage => ({ ...reply("", 0), stopReason: "error", errorMessage: "重开会话历史超过上限，先整理上下文再继续（context window exceeded）" });
 	const seed = async () => {
-		const length = opts.splitFixture ? 116_000 : 90_000;
-		faux.setResponses([reply("历史回复" + "a".repeat(length)), reply("最近回复" + "b".repeat(90_000))]);
-		await promptSession(s, "旧历史");
-		await promptSession(s, "最近历史");
+		const length = opts.splitFixture ? 225_000 : opts.defaultSummary ? 90_000 : 24_000;
+		const recent = opts.recentChars ?? (opts.defaultSummary ? 90_000 : 73_000);
+		for (const [text, response] of [["旧历史", reply("历史回复" + "a".repeat(length))], ["最近历史", reply("最近回复" + "b".repeat(recent))]] as const) {
+			s.sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+			s.sessionManager.appendMessage(response);
+		}
+		s.refreshContext();
 	};
 	return { s, faux, models, events, reply, overflow, seed, streamSimple, requestedProviders, compactCalls: () => compactCalls };
 }
@@ -119,7 +122,8 @@ test("CLI 超阈值不整理，手动仍可整理，普通模型恢复自动整�
 });
 
 test("明确溢出：公开手动整理一次后安全继续，用户 / 附件只入历史一次，settled 只发最终结果", async (t) => {
-	const f = await fixture(t);
+	// 保持本地预估可发送，让 Mock 上游的溢出触发兜底。
+	const f = await fixture(t, { recentChars: 58_000 });
 	await f.seed();
 	f.events.length = 0;
 	const payloads: string[][] = [];
@@ -246,7 +250,7 @@ test("持久保存 A→B→A：首/末批及自动忙时均停旧计划", async 
 		let reached!: () => void, proceed!: () => void;
 		const ready = new Promise<void>(r => { reached = r; });
 		const gate = new Promise<void>(r => { proceed = r; });
-		const f = await fixture(t, { provider: A.provider, defaultSummary: true, splitFixture: true, summaryOptions: {
+		const f = await fixture(t, { provider: A.provider, defaultSummary: true, splitFixture: true, contextWindow: mode === "auto" ? 400_000 : undefined, summaryOptions: {
 			selection: () => compactionSelectionSignal(agent, false),
 		} });
 		const fm = f.faux.getModel();
@@ -340,7 +344,7 @@ test("真实 hook 的终止与 bindSession 只留一条整理失败消息及正�
 	const before = f.s.getSessionStats().tokens.total;
 	f.faux.setResponses([f.overflow(), { ...f.reply("", 100), stopReason: "error", errorMessage: "401 unauthorized" }]);
 	await promptSession(f.s, "本轮合成消息");
-	const failures = db.prepare("SELECT agent_id,task_id,subagent_id FROM messages WHERE agent_id=? AND role='system' AND content LIKE '整理上下文失败%'").all(agent);
+	const failures = db.prepare("SELECT agent_id,task_id,subagent_id FROM messages WHERE agent_id=? AND role='card' AND status='error' AND json_extract(meta,'$.kind')='compaction-progress'").all(agent);
 	assert.deepEqual(failures.map(row => ({ ...row })), [{ agent_id: agent, task_id: task, subagent_id: task }]);
 	const usage = db.prepare("SELECT provider,subagent_id,input,output FROM usage_calls WHERE agent_id=? AND input>0").all(agent);
 	assert.deepEqual(usage.map(row => ({ ...row })), [{ provider: "ordinary-fixture", subagent_id: task, input: 50, output: 30 }]);
@@ -349,7 +353,7 @@ test("真实 hook 的终止与 bindSession 只留一条整理失败消息及正�
 });
 
 test("连续溢出只恢复一次；隐藏唤醒也走同一路径", async (t) => {
-	const f = await fixture(t, { provider: "fixture-native", dynamic: true });
+	const f = await fixture(t);
 	await f.seed();
 	f.events.length = 0;
 	f.faux.setResponses([f.overflow() as never, f.overflow() as never]);

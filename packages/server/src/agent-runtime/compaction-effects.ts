@@ -3,16 +3,24 @@ import { db } from "../db.ts";
 import { recordUsage } from "../usage/index.ts";
 import type { boundedCompaction } from "../pi-adapter/compaction-fallback.ts";
 
-export function compactionEffects(agentId: string, conversationId: string | null, taskId: string | null, subagentId?: string): Pick<NonNullable<Parameters<typeof boundedCompaction>[0]>, "failure" | "usage" | "progress"> {
-	let progressId: string | undefined;
+export function compactionEffects(agentId: string, conversationId: string | null, taskId: string | null, subagentId?: string): Pick<NonNullable<Parameters<typeof boundedCompaction>[0]>, "usage" | "progress"> {
+	let latest: { operationId: string; messageId: string; terminal: boolean } | undefined;
 	return {
 		progress: progress => {
-			const patch = { status: progress.status === "running" ? "streaming" : progress.status, meta: { ...progress, kind: "compaction-progress" } };
-			if (progressId) updateMessage(progressId, patch);
-			else progressId = insertMessage({ agentId, conversationId, taskId, subagentId, role: "card", ...patch }).id;
-			if (progress.status !== "running") progressId = undefined;
+			let current = latest?.operationId === progress.operationId ? latest : undefined;
+			if (!current) {
+				const row = db.prepare(`SELECT id, status FROM messages WHERE agent_id = ? AND conversation_id IS ? AND task_id IS ? AND subagent_id IS ?
+					AND role = 'card' AND json_extract(meta, '$.kind') = 'compaction-progress' AND json_extract(meta, '$.operationId') = ? ORDER BY rowid DESC LIMIT 1`)
+					.get(agentId, conversationId, taskId, subagentId ?? null, progress.operationId) as { id: string; status: string } | undefined;
+				if (row) current = { operationId: progress.operationId, messageId: row.id, terminal: row.status !== "streaming" };
+			}
+			if (current?.terminal) return;
+			const status = progress.status === "running" ? "streaming" : progress.status;
+			const patch = { status, meta: { ...progress, status, kind: "compaction-progress", summary: progress.summary?.slice(0, 4000) } };
+			const messageId = current?.messageId ?? insertMessage({ agentId, conversationId, taskId, subagentId, role: "card", ...patch }).id;
+			if (current) updateMessage(messageId, patch);
+			latest = { operationId: progress.operationId, messageId, terminal: status !== "streaming" };
 		},
-		failure: reason => { insertMessage({ agentId, conversationId, taskId, subagentId, role: "system", content: `整理上下文失败，已停止发送：${reason}`, status: "error" }); },
 		usage: (model, usage) => { recordUsage({ agentId, conversationId, subagentId, provider: model.provider, model: model.id, ...usage }); },
 	};
 }

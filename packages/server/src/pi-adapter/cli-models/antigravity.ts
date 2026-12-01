@@ -212,6 +212,7 @@ export async function registerAntigravityModels(models: PiModels, channel: Antig
 		api: ANTIGRAVITY_API,
 		baseUrl: "antigravity://local",
 		streamSimple: channel.streamSimple as never,
+		predictFrame: channel.predictFrame,
 		models: families.map((f) => ({
 			id: f.id,
 			name: `Antigravity · ${f.name}`,

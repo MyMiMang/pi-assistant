@@ -1,11 +1,13 @@
 /** 把一个 Pi 会话的事件落盘为消息并广播（主会话 / 后台任务 / 子代理共用）。 */
 import { recordUsage } from "../usage/index.ts";
 import { bus } from "../bus.ts";
+import { db } from "../db.ts";
 import { splitThinking } from "../thinking.ts";
 import { deleteMessage, insertMessage, updateMessage } from "../messages.ts";
 import { type AgentSession, subscribeSession } from "../pi-adapter/index.ts";
 import { fastMetaOf, type FastTracker } from "../pi-adapter/fast-mode.ts";
 import { nativeAcpMessages } from "./native-acp-messages.ts";
+import { isManagedCompaction, resetManagedCompaction } from "../pi-adapter/compaction-fallback.ts";
 
 /** 把一个 Pi 会话的事件落盘并广播。 */
 export function bindSession(session: AgentSession, agentId: string, conversationId: string | null, taskId: string | null, onSettled: (aborted: boolean) => void, subagentId?: string, pendingUserEntries?: string[], fastTracker?: FastTracker, allowEmpty?: () => boolean) {
@@ -180,7 +182,25 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				}
 				onSettled(e.aborted);
 				break;
+			case "context_recovery": {
+				const mark = () => {
+					const row = db.prepare(`SELECT id FROM messages WHERE agent_id = ? AND conversation_id IS ? AND task_id IS ? AND subagent_id IS ?
+						AND role = 'assistant' AND json_extract(meta, '$.piEntryId') = ? ORDER BY rowid DESC LIMIT 1`)
+						.get(agentId, conversationId, taskId, subagentId ?? null, e.entryId) as { id: string } | undefined;
+					if (row) updateMessage(row.id, { meta: { supersededByCompaction: true, compactionRecovering: e.recovering } });
+					return !!row;
+				};
+				if (!mark()) queueMicrotask(mark); // entry_id itself is emitted in a microtask.
+				break;
+			}
+			case "compaction_start":
+				resetManagedCompaction(session);
+				break;
 			case "compaction_end":
+				if (isManagedCompaction(session)) {
+					queueMicrotask(() => resetManagedCompaction(session));
+					break;
+				}
 				if (taskId) break;
 				if (e.ok)
 					insert({

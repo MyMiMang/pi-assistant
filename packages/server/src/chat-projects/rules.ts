@@ -6,6 +6,7 @@
 import { db } from "../db.ts";
 import { normalizePlan, planText } from "../rooms/plan.ts";
 import { renderProgress } from "../rooms/progress.ts";
+import { projectWorkState } from "../work-state/projector.ts";
 import { chatProjectProgress, chatProjectsOf, chatProjectView, type ChatProjectRow } from "./store.ts";
 
 export const CHAT_PLAN_GATE = "仅在用户本人直接提出全新、真正多步骤的大事，而目标、范围或关键取舍仍不清楚、直接开工容易做歪时才出方案卡。其他助理或总管派单、已有明确规格或实施清单、已有项目的阶段推进或整改返工、用户明确说直接做或不用找他确认：严禁用 chat_plan 停等，按已授权范围直接执行。小事、闲聊、一两步就能做完的，照常直接做。";
@@ -36,8 +37,7 @@ export const isChatConversation = (conversationId: string | null | undefined) =>
 /** 最新项目状态只随本轮触发消息发送；不是单聊或没有项目时返回空。 */
 export function chatProjectContext(conversationId: string | null): string {
 	if (!conversationId || !isChatConversation(conversationId)) return "";
-	const lines = projectLines(chatProjectsOf(conversationId));
-	return lines.length ? `<active_projects>\n${lines.join("\n")}\n</active_projects>` : "";
+	return projectWorkState({ conversationId, projects: chatProjectsOf(conversationId), progress: chatProjectProgress, detail: p => projectLines([p])[0] });
 }
 
 /** 用户点按钮确认后叫醒助理开工的隐藏提示（用户在聊天里说可以时，助理自己调 chat_project_start，不需要它）。 */

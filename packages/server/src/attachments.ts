@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { promisify } from "node:util";
+import { estimateUnifiedTokens } from "./pi-adapter/budget-meter.ts";
 
 export interface AttachmentInput {
 	name: string;
@@ -33,19 +34,15 @@ export const HEIC_EXT = new Set([".heic", ".heif"]);
 const TEXT_EXT = new Set([".txt", ".md", ".markdown", ".json", ".csv", ".tsv", ".log", ".yaml", ".yml", ".xml", ".html", ".htm", ".py", ".ts", ".tsx", ".js", ".jsx", ".css", ".sh", ".sql", ".ini", ".toml", ".java", ".go", ".rs", ".c", ".cpp", ".h", ".rb", ".php", ".swift", ".kt"]);
 
 /** 粗略估算 token：中日韩字符约 1 token/字，其他约 4 字符/token */
-export function estimateTokens(s: string) {
-	let cjk = 0;
-	for (const ch of s) if (/[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(ch)) cjk++;
-	return Math.ceil(cjk + (s.length - cjk) / 4);
-}
+export { estimateUnifiedTokens as estimateTokens };
 /** 按 token 预算截断 */
 export function clipTokens(s: string, maxTokens: number): { text: string; clipped: boolean } {
-	if (estimateTokens(s) <= maxTokens) return { text: s, clipped: false };
+	if (estimateUnifiedTokens(s) <= maxTokens) return { text: s, clipped: false };
 	let lo = 0;
 	let hi = s.length;
 	while (lo < hi) {
 		const mid = Math.ceil((lo + hi) / 2);
-		if (estimateTokens(s.slice(0, mid)) <= maxTokens) lo = mid;
+		if (estimateUnifiedTokens(s.slice(0, mid)) <= maxTokens) lo = mid;
 		else hi = mid - 1;
 	}
 	return { text: s.slice(0, lo), clipped: true };
@@ -246,7 +243,7 @@ export async function prepareAttachments(files: AttachmentInput[], opts: Prepare
 			continue;
 		}
 		const c = clipTokens(doc.text, docBudget);
-		docBudget -= estimateTokens(c.text);
+		docBudget -= estimateUnifiedTokens(c.text);
 		lines.push(
 			`${head}${doc.note ? `（${doc.note}）` : ""} 文字内容${c.clipped ? "（摘录，已截断；完整内容请读取上面的文件）" : ""}：\n<<<文件内容 ${f.name}\n${c.text}\n文件内容>>>`,
 		);

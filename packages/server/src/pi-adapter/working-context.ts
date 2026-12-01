@@ -1,5 +1,6 @@
+import { estimateMessageTokens } from "./budget-meter.ts";
 /** Model working view; originals remain in Pi's append-only branch (decision 0036). */
-import { estimateTokens, type ContextEditEntryDraft, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { type ContextEditEntryDraft, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { LATEST_COMPACTION } from "./compaction-files.ts";
 
 type Message = ProjectedSessionEntry["messages"][number];
@@ -29,7 +30,7 @@ export function workingContextPlan(entries: readonly ProjectedSessionEntry[], co
 		if (!toolCalls.length || toolCalls.some(b => calls.get(b.id) !== 1 || results.get(b.id)?.length !== 1)) continue;
 		const paired = toolCalls.map(b => results.get(b.id)![0]);
 		if (paired.some(r => r.entry.sourceEntry.type !== "message" || r.entry.messages.length !== 1 || positions.get(r.entry)! <= positions.get(entry)!)) continue;
-		groups.push({ entry, message, results: paired, tokens: estimateTokens(message) + paired.reduce((n, r) => n + estimateTokens(r.message), 0) });
+		groups.push({ entry, message, results: paired, tokens: estimateMessageTokens(message) + paired.reduce((n, r) => n + estimateMessageTokens(r.message), 0) });
 	}
 	const low = Math.max(4000, Math.min(16000, Math.floor(contextWindow / 6)));
 	let tokens = groups.reduce((n, g) => n + g.tokens, 0), count = groups.length;

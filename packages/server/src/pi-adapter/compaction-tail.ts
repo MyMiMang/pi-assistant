@@ -1,4 +1,5 @@
-import { convertToLlm, estimateTokens, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { estimateMessageTokens } from "./budget-meter.ts";
+import { convertToLlm, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { channelCapacity } from "./channel-capabilities.ts";
 import { estimatedPayloadTokens } from "./compaction-budget.ts";
@@ -7,9 +8,9 @@ import { splitTurnMemory, withTurnMemory } from "./cli-models/context-input.ts";
 
 type Message = ProjectedSessionEntry["messages"][number];
 export function verifyCompactedContextFit(model: Model<string>, summary: string, tail: Message[], systemPrompt: string, tools: unknown) {
-	const { tokenBudget, charBudget } = channelCapacity(model, model.maxTokens);
+	const { tokenBudget, charBudget } = channelCapacity(model);
 	const summaryMessage = { role: "compactionSummary" as const, summary, tokensBefore: 0, timestamp: 0 };
-	const tokens = estimateTokens(summaryMessage) + tail.reduce((n, m) => n + estimateTokens(m), 0) + estimatedPayloadTokens({ systemPrompt, tools });
+	const tokens = estimateMessageTokens(summaryMessage) + tail.reduce((n, m) => n + estimateMessageTokens(m), 0) + estimatedPayloadTokens({ systemPrompt, tools });
 	if (tokens > tokenBudget) return false;
 	if (Number.isFinite(charBudget)) {
 		const { memory } = splitTurnMemory(systemPrompt);

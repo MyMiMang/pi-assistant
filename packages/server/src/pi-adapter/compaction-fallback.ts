@@ -12,8 +12,13 @@ import { summaryBytes } from "./compaction-output.ts";
 import { runSummaryPlan } from "./compaction-runner.ts";
 
 type ModelRef = { provider: string; id: string };
-type ManualCompaction = { error?: string; operationId?: string };
+export type CompactionTrigger = "preflight" | "overflow" | "manual";
+export class CompactionCardError extends Error {}
+type ManualCompaction = { error?: string; handled?: boolean; operationId?: string; trigger?: CompactionTrigger };
 const manual = new Map<string, ManualCompaction>();
+const managed = new WeakSet<object>();
+export const resetManagedCompaction = (s: AgentSession) => managed.delete(s.sessionManager);
+export const isManagedCompaction = (s: AgentSession) => managed.has(s.sessionManager);
 
 export function explicitContextOverflow(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
 	const e = message.errorMessage ?? "";
@@ -21,43 +26,60 @@ export function explicitContextOverflow(message: Pick<AssistantMessage, "stopRea
 		&& (/prompt too long\s*:?\s*\d+\s*>\s*\d+|codex.*input exceeds.*context/i.test(e) || isContextOverflow(message as AssistantMessage));
 }
 
-export type CompactionProgress = { completed: number; total: number; resumed: number; needsReduction?: boolean; model: string; operationId?: string; status: "running" | "done" | "interrupted" };
+export type CompactionProgress = {
+	completed: number; total: number; resumed: number; needsReduction: boolean; model: string; operationId: string;
+	status: "running" | "done" | "interrupted" | "error";
+	trigger?: CompactionTrigger; errorReason?: string; summary?: string; tokensBefore?: number; canResume?: boolean; focus?: string;
+};
 type SummaryOptions = {
 	selection?: () => AbortSignal;
 	progress?: (progress: CompactionProgress) => void;
-	failure?: (reason: string) => void;
 	usage?: (model: ModelRef, usage: AssistantMessage["usage"]) => void;
 };
 
 export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactory => pi => {
 	let active: AbortController | undefined;
 	let progress: CompactionProgress | undefined;
-	const notifyProgress = (value: CompactionProgress) => {
-		try { options.progress?.(value); } catch { /* UI failures must never enable the SDK's default summary fallback. */ }
+	const notifyProgress = (value: CompactionProgress): boolean => {
+		try { if (options.progress) { options.progress(value); return true; } } catch { /* Notifications must never enable SDK summary fallback. */ }
+		return false;
 	};
-	const finish = (status: "done" | "interrupted") => {
-		if (progress) notifyProgress({ ...progress, status });
+	const finish = (status: "done" | "interrupted" | "error", activeModel: Model<string> | undefined, fields?: Pick<CompactionProgress, "summary" | "errorReason">) => {
+		const current = progress;
 		progress = undefined;
+		return !!current && notifyProgress({ ...current, ...fields, status,
+			canResume: status !== "done" && !!activeModel && channelCapabilities(activeModel).supportsSummary });
 	};
 	pi.on("model_select", () => { active?.abort(new Error("整理期间模型已切换，请按新选择重新整理。")); });
-	pi.on("session_shutdown", () => { active?.abort(); finish("interrupted"); });
-	pi.on("session_compact", () => finish("done"));
-	pi.on("session_compact_failed", () => finish("interrupted"));
+	pi.on("session_shutdown", (_event, ctx) => { active?.abort(); finish("interrupted", ctx.model); });
+	pi.on("session_compact", (event, ctx) => { finish("done", ctx.model, { summary: event.compactionEntry.summary.slice(0, 4000) }); });
+	pi.on("session_compact_failed", (event, ctx) => {
+		const slot = manual.get(ctx.sessionManager.getSessionId());
+		if (finish(event.aborted ? "interrupted" : "error", ctx.model, { errorReason: event.errorMessage })) {
+			managed.add(ctx.sessionManager);
+			if (slot) Object.assign(slot, { error: event.errorMessage, handled: true });
+		}
+	});
 	pi.on("session_before_compact", async (event, ctx) => {
 		const id = ctx.sessionManager.getSessionId();
 		const slot = manual.get(id);
 		const controller = new AbortController();
 		active = controller;
+		const manager = ctx.sessionManager;
+		const model = ctx.model;
+		const p = event.preparation;
+		let signal = event.signal;
+		progress = { completed: 0, total: 0, resumed: 0, needsReduction: false, model: model?.name || model?.id || "未知模型",
+			operationId: slot?.operationId ?? crypto.randomUUID(), status: "running", tokensBefore: p.tokensBefore,
+			trigger: slot?.trigger ?? (event.reason === "threshold" ? "preflight" : event.reason ?? "manual"),
+			focus: event.customInstructions?.trim() || undefined };
 		try {
-			const model = ctx.model;
 			if (!model) throw new Error("没有可用的整理模型。");
-			const p = event.preparation;
 			const selectedRoute = route(model);
 			const selection = options.selection?.();
-			const signal = AbortSignal.any([event.signal, controller.signal, ...(selection ? [selection] : [])]);
+			signal = AbortSignal.any([event.signal, controller.signal, ...(selection ? [selection] : [])]);
 			if (!channelCapabilities(model).supportsSummary) throw new Error("当前编程工具尚不支持仅生成摘要的请求，原对话已保留。");
 			if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error("当前模型尚未登录或配置，原对话已保留。");
-			const manager = ctx.sessionManager;
 			const anchor = compactionAnchor(manager.getBranch?.() ?? []);
 			const registry = ctx.modelRegistry;
 			const registeredRoute = route(registry.find(model.provider, model.id));
@@ -87,10 +109,9 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 					throw new Error("整理期间会话或模型线路已变化，请重新整理。");
 			};
 			validate();
-			progress = { total: plan.parts.length, completed: checkpoints.resume.completed, resumed: checkpoints.resume.completed,
-				needsReduction: summaryBytes(checkpoints.resume.summary) > plan.carry,
-				model: model.name || model.id, operationId: slot?.operationId, status: "running" };
-			notifyProgress(progress);
+			progress = { ...progress, total: plan.parts.length, completed: checkpoints.resume.completed, resumed: checkpoints.resume.completed,
+				needsReduction: summaryBytes(checkpoints.resume.summary) > plan.carry };
+			if (notifyProgress(progress)) managed.add(manager);
 			const result = await runSummaryPlan(plan, signal,
 				(context, maxTokens, requestSignal) => {
 					validate();
@@ -117,7 +138,7 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 					pi.appendEntry(CHECKPOINT_TYPE, checkpoints.checkpoint(completed, summary));
 					if (progress) {
 						progress = { ...progress, completed, needsReduction: summaryBytes(summary) > plan.carry };
-						notifyProgress(progress);
+						if (notifyProgress(progress)) managed.add(manager);
 					}
 				});
 			const details = describeFiles(branch, slice.firstKeptEntryId);
@@ -126,14 +147,11 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			validate();
 			return { compaction: { summary, firstKeptEntryId: slice.firstKeptEntryId, tokensBefore: p.tokensBefore, details } };
 		} catch (error) {
-			finish("interrupted");
-			const cancelled = event.signal.aborted;
-			const reason = cancelled ? "整理已取消" : error instanceof Error ? error.message : "整理未完成";
-			if (slot) slot.error = reason;
+			const reason = event.signal.aborted ? "整理已取消" : error instanceof Error ? error.message : "整理未完成";
+			const handled = finish(signal.aborted ? "interrupted" : "error", ctx.model, { errorReason: reason });
+			if (handled) managed.add(manager);
+			if (slot) Object.assign(slot, { error: reason, handled });
 			ctx.abort();
-			if (!slot && !cancelled) {
-				try { options.failure?.(reason); } catch { /* notification must not enable SDK fallback */ }
-			}
 			return { cancel: true };
 		} finally {
 			if (active === controller) active = undefined;
@@ -141,14 +159,15 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 	});
 };
 
-export async function compactSession(s: AgentSession, instructions?: string, operationId?: string) {
+export async function compactSession(s: AgentSession, instructions?: string, operationId?: string, options?: { trigger: CompactionTrigger }) {
 	if (manual.has(s.sessionId)) throw new Error("此对话正在整理。");
-	const slot: ManualCompaction = { operationId };
+	const slot: ManualCompaction = { operationId, trigger: options?.trigger };
 	manual.set(s.sessionId, slot);
 	try {
 		const r = await s.compact(instructions);
 		return { tokensBefore: r.tokensBefore, summary: r.summary };
 	} catch (error) {
+		if (slot.handled) throw new CompactionCardError(slot.error ?? (error instanceof Error ? error.message : String(error)), { cause: error });
 		throw slot.error ? new Error(slot.error) : error;
 	} finally {
 		manual.delete(s.sessionId);

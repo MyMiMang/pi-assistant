@@ -17,6 +17,7 @@ function fixture(max?: number, native = false, target = model) {
  let steps: Step[] = [{ type: "finish", reason: "stop", sessionId: "saved" }];
  let launchError = false;
  let resumes = 0;
+ const contextOf = (messages: Message[], tools: boolean, systemPrompt?: string) => normalizeContext({ messages, systemPrompt, tools: tools ? [{ name: "echo", description: "echo", parameters: { type: "object", properties: {} } }] : [] });
  const backend: CliBackend<CliLive> = {
   label: "fake", freshInputMaxChars: max, checkContinuationComposite: native, composite: (model, tools, prompt) => prompt ? toolsPromptComposite(model, tools, prompt) : "same",
   async launch(req) {
@@ -30,19 +31,93 @@ function fixture(max?: number, native = false, target = model) {
  };
  const channel = createCliChannel(backend, store);
  async function run(messages: Message[], tools = true, systemPrompt?: string, overrides = {}) {
-  const stream = channel.streamSimple(target, normalizeContext({ messages, systemPrompt, tools: tools ? [{ name: "echo", description: "echo", parameters: { type: "object", properties: {} } }] : [] }), { sessionId: "key", ...overrides });
+  const stream = channel.streamSimple(target, contextOf(messages, tools, systemPrompt), { sessionId: "key", ...overrides });
   for await (const _ of stream) { /* drain */ }
   return stream.result();
  }
- return { requests, store, run, liveCount: channel.liveCount, setSteps: (s: Step[]) => { steps = s; }, missing: () => { launchError = true; }, resumes: () => resumes };
+ const predict = (messages: Message[], systemPrompt?: string, overrides = {}) => channel.predictFrame(target, contextOf(messages, true, systemPrompt), { sessionId: "key", ...overrides });
+ return { requests, store, run, predict, liveCount: channel.liveCount, setSteps: (s: Step[]) => { steps = s; }, missing: () => { launchError = true; }, resumes: () => resumes };
 }
 
-for (const provider of ["codex", "claude-code", "antigravity", "opencode-cli", "fixture-native"]) test(`${provider}：普通恢复按 token 放行中文，摘要保留保守预算，真实超限不发送`, async () => {
+const turn = (timestamp: number, sections: string, text = "当前请求"): Message => ({ role: "user", timestamp, content: [...(sections ? [{ type: "text" as const, text: `<turn_context>\n${sections}\n</turn_context>` }] : []), { type: "text", text }] });
+const projects = "<active_projects>项目 A</active_projects>";
+const handles = "<runtime_handles>任务 A</runtime_handles>";
+const oldMemory = "<memory>旧记忆</memory>";
+const newMemory = "<memory>新记忆</memory>";
+const inputText = (input: unknown) => JSON.stringify(input);
+
+test("CLI fresh 全量，resume 只发送变更和删除，保留未知块；预测不推进状态", async () => {
+ const f = fixture();
+ const a = turn(10, [projects, handles, oldMemory].join("\n\n"));
+ const first = await f.run([a]);
+ assert.ok(inputText(f.requests[0].input).includes(projects));
+ assert.doesNotMatch(inputText(f.requests[0].input), /state_delta/);
+ const b = turn(20, [projects, newMemory, "<other>仍保留</other>"].join("\n\n"));
+ const transcript = [a, first, b];
+ const before = f.store.get("key");
+ const prediction = f.predict(transcript)!;
+ assert.equal(prediction.mode, "resume");
+ assert.deepEqual(f.predict(transcript), prediction);
+ assert.equal(f.requests.length, 1);
+ assert.equal(f.store.get("key"), before);
+ const second = await f.run(transcript);
+ const input = inputText(f.requests[1].input);
+ assert.deepEqual((prediction.frame as { input: unknown }).input, f.requests[1].input);
+ assert.match(input, /<state_delta>.*<removed name=\\"runtime_handles\\".*新记忆/);
+ assert.match(input, /<turn_context>.*<other>仍保留/);
+ assert.doesNotMatch(input, /项目 A|旧记忆/);
+ const c = turn(30, [projects, newMemory].join("\n\n"));
+ await f.run([...transcript, second, c]);
+ assert.doesNotMatch(inputText(f.requests[2].input), /turn_context|state_delta/);
+});
+
+test("CLI 预测看工具声明和整理条目，不执行 payload hook 或修改同步表", async () => {
+ const f = fixture(undefined, false, { ...model, provider: "codex" });
+ const a = turn(10, projects);
+ const reply = await f.run([a], true, "稳定提示", { piaCompactionEntry: "entry-a" });
+ const transcript = [a, reply, turn(20, projects)];
+ const saved = f.store.get("key");
+ const options = { piaCompactionEntry: "entry-a", onPayload: () => { throw Error("prediction must not invoke onPayload"); } };
+ const resumed = f.predict(transcript, "稳定提示", options)!;
+ const reopened = f.predict(transcript, "稳定提示", { ...options, piaCompactionEntry: "entry-b" })!;
+ assert.equal(resumed.mode, "resume");
+ assert.equal(reopened.mode, "fresh");
+ assert.ok(reopened.chars > resumed.chars);
+ assert.ok(reopened.tokens > resumed.tokens);
+ assert.match(inputText(resumed.frame), /echo.*description/);
+ assert.equal(f.store.get("key"), saved);
+ assert.equal(f.requests.length, 1);
+});
+
+test("CLI 丢失线程、变更指纹或换会话时 fresh 全量；失败的变更在下次 resume 重发", async () => {
+ const f = fixture();
+ const a = turn(10, [projects, oldMemory].join("\n\n"));
+ const first = await f.run([a]);
+ const b = turn(20, [projects, newMemory].join("\n\n"));
+ const transcript = [a, first, b];
+ assert.equal(f.predict(transcript, "另一份系统提示")?.mode, "fresh");
+ assert.equal(f.predict(transcript, undefined, { sessionId: "另一会话" })?.mode, "fresh");
+ f.setSteps([{ type: "fail", reason: "error", message: "未确认收到" }]);
+ assert.equal((await f.run(transcript)).stopReason, "error");
+ assert.match(inputText((f.predict(transcript)!.frame as { input: unknown }).input), /新记忆/);
+ f.missing();
+ f.setSteps([{ type: "finish", reason: "stop", sessionId: "saved" }]);
+ const second = await f.run(transcript);
+ assert.match(inputText(f.requests.at(-2)!.input), /<state_delta>/);
+ assert.match(inputText(f.requests.at(-1)!.input), /<turn_context>.*项目 A.*新记忆/);
+ assert.doesNotMatch(inputText(f.requests.at(-1)!.input), /state_delta/);
+ const c = turn(30, "");
+ const removal = f.predict([...transcript, second, c])!;
+ assert.equal(removal.mode, "resume");
+ assert.match(inputText(removal.frame), /<removed name=\\"active_projects\\".*<removed name=\\"memory\\"/);
+});
+
+for (const provider of ["codex", "claude-code", "antigravity", "opencode-cli", "fixture-native"]) test(`${provider}：普通恢复放行预算内中文，摘要和普通请求按统一预算拒绝超限`, async () => {
  const f = fixture(provider === "antigravity" ? 60_000 : undefined, provider === "fixture-native", { ...model, provider });
  const chinese = [user("中文".repeat(8_000))];
  assert.equal((await f.run(chinese, true, undefined, { piaContextRecovery: {} })).stopReason, "stop");
  assert.equal(f.requests.length, 1);
- const summary = await f.run(chinese, false, undefined, { piaContextSummary: true });
+ const summary = await f.run([user("中文".repeat(20_000))], false, undefined, { piaContextSummary: true });
  assert.match(summary.errorMessage!, /单次整理请求/);
  assert.equal(isContextOverflow(summary), false);
  const compacted = convertToLlm([{ role: "compactionSummary", summary: "旧步骤已完成", tokensBefore: 1000, timestamp: 0 }])[0];

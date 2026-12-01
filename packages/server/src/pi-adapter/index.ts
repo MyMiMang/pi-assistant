@@ -4,7 +4,7 @@
  * 规则：server 其余代码只能通过这里导出的函数/类型使用 Pi。
  * Pi 升级出现 API 变化时，只需要改这个目录（以及 packages/ext-* 里的扩展，它们只依赖 Pi 的 ExtensionAPI 类型）。
  */
-import { learnFromError } from "./model-limits.ts";
+import { installStreamLimitLearning } from "./stream-limit-learning.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +30,7 @@ import compat from "./compat.json" with { type: "json" };
 import { refreshResumedTools } from "./session-tools.ts";
 import { guardTools } from "./tool-guard.ts";
 import { releaseNativeSessionContext } from "./cli-models/session-context.ts";
-import { isCliQuotaError } from "./cli-models/provider.ts";
+
 import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, runWithContextRecovery, syncContextOwnership } from "./context-ownership.ts";
 import { attachContextSendBudget } from "./context-send-budget.ts";
 export { subscribeContextSession as subscribeSession, contextUsage, sessionStats } from "./context-ownership.ts";
@@ -139,29 +139,7 @@ export function setLimitsLearner(fn: typeof limitsLearner) {
  * 上下文超长且报错给了真实长度：只记下来（Pi 自己会整理上下文后重试）。
  */
 export function installLimitLearning(session: AgentSession) {
-	const s = session as unknown as { _isRetryableError: (m: { stopReason?: string; errorMessage?: string; provider?: string; model?: string }) => boolean; model?: { provider: string; id: string; contextWindow?: number; maxTokens?: number } };
-	const orig = s._isRetryableError?.bind(session);
-	if (!orig) return;
-	// Pi 对同一条失败消息会问不止一次（agent_end 时和收尾时），结果按消息缓存，避免连降两级
-	const seen = new WeakMap<object, boolean>();
-	s._isRetryableError = (msg) => {
-		if (msg && seen.has(msg)) return seen.get(msg)!;
-		let r: boolean | undefined;
-		if (msg?.stopReason === "error" && limitsLearner) {
-			const model = s.model;
-			const l = model && msg.provider === model.provider && msg.model === model.id ? learnFromError(msg.errorMessage, model) : null;
-			if (model && l) {
-				if (l.maxTokens) model.maxTokens = l.maxTokens;
-				if (l.contextWindow) model.contextWindow = l.contextWindow;
-				void limitsLearner(model.provider, model.id, { contextWindow: l.contextWindow, maxTokens: l.maxTokens }).catch(() => {});
-				if (l.retry) r = true;
-			}
-		}
-		if (msg?.stopReason === "error" && isCliQuotaError(msg.errorMessage)) r = false;
-		r ??= orig(msg);
-		if (msg) seen.set(msg, r);
-		return r;
-	};
+	installStreamLimitLearning(session, () => limitsLearner);
 }
 
 export async function createPiSession(o: CreateSessionOptions): Promise<AgentSession> {
@@ -262,7 +240,7 @@ export function promptSession(session: AgentSession, text: string, images?: { ty
 	// leading 放在最前面（如 Pi 原生 `/skill:name`），保证 Pi 的 skill 命令展开能命中；插话前缀随后
 	const cmd = leading ? `${leading} ` : "";
 	if (session.isStreaming) return session.prompt(`${cmd}${INTERJECTION_PREFIX}\n${text}`, { streamingBehavior: "steer", ...img });
-	return once ? session.prompt(`${cmd}${text}`, img) : runWithContextRecovery(session, () => session.prompt(`${cmd}${text}`, img));
+	return runWithContextRecovery(session, () => session.prompt(`${cmd}${text}`, img), { text: `${cmd}${text}`, images }, once);
 }
 /** 停止时清掉还没送达的插话 / 排队消息，免得停下后又被它们重新启动 */
 export function clearQueued(s: AgentSession) {
@@ -314,7 +292,7 @@ export async function disposeSession(s: AgentSession) {
 /** 往上下文注入一条不显示给用户的信息（例如后台任务结果），在下一轮对话时生效。 */
 /** 发一条模型可见、聊天里不显示的消息并立刻开始一轮（忙时排在当前轮之后） */
 export function triggerHidden(session: AgentSession, customType: string, text: string) {
-	return runWithContextRecovery(session, () => session.sendCustomMessage({ customType, content: text, display: false }, { triggerTurn: true, deliverAs: session.isStreaming ? "followUp" : undefined }));
+	return runWithContextRecovery(session, () => session.sendCustomMessage({ customType, content: text, display: false }, { triggerTurn: true, deliverAs: session.isStreaming ? "followUp" : undefined }), { text, customType });
 }
 
 export function injectContext(session: AgentSession, customType: string, text: string) {

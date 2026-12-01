@@ -462,7 +462,7 @@ export class AgentRuntime {
 		}
 		const aborted = abortedFlag;
 		if (!isSessionBusy(s)) settleAgent(this.id);
-		const err = db.prepare("SELECT meta FROM messages WHERE conversation_id = ? AND role = 'assistant' AND status = 'error' AND created_at >= ? ORDER BY rowid DESC LIMIT 1").get(this.conversationId, startedAt) as { meta: string } | undefined;
+		const err = db.prepare("SELECT meta FROM messages WHERE conversation_id = ? AND role = 'assistant' AND status = 'error' AND created_at >= ? AND COALESCE(json_extract(meta, '$.supersededByCompaction'), 0) != 1 ORDER BY rowid DESC LIMIT 1").get(this.conversationId, startedAt) as { meta: string } | undefined;
 		const error = thrown ?? (unsent ? "会话结束前未能送出图片；请重新发送。" : undefined) ?? (err ? String(JSON.parse(err.meta).error ?? "模型请求失败") : undefined);
 		return { ok: !error && !aborted, aborted, error, text: lastAssistantText(s), tokens: Math.max(0, (sessionStats(s).session?.tokens.total ?? 0) - before) };
 	}

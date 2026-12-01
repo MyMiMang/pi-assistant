@@ -142,7 +142,10 @@
 | `test/compaction-fallback.test.ts`、`test/bind-session-compaction.test.ts` | 五种 API 共用整理 hook 的失败续跑、切换失效与通知故障保护；持久进度卡更新及操作/对话隔离 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
 | `agent-runtime/compaction-effects.ts` | 整理终止、逐段进度卡和摘要用量落盘；手动弹窗按操作读取同一卡片，复用消息与用量账本 |
-| `pi-adapter/compaction-budget.ts`、`context-send-budget.ts` | 普通 CLI 复用 Pi token 估算；摘要对英文留双倍估算余量、非英文保留 UTF-8 上界，并独立检查 AGY 字符数；按线路观察上限、断点滚动摘要；完整 CLI 帧检查共用 `cli-models/channel-core.ts` |
+| `work-state`（`work-state/projector.ts`） | 单聊与群聊共用有界工作态：一个主聚焦项目，其余项目索引，以及当前会话的紧凑运行句柄 |
+| `pi-adapter/budget-meter.ts`、`compaction-budget.ts`、`context-send-budget.ts` | 附件、工作视图和摘要共用 token 计量与协议感知输出预留；保留线路观测上限、AGY 字符限制和最终发送校验 |
+| `pi-adapter/preflight-admission.ts`、`stream-limit-learning.ts` | 发送前先免费归档、再判断是否整理；复用 CLI 帧预测，公开模型流边界学习上下限与处理 CLI 额度错误 |
+| `channels/compaction-notices.ts` | 外部 IM 整理超时轻提示、失败通知去重及溢出中间错误过滤 |
 | `test/codex-login-compaction.test.ts`、`test/fixtures/mock-codex-responses.ts`、`e2e/current-model-compaction-ui.mjs` | 真实 Codex 登录编码器 + 合成 OAuth / 本地 SSE：长历史分段与失败保留，反重力→登录→本机 Codex 携带长中文和完整工具集原对话续聊；复用 Responses 流格式 |
 | `e2e/resumable-compaction-flow.mjs` | 复用上述页面夹具的进度/刷新/取消/重启续跑场景（`--resume` / `--oversized`），桌面与窄屏截图 |
 | `models.ts` | 统一凭据存储接口 |

@@ -8,6 +8,7 @@
  *       projects（项目的数据与生命周期）· plan（方案的纯逻辑）· logic（纯逻辑）。
  */
 import { db } from "../db.ts";
+import { projectWorkState } from "../work-state/projector.ts";
 import { getSubagent } from "../subagents.ts";
 import { listRoomMessages, updateMessage } from "../messages.ts";
 import { getAgent, setRoomHooks } from "../runtime.ts";
@@ -19,10 +20,10 @@ import { INTENT_PLAN_RULE, MANAGER_WAKE_RULE, PROJECT_NEXT_STEP } from "./logic.
 import { planText } from "./plan.ts";
 import { renderProgress } from "./progress.ts";
 import { projectTools } from "./project-tools.ts";
-import { activeProjects, projectJson, projectsOf, projectView } from "./projects.ts";
+import { projectJson, projectsOf, projectView } from "./projects.ts";
 import { proposeRoomExt } from "./proposals.ts";
 import { stateOf, states } from "./scheduler.ts";
-import { capsOf, getRoom, membersOf, rosterText, roomOfConv, type RoomRow } from "./store.ts";
+import { capsOf, getRoom, memberRow, membersOf, rosterText, roomOfConv, type RoomRow } from "./store.ts";
 import { roomTools } from "./tools.ts";
 
 export * from "./store.ts";
@@ -69,18 +70,19 @@ export function roomRules(roomId: string, agentId: string) {
 	];
 }
 
-export function roomProjectContext(roomId: string, agentId: string): string {
+export function roomProjectContext(roomId: string, agentId: string, conversationId: string | null = null): string {
 	const room = getRoom(roomId);
 	if (!room) return "";
 	const isMgr = room.manager_id === agentId;
-	const active = activeProjects(roomId);
-	const stopped = isMgr ? projectsOf(roomId, true).filter(p => p.status === "stopped") : [];
-	const lines = [
-		active.length ? `进行中的项目：\n${active.map(p => `${planText(projectView(p))}\n${renderProgress(projectJson(p).progress)}`).join("\n\n")}\n成员可以 @ 彼此直接协作，仅在需要用户拍板时由管理者用 work_ask_user。${isMgr ? `\n${PROJECT_NEXT_STEP}` : ""}` : "",
-		doneProjectsLine(roomId),
-		stopped.length ? `已停下的项目（进度保留）：${stopped.map(p => `「${p.title}」（项目编号 ${p.id}）`).join("、")}。只有用户要求继续才用 room_project_resume。` : "",
-	].filter(Boolean);
-	return lines.length ? `<active_projects>\n${lines.join("\n")}\n</active_projects>` : "";
+	const projects = projectsOf(roomId);
+	const stopped = isMgr ? projectsOf(roomId, true).filter(p => p.status === "stopped").slice(0, 8) : [];
+	return projectWorkState({
+		conversationId: conversationId ?? memberRow(roomId, agentId)?.conversation_id ?? null,
+		projects, progress: p => projectJson(p).progress,
+		detail: p => `${planText(projectView(p))}\n${renderProgress(projectJson(p).progress)}`,
+		guidance: projects.some(p => p.status === "active") ? `成员可以 @ 彼此直接协作，仅在需要用户拍板时由管理者用 work_ask_user。${isMgr ? `\n${PROJECT_NEXT_STEP}` : ""}` : undefined,
+		notes: [doneProjectsLine(roomId), stopped.length ? `已停下的项目（进度保留）：${stopped.map(p => `「${p.title}」（项目编号 ${p.id}）`).join("、")}。只有用户要求继续才用 room_project_resume。` : ""],
+	});
 }
 
 /** 任务会话里的规则：群规则 + 这项任务（它在自己的会话里执行，说的话会出现在群里）。 */
@@ -113,7 +115,7 @@ setRoomHooks({
 	},
 	projectContext(agentId, conversationId) {
 		const roomId = execOf(conversationId)?.room_id ?? roomOfConv(conversationId);
-		return roomId ? roomProjectContext(roomId, agentId) : "";
+		return roomId ? roomProjectContext(roomId, agentId, conversationId) : "";
 	},
 	extensions(agentId, conversationId, taskId) {
 		// 帮手没有群发言工具（不直接找成员 / 协调者）；群任务执行的帮手只多 work_submit / work_report

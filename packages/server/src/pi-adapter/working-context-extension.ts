@@ -1,4 +1,5 @@
-import { estimateTokens, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { estimateMessageTokens } from "./budget-meter.ts";
+import { type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { registerHistoryTool } from "@pi-assistant/ext-delivery";
 import { HISTORY_TOOL, readHistoryRecord, workingContextPlan, workingMessages } from "./working-context.ts";
 
@@ -10,7 +11,7 @@ export function archiveIdleWorkingContext(session: AgentSession, contextWindow: 
 		for (const edit of edits) manager.appendContextEdit(edit.targetId, edit.replacement);
 		if (edits.length) session.refreshContext();
 	}
-	return manager.buildSessionProjection().messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+	return manager.buildSessionProjection().messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
 }
 
 /** All sessions/channels share one projection and one public boundary persistence path. */

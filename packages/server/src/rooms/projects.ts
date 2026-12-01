@@ -73,6 +73,7 @@ export interface ProjectJson {
 	cardMessageId: string | null;
 	summary: string | null;
 	createdAt: number;
+	updatedAt: number;
 	confirmedAt: number | null;
 	endedAt: number | null;
 	progress: ProjectProgress;
@@ -100,7 +101,7 @@ export const projectView = (r: ProjectRow) => ({ id: r.id, title: r.title, plan:
 export function projectJson(r: ProjectRow): ProjectJson {
 	return {
 		id: r.id, roomId: r.room_id, title: r.title, status: r.status, plan: parsePlan(r.plan)!, draft: parsePlan(r.draft), cardMessageId: r.card_message_id, summary: r.summary,
-		createdAt: r.created_at, confirmedAt: r.confirmed_at, endedAt: r.ended_at,
+		createdAt: r.created_at, updatedAt: r.updated_at, confirmedAt: r.confirmed_at, endedAt: r.ended_at,
 		progress: projectProgress(parsePlan(r.plan)!, itemsOfProject(r.id)),
 		waiting: waitingOf(r.waiting),
 	};

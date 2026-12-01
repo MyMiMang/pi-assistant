@@ -41,7 +41,7 @@ for (const [label, section] of [["ASCII", "past report with ordinary words ".rep
 		console.log(JSON.stringify({ label, route: [model.provider, model.id, model.api, model.baseUrl], contextWindowTokens: model.contextWindow,
 			outputTokens: 4000, summaryHeuristicTokens: requestSize(context), derivedTokenBudget: inputBudget(model, 4000),
 			sdkMessageTokenEstimate: context.messages.reduce((n, m) => n + estimateTokens(m), 0), lifecycle: "stream-boundary probe; no AgentSession compaction or settled loop", direct, wrapped }));
-		assert.ok(requestSize(context) > inputBudget(model, 4000));
+		assert.ok(requestSize(context) < inputBudget(model, 4000), "统一估算确认该长历史仍在预算内");
 		assert.ok(context.messages.reduce((n, m) => n + estimateTokens(m), 0) < inputBudget(model, 4000));
 		assert.equal(direct.providerCalls, 1);
 		assert.match(JSON.stringify(direct.response), /continued/);

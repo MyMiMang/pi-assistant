@@ -50,6 +50,7 @@ export interface ChatProjectJson {
 	cardMessageId: string | null;
 	summary: string | null;
 	createdAt: number;
+	updatedAt: number;
 	confirmedAt: number | null;
 	endedAt: number | null;
 	progress: ProjectProgress;
@@ -82,7 +83,7 @@ export const chatProjectProgress = (r: ChatProjectRow) => chatProgress(parsePlan
 export function chatProjectJson(r: ChatProjectRow): ChatProjectJson {
 	return {
 		id: r.id, conversationId: r.conversation_id, title: r.title, status: r.status, plan: parsePlan(r.plan)!, draft: parsePlan(r.draft), cardMessageId: r.card_message_id, summary: r.summary,
-		createdAt: r.created_at, confirmedAt: r.confirmed_at, endedAt: r.ended_at, progress: chatProjectProgress(r),
+		createdAt: r.created_at, updatedAt: r.updated_at, confirmedAt: r.confirmed_at, endedAt: r.ended_at, progress: chatProjectProgress(r),
 	};
 }
 

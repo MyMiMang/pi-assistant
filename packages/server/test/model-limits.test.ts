@@ -83,36 +83,30 @@ test("从报错学上限：有给值用给值，没有逐级下调；限流不�
 	assert.equal(learnFromError("401 invalid api key", cur), null);
 });
 
-test("会话自动重试：max_tokens 太大被拒 → 调小会话里的模型、记住、让 Pi 重试；降到底不再重试", async () => {
-	const { installLimitLearning, setLimitsLearner } = await import("../src/pi-adapter/index.ts");
-	const learned: unknown[] = [];
-	setLimitsLearner(async (p, m, l) => (learned.push([p, m, l]), true));
-	const s = { model: { provider: "cp", id: "m", contextWindow: 262144, maxTokens: 131072 }, _isRetryableError: () => false } as never as Parameters<typeof installLimitLearning>[0];
-	installLimitLearning(s);
-	const call = (m: unknown) => (s as unknown as { _isRetryableError: (m: unknown) => boolean })._isRetryableError(m);
-	const isR = (msg: string) => call({ stopReason: "error", errorMessage: msg, provider: "cp", model: "m" });
-	const first = { stopReason: "error", errorMessage: "400 max_tokens is too large, the valid range of max_tokens is [1, 16384]", provider: "cp", model: "m" };
-	assert.equal(call(first), true);
-	assert.equal(call(first), true, "Pi 对同一条消息问两次：结果一致，不再降");
-	assert.equal((s as unknown as { model: { maxTokens: number } }).model.maxTokens, 16384);
-	assert.deepEqual(learned, [["cp", "m", { contextWindow: undefined, maxTokens: 16384 }]]);
-	assert.equal(isR("Error: max_tokens exceeds model limit"), true, "没给值的新报错：再降一级");
-	assert.equal((s as unknown as { model: { maxTokens: number } }).model.maxTokens, 8192);
-	assert.equal(isR("Error: max_tokens exceeds model limit"), false, "降到底就交给 Pi 原来的判断，不会无限重试");
-	assert.equal(isR("401 bad key"), false);
-	setLimitsLearner(null);
-});
-
-test("编程工具报额度用完：给中文说明，Pi 不再整轮重试；普通限流仍按 Pi 原判断", async () => {
-	const { installLimitLearning } = await import("../src/pi-adapter/index.ts");
-	const { describeCliError } = await import("../src/pi-adapter/cli-models/provider.ts");
-	const style = { label: "Antigravity", loginCommand: "agy acp --login", notLoggedIn: /not logged in/i };
-	const quota = describeCliError(style, "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).");
-	assert.match(quota, /^Antigravity 的额度用完了.*换个模型.*原文：RESOURCE_EXHAUSTED/);
-	assert.equal(describeCliError(style, "connection reset"), "Antigravity 出错：connection reset");
-	const s = { model: { provider: "antigravity", id: "g" }, _isRetryableError: () => true } as never as Parameters<typeof installLimitLearning>[0];
-	installLimitLearning(s);
-	const isR = (errorMessage: string) => (s as unknown as { _isRetryableError: (m: unknown) => boolean })._isRetryableError({ stopReason: "error", errorMessage, provider: "antigravity", model: "g" });
-	assert.equal(isR(quota), false, "额度用完不重试");
-	assert.equal(isR("429 Too Many Requests"), true, "其他错误照旧交给 Pi");
+test("公开模型流学习输出上限，并且最多补发一次", async () => {
+ const { createAssistantMessageEventStream, normalizeContext } = await import("@earendil-works/pi-ai");
+ const { installLimitLearning, setLimitsLearner } = await import("../src/pi-adapter/index.ts");
+ const model = { api: "openai-completions", provider: "cp", id: "m", contextWindow: 262144, maxTokens: 131072 } as const;
+ const current = { ...model, maxTokens: Number(model.maxTokens) };
+ const caps: number[] = [], learned: unknown[] = [];
+ const errorStream = (errorMessage: string) => {
+  const stream = createAssistantMessageEventStream();
+  stream.push({ type: "error", reason: "error", error: { role: "assistant", api: model.api, provider: model.provider, model: model.id, stopReason: "error", errorMessage, content: [], timestamp: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } });
+  return stream;
+ };
+ let issue = "400 max_tokens is too large, the valid range of max_tokens is [1, 16384]";
+ const agent = { streamFunction: (target: typeof current, _context: unknown) => { caps.push(target.maxTokens); return errorStream(issue); } };
+ const session = { model: current, agent, autoRetryEnabled: true };
+ setLimitsLearner(async (provider, id, limits) => (learned.push([provider, id, limits]), true));
+ try {
+  installLimitLearning(session as unknown as Parameters<typeof installLimitLearning>[0]);
+  const context = normalizeContext({ messages: [] });
+  await (await agent.streamFunction(current, context)).result();
+  assert.deepEqual(caps, [131072, 16384]);
+  assert.deepEqual(learned, [["cp", "m", { maxTokens: 16384, contextWindow: undefined }]]);
+  issue = "Antigravity 的额度用完了，原文：429";
+  const quota = await (await agent.streamFunction(current, context)).result();
+  assert.match(quota.errorMessage ?? "", /额度用完了.*insufficient_quota/);
+  assert.equal(caps.length, 3);
+ } finally { setLimitsLearner(null); }
 });
