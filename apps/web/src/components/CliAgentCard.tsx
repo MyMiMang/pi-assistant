@@ -9,6 +9,7 @@ import { CheckCircle2, Download, LogIn, Plus, RefreshCw, Terminal, X } from "luc
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, api } from "../api";
 import { AGY_ACCOUNTS_URL, AGY_DEFAULT_QUOTA_KEY, AgyAccountQuotaCard, AgyQuotaSummary, isLocalAgyPage, useAgyQuota, type AgyQuotaController } from "./AgyQuotaPanel";
+import { ProviderQuotaSection } from "./ProviderQuotaSection";
 import { Badge, Button, Fold, Help, Input, Modal, useConfirm } from "./ui";
 
 export interface CliInfo extends NativeCliStatus {
@@ -224,6 +225,9 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 			</div>
 			{isLocalAgy && info?.installed && info?.loggedIn && !info.operation && (
 				<AgyQuotaSummary quota={agyQuota} disabled={busy} />
+			)}
+			{kind === "codex" && !!info?.loggedIn && !info.operation && (
+				<ProviderQuotaSection provider="codex" active={!!info?.loggedIn} compact={false} />
 			)}
 			{err && info && <div role="alert" className="break-words text-xs text-red-500">{err}</div>}
 			{kind === "claude-code" && <ClaudeCustomModels onChanged={onChanged} />}

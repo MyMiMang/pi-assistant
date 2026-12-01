@@ -379,7 +379,8 @@
 | `ChannelAddWizard.tsx` | 统一「+ 添加渠道」引导弹窗（自定义中转 2 步向导、常用服务商快捷模板、官方登录与独立生图入口，Onboarding 共用） |
 | `ChannelAddModels.tsx` | 模型能力预览胶囊与已有自定义渠道追加/获取模型弹窗 |
 | `CliAgentCard.tsx` | 本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`cliTitle`、`useCliStatuses`、`CLI_KINDS` 供左侧渠道栏分组） |
-| `AgyQuotaPanel.tsx` | Antigravity 多账号实时额度按需读取与手动刷新（卡片摘要 `AgyQuotaSummary`、多账号弹窗单号额度 `AgyAccountQuotaCard`、`useAgyQuota`、本机守卫与时间格式化） |
+| `AgyQuotaPanel.tsx` | Antigravity 多账号实时额度按需读取与手动刷新（卡片摘要 `AgyQuotaSummary`、多账号弹窗单号额度 `AgyAccountQuotaCard`、`useAgyQuota`、本机守卫及共用额度时间/进度条配色工具） |
+| `ProviderQuotaSection.tsx` | 聊天上下文弹窗与 Codex 卡片共用的多渠道额度/限额展示区块（active 实时刷新/折叠，passive 最近对话限额，unsupported 隐藏） |
 | `CustomProvider.tsx` | 自定义渠道共用工具：常用服务商兜底预设、`useCustomProviders`、原子批量更新 `patchCustomModels`、`LimitField` 与 `deleteImpact` |
 | `provider-icons.ts` | 自动生成的服务图标（勿手改） |
 | `ModelStrengths.tsx` | 模型擅长标签 |

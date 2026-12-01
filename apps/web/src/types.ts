@@ -208,3 +208,29 @@ export interface CustomModelsPatchRequest {
 	updates?: CustomModelPatchItem[];
 	remove?: string[];
 }
+
+// ---- 多渠道额度快照统一契约（与后端 /api/quota、/api/quota/refresh 对齐）----
+export type ProviderQuotaMode = "active" | "passive" | "unsupported";
+export type ProviderQuotaStatus = "ok" | "empty" | "expired" | "unavailable" | "error";
+export interface ProviderQuotaWindow {
+	id: string;
+	label: string;
+	remainingFraction: number | null;
+	resetTime?: string | null;
+	detail?: string;
+	current?: boolean;
+	disabled?: boolean;
+}
+export interface ProviderQuotaSnapshot {
+	provider: string;
+	mode: ProviderQuotaMode;
+	status: ProviderQuotaStatus;
+	tier?: string | null;
+	label?: string | null;
+	fetchedAt: number | null;
+	cached: boolean;
+	stale?: boolean;
+	cooldownMs?: number;
+	windows: ProviderQuotaWindow[];
+	message?: string;
+}

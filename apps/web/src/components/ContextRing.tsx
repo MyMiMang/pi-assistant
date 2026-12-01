@@ -8,6 +8,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { Button, cx } from "./ui";
 import { useCompactDialog } from "./CompactDialog";
+import { ProviderQuotaSection } from "./ProviderQuotaSection";
 
 interface Ctx {
 	tokens: number | null;
@@ -52,7 +53,7 @@ export function ContextRing({ agentId, running }: { agentId: string; running: bo
 				</svg>
 			</button>
 			{open && (
-				<div className="pa-pop absolute bottom-full right-0 z-30 mb-2 w-72 space-y-3 rounded-xl border border-line bg-card p-3 text-sm shadow-lg" data-testid="context-pop">
+				<div className="pa-pop absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-24px)] max-h-[75vh] overflow-y-auto space-y-3 rounded-xl border border-line bg-card p-3 text-sm shadow-lg sm:!w-80" data-testid="context-pop">
 					<ContextDetails conversationId={cid} running={running} onUpdated={() => void load()} />
 				</div>
 			)}
@@ -114,6 +115,7 @@ export function ContextDetails({ conversationId: cid, running, onUpdated }: { co
 						</div>
 					)}
 					{!c?.session && <div className="text-xs text-mut">{c?.tokens ? "本次对话累计用量将在会话加载后显示。" : "发送消息后显示用量。"}</div>}
+					{c?.model?.provider && <ProviderQuotaSection provider={c.model.provider} modelId={c.model.id} active={true} />}
 					<div className={cx("flex justify-end", !cid && "hidden")}>
 						<Button size="sm" variant="outline" disabled={running || !c?.tokens} onClick={() => openCompact(() => { void load(); onUpdated?.(); })} title={running ? "助理正在工作，等这一轮结束再整理" : "把较早的对话压缩成摘要，腾出上下文"} data-testid="context-compact">
 							整理上下文
