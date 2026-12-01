@@ -134,13 +134,13 @@ export function effectiveRelayModel(meta: CustomProviderMeta, m: CustomModel) {
  const l = evidence("levels");
  const image = v?.[0]?.vision;
  const reasoning = r?.[0]?.reasoning;
- const levels = reasoning === true ? l?.[0]?.levels ?? { off: null, low: "low", medium: "medium", high: "high" } : undefined;
+ const levels = reasoning === true ? l?.[0]?.levels : undefined;
  const off = levels?.off;
  return {
   ...m,
   input: image === undefined ? undefined : image ? ["text", "image"] as ("text" | "image")[] : ["text"] as ("text" | "image")[],
   reasoning,
   thinkingLevelMap: reasoning === true && levels ? piThinkingMap(levels) : undefined,
-  effectiveCapability: { vision: image, visionSource: v?.[1], reasoning, reasoningSource: r?.[1], levels, levelsSource: levels ? l?.[1] ?? "默认预设" : undefined, off: off === undefined ? "unknown" : off === null ? "omit" : "value", source: covered?.source },
+  effectiveCapability: { vision: image, visionSource: v?.[1], reasoning, reasoningSource: r?.[1], levels, levelsSource: levels ? l?.[1] : undefined, off: off === undefined ? "unknown" : off === null ? "omit" : "value", source: covered?.source },
  };
 }
