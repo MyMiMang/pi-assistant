@@ -7,7 +7,7 @@ export function measureUnifiedTokens(text: string, forceCode = false): number {
 	let ascii = 0, marks = 0, other = 0;
 	for (const char of text) {
 		if (char.charCodeAt(0) < 128) { ascii++; if (punctuation.test(char)) marks++; }
-		else other += cjk.test(char) ? 1.5 : 1;
+		else other += cjk.test(char) ? 0.85 : 1;
 	}
 	return other + ascii * (forceCode || marks * 12 >= ascii ? 35 : 28) / 100;
 }
