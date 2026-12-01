@@ -28,11 +28,18 @@ export interface ModelErrorInfo {
 	label: string;
 }
 
+/** 参数拒绝不能通过换模型绕过；提示用户修正当前渠道设置。 */
+export function reasoningParameterError(message?: string | null): string | null {
+ const text = message ?? "";
+ return /reasoning(?:[_ .-]effort)?|thinking(?:[_ .-](?:level|budget))?/i.test(text) && /unsupported|not supported|invalid|unknown|not allowed|not permitted|unrecognized|不支持|无效|拒绝/i.test(text)
+  ? "中转渠道不接受当前思考参数，请前往设置→模型与渠道，关闭思考或调整思考档位。" : null;
+}
+
 /** 分类一条模型错误；不可恢复返回 null。 */
 export function classifyModelError(message?: string | null): ModelErrorInfo | null {
 	const text = (message ?? "").trim();
 	if (!text) return null;
-	if (NOT_MODEL.test(text)) return null;
+	if (NOT_MODEL.test(text) || reasoningParameterError(text)) return null;
 	for (const p of PATTERNS) if (p.re.test(text)) return { kind: p.kind, label: p.label };
 	return null;
 }

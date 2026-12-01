@@ -55,10 +55,10 @@ test("错误的 Key 会在测试连接时如实报错", async () => {
 	await customProviders.remove("custom-bad");
 });
 
-test("OpenAI 兼容中转不从其他渠道同名模型补推理能力", async () => {
+test("OpenAI 兼容中转复用已知模型预设，手动关闭优先", async () => {
 	const p = await customProviders.save(null, { name: "推理能力", api: "openai-completions", baseUrl: relay.url, noKey: true, models: [{ id: "deepseek-r1" }] });
-	assert.equal(p.models[0].reasoning, undefined);
-	assert.equal(models.getModel(p.id, "deepseek-r1")?.reasoning, false);
+	assert.equal(p.models[0].reasoning, true);
+	assert.equal(models.getModel(p.id, "deepseek-r1")?.reasoning, true);
 	const { getSetting, setSetting } = await import("../src/db.ts");
 	const metas = getSetting<{ id: string; models: Record<string, unknown>[] }[]>("customProviders", []);
 	const old = metas.find((m) => m.id === p.id)!.models[0];
@@ -66,7 +66,7 @@ test("OpenAI 兼容中转不从其他渠道同名模型补推理能力", async (
 	delete old.reasoningAuto;
 	setSetting("customProviders", metas);
 	await customProviders.backfillLimits();
-	assert.equal(models.getModel(p.id, "deepseek-r1")?.reasoning, false);
+	assert.equal(models.getModel(p.id, "deepseek-r1")?.reasoning, true);
 	assert.equal(customProviders.withLimits({ id: "deepseek-r1", reasoning: false }).reasoning, false);
 	await customProviders.remove(p.id);
 });

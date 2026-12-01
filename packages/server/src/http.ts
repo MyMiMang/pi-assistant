@@ -1,5 +1,6 @@
 import { mountSubagentRoutes } from "./subagent-routes.ts";
 import { mountThemeRoutes } from "./themes/routes.ts";
+import { closeThemeStore } from "./themes/store.ts";
 import { mountAsrRoutes, saveAsrSource } from "./voice/index.ts";
 import { readVoiceSource, readVoiceSourceVersion, voiceSourceKeyPresent } from "./voice/source.ts";
 import { localAsrService, setAsrSelectionPort } from "./local-asr/index.ts";
@@ -275,6 +276,7 @@ async function proxyDesktop(req: IncomingMessage, socket: import("node:stream").
 // ---------------------------------------------------------------- 启动 HTTP + WebSocket
 export function startHttp() {
 	const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host });
+	server.once("close", closeThemeStore);
 	// 本地语音识别是可选模块（决策 0013）：启动时不自动下载，用户在 设置 › 语音 显式安装。
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 	const clients = new Map<WebSocket, { deviceId: string | null; authed: boolean }>();

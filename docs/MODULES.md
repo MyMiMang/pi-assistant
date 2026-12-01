@@ -244,7 +244,7 @@
 | `cli-agents/agy-update-version.ts` | Antigravity 官方显示版本与完整数字构建身份校验、比较，阻止重复提示和降级 |
 | `cli-agents/agy-usage.ts` | Antigravity 按会话累计快照和本轮单步来源计算尾段兜底用量，由 `AgyProcess` 持有；单测 `test/agy-usage.test.ts`，假 CLI 落账回归见 `test/cli-models-agy-session.test.ts` |
 | `usage/` | 用量、价格、费用 |
-| `themes/` | 主题与 AI 设计主题 |
+| `themes/` | 主题与 AI 设计主题；`store.ts`：校验、原子持久化、幂等迁移与目录监听；`actions.ts`：预览/应用事件与校验；`agent-tools.ts`：延迟主题工具包；`routes.ts`：主题库、schema、迁移与预览 REST 接口。复用 shared `theme-manifest.ts` 的安全校验、起点模板及中文 schema |
 | `pet/` | 桌宠状态、宠物包、孵化 |
 | `types/` | 第三方类型声明 |
 

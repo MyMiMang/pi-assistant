@@ -2,6 +2,7 @@
 import { spawnSubagent, listSubagents, getSubagent, hasSubagentCapacity, messageSubagent, stopSubagent, resumeSubagent, restartSubagent, withResumeInfo, type Subagent } from "../subagents.ts";
 import { helperRoomOf, helperScope, helperSteps, peerHelperView, roomHelpers, scopedContext } from "../helper-scope.ts";
 import { listWaits, parseDue, refreshWait, registerWait, cancelWait, WAIT_DEFAULT_INTERVAL_MS } from "../task-waits.ts";
+import { themeTools } from "../themes/agent-tools.ts";
 import { imageExtensions } from "../image-gen/extension.ts";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -89,6 +90,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	// 帮手 / 后台任务 / 巡检没人插话，转后台没好处，会话一结束作业还会被一起结束，照旧等命令跑完
 	const bgOn = bgOwnerFor(agentId, conversationId, taskId, opts.subagentId);
 	const exts = [
+		{ name: "pia-themes", factory: themeTools(agentId) },
 		{ name: "working-context", factory: workingContextExtension },
 		{ name: "turn-context", factory: turnContextExtension([
 			() => roomHooks?.projectContext(agentId, conversationId) || chatProjectContext(conversationId),
@@ -460,7 +462,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	exts.push(...image);
 	const names = new Set(exts.map(e => e.name));
 	const packs = toolPacksExtension([
-		"browser", "skills", ...(!opts.subagentId ? ["automation" as const] : []),
+		"browser", "skills", "themes", ...(!opts.subagentId ? ["automation" as const] : []),
 		...(names.has("pia-hostpc") ? ["hostpc" as const] : []),
 		...(names.has("pia-computer") || names.has("pia-computer-launcher") ? ["computer" as const] : []),
 		...(names.has("pia-email") ? ["email" as const] : []),

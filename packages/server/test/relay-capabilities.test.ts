@@ -5,11 +5,82 @@ import { test } from "node:test";
 import { Hono } from "hono";
 import { customProviders, initModels, models } from "../src/models.ts";
 import { mountModelRoutes } from "../src/routes/models.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { config } from "../src/config.ts";
+import { effectiveRelayModel, piThinkingMap } from "../src/pi-adapter/relay-capabilities.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
 await initModels(memoryCredentialStore());
 const app = new Hono<Parameters<typeof mountModelRoutes>[0] extends Hono<infer E> ? E : never>();
 mountModelRoutes(app);
+test("静态十模板区分云渠道和免密钥本机渠道", async () => {
+ const response = await app.request("/api/models/custom/presets");
+ const { presets } = await response.json();
+ assert.equal(presets.length, 10);
+ assert.equal(new Set(presets.map((p: { id: string }) => p.id)).size, 10);
+ assert.deepEqual(presets.slice(-2).map((p: { category: string; noKey: boolean }) => [p.category, p.noKey]), [["local", true], ["local", true]]);
+ assert.ok(presets.slice(0, 8).every((p: { category: string; noKey?: boolean }) => p.category === "popular" && !p.noKey));
+});
+
+test("模型批量 PATCH 全量校验后一次保存，保留连接和无关模型", async () => {
+ const p = await customProviders.save(null, { name: "PATCH fixture", api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", noKey: true, headers: [{ name: "x-fixture", value: "synthetic" }], models: [{ id: "fixture-a" }, { id: "fixture-b" }, { id: "fixture-remove" }] });
+ const patch = (body: unknown) => app.request(`/api/models/custom/${p.id}/models`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+ const file = () => JSON.parse(readFileSync(join(config.dataDir, "models.json"), "utf8")).providers[p.id];
+ try {
+  const before = file();
+  const bad = await patch({ updates: [{ id: "fixture-a", reasoning: true }, { id: "absent", vision: true }] });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(file(), before);
+  assert.deepEqual(customProviders.list().find((x) => x.id === p.id)?.models, p.models);
+  const res = await patch({ updates: [{ id: "fixture-a", reasoning: true, vision: true, thinkingLevelMap: { high: "custom_high" }, thinkingLevels: ["off", "low", "high"] }], add: [{ id: "fixture-new" }], remove: ["fixture-remove"] });
+  assert.equal(res.status, 200);
+  const { provider: saved } = await res.json();
+  assert.equal(saved.baseUrl, p.baseUrl);
+  assert.deepEqual(saved.headerNames, p.headerNames);
+  const a = saved.models.find((m: { id: string }) => m.id === "fixture-a");
+  assert.equal(a.apiEffective, p.api);
+  assert.equal(a.baseUrlEffective, p.baseUrl);
+  assert.equal(a.effectiveCapability.visionSource, "手动");
+  const { models: _beforeModels, ...connection } = before;
+  const { models: next, ...nextConnection } = file();
+  assert.deepEqual(nextConnection, connection);
+  assert.deepEqual(next.find((m: { id: string }) => m.id === "fixture-b"), before.models.find((m: { id: string }) => m.id === "fixture-b"));
+  const map = next.find((m: { id: string }) => m.id === "fixture-a").thinkingLevelMap;
+  assert.equal(Object.hasOwn(map, "off"), false);
+  assert.equal(map.high, "custom_high");
+  assert.equal(map.medium, null);
+  const reset = await patch({ updates: [{ id: "fixture-a", vision: null, reasoning: null, thinkingLevelMap: null, capabilities: null }] });
+  assert.equal(reset.status, 200);
+  const automatic = (await reset.json()).provider.models.find((m: { id: string }) => m.id === "fixture-a");
+  assert.equal(automatic.effectiveCapability.vision, undefined);
+  assert.equal(automatic.effectiveCapability.reasoning, undefined);
+  assert.equal((await patch({ updates: [{ id: "fixture-a", baseUrl: "https://invalid.test" }] })).status, 400);
+ } finally { await customProviders.remove(p.id); }
+});
+
+for (const api of ["openai-completions", "openai-responses", "auto", "anthropic-messages"]) test(`已知模型预设适用全部协议：${api}`, async () => {
+ const p = await customProviders.save(null, { name: `preset ${api}`, api, baseUrl: "http://127.0.0.1:1/v1", noKey: true, models: [{ id: "deepseek-r1" }, { id: "fixture-unknown-820" }] });
+ try {
+  assert.equal(p.models[0].reasoning, true);
+  assert.ok(p.models[0].thinkingLevelMap);
+  assert.equal(p.models[1].reasoning, undefined);
+  assert.equal(p.models[1].thinkingLevelMap, undefined);
+ } finally { await customProviders.remove(p.id); }
+});
+
+test("能力优先级与 SDK off 参数省略合同", () => {
+ const api = "openai-responses", baseUrl = "https://fixture.invalid/v1";
+ const m = { id: "fixture", reasoning: true, reasoningAuto: true, input: ["text", "image"] as ("text" | "image")[], inputAuto: true, thinkingLevelMap: { off: null, low: "low" }, thinkingLevelSource: "默认预设", listEvidence: { provider: "custom-fixture", model: "fixture", api, baseUrl, reasoning: true } };
+ const p = { id: "custom-fixture", api, baseUrl, name: "fixture", models: [m], noKey: true, headerNames: [], createdAt: 0, capabilityScope: { api, baseUrl, source: "fixture", appliesTo: "all-chat" as const, defaults: { reasoning: false }, exceptions: { fixture: { reasoning: false } } } };
+ assert.equal(effectiveRelayModel(p, m).reasoning, false);
+ assert.equal(effectiveRelayModel(p, { ...m, reasoningAuto: false }).reasoning, true);
+ assert.equal(effectiveRelayModel({ ...p, capabilityScope: { ...p.capabilityScope, exceptions: {} } }, m).effectiveCapability?.reasoningSource, "/models");
+ assert.deepEqual(piThinkingMap({ off: null, low: "low" }), { minimal: null, low: "low", medium: null, high: null, xhigh: null, max: null });
+ assert.equal(piThinkingMap({ high: "high" }).off, null);
+ assert.equal(piThinkingMap({ off: "none", max: "max" }).off, "none");
+});
+
 test("添加前预览按当前保存的渠道投影，不写库存、不探测、不猜同名", async () => {
  const api = "openai-completions", baseUrl = "http://127.0.0.1:1/v1";
  const input = { name: "预览 fixture", api, baseUrl, noKey: true, models: [{ id: "fixture-existing" }] };
@@ -77,7 +148,7 @@ for (const api of ["openai-completions", "openai-responses"]) test(`channel fact
    const dto = await row(id);
    assert.equal(dto.effectiveCapability.visionSource, "渠道范围");
    assert.equal(dto.effectiveCapability.off, "omit");
-   assert.deepEqual(dto.thinking, ["high"]);
+   assert.deepEqual(dto.thinking, ["off", "high"]);
    assert.deepEqual(models.getModel(a.id, id)?.input, ["text", "image"]);
    assert.equal(dto.thinkingLevelMap.high, "fixture_high");
   }
