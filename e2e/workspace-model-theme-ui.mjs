@@ -47,18 +47,19 @@ try {
  const n=patches.length;await page.getByTestId('workspace-expand').click();await page.getByTestId('workspace-restore').click();await page.getByTestId('workspace-collapse').click();await page.getByTestId('workspace-reopen').click();
  assert.equal(await node.evaluate((el,selector)=>el===document.querySelector(selector),modelInWorkspace),true);assert.equal(patches.length,n,'view lifecycle never saves');
  // Switch appearance through real settings controls without page reload; retained content stays mounted.
- await page.goto(`${base}/?settings=appearance&agent=${a.id}`);await page.locator('[data-theme-id="pixel"]').waitFor();
- await page.getByTestId('copy-pixel').click();await page.getByTestId('theme-designer').waitFor();
- await page.keyboard.press('Escape');await page.keyboard.press('Escape');
+ await page.goto(`${base}/?settings=appearance&agent=${a.id}`);await page.locator('[data-theme-id="default"]').waitFor();
+ await page.getByTestId('copy-default').click();await page.getByTestId('theme-designer').waitFor();
+ await page.getByTestId('theme-apply').click();await page.getByTestId('theme-designer').waitFor({state:'hidden'});
+ await page.keyboard.press('Escape');
  const custom=await page.evaluate(()=>JSON.parse(localStorage.getItem('pia.customThemes')||'[]')[0]?.id);assert.ok(custom,'formal copy creates valid DIY manifest');
  await openModel();await panel.waitFor();const stable=await panel.elementHandle();
  const colors=[];
- for(const skin of ['noir','glass','warm','pixel',`custom-${custom}`]){
-  await page.getByRole('button',{name:'设置',exact:true}).click();
-  await page.getByTestId('settings-nav').locator('button[data-tab=appearance]').click();
-  await page.locator(`button[data-theme-id="${skin}"]`).click();
-  for(const [label, mode] of [['浅色','light'],['深色','dark']]){
-   await page.getByRole('button',{name:label,exact:true}).click();await page.keyboard.press('Escape');
+ for(const skin of ['default',`custom-${custom}`,'default']){
+  for(const mode of ['light','dark']){
+   await page.getByRole('button',{name:'设置',exact:true}).click();
+   await page.getByTestId('settings-nav').locator('button[data-tab=appearance]').click();
+   await page.locator(`button[data-theme-id="${skin}"]`).click();
+   await page.getByTestId(`appearance-mode-${mode}`).click();await page.getByTestId('settings-back').click();
    assert.equal(await stable.evaluate((el,selector)=>el===document.querySelector(selector),modelInWorkspace),true);
    await page.getByTestId('workspace-new-tab').click();
    const field=page.getByRole('searchbox',{name:'筛选工作区入口'});
@@ -79,11 +80,7 @@ try {
    await page.setViewportSize({width:1440,height:1000});
    await wait(async()=> (await workspace.getAttribute('data-mode'))==='docked');
    await page.getByTestId('workspace-close-tab').click();await panel.waitFor();
-   if(mode==='light'){
-    if(skin.startsWith('custom-'))await page.screenshot({path:join(out,'workspace-model-light-diy.png')});
-    await page.getByRole('button',{name:'设置',exact:true}).click();
-    await page.getByTestId('settings-nav').locator('button[data-tab=appearance]').click();
-   }
+   if(mode==='light' && skin.startsWith('custom-'))await page.screenshot({path:join(out,'workspace-model-light-diy.png')});
   }
  }
  assert.ok(new Set(colors).size>1,'workspace follows semantic theme colors');

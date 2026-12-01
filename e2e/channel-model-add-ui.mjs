@@ -1,6 +1,7 @@
 /** Built web UI → real temp service → synthetic loopback catalog. No inference. */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { browserEnv } from "./fixtures/temp-server.mjs";
 import { withChannelModelAdd, existingModel, sharedModel, extraModel, skippedModel } from "./fixtures/channel-model-add.mjs";
@@ -27,16 +28,22 @@ await withChannelModelAdd(async ({ base, run, a, b, custom, snapshot, picker, hi
 		});
 		await page.goto(`${base}/?settings=models`);
 		const toggle = page.getByTestId(`service-toggle-${a.id}`);
-		if (!(await toggle.isVisible())) await page.getByTestId("service-list-toggle").click();
 		await toggle.click();
-		const detail = page.getByTestId(`relay-detail-${a.id}`);
-		const panel = detail.getByTestId("relay-add-panel");
-		const open = () => detail.getByTestId("relay-add-open").click();
+		const detail = page.getByTestId("relay-detail");
+		const panel = page.getByTestId("relay-add-panel");
+		const open = async () => {
+			await detail.getByTestId("channel-tab-models").click();
+			await detail.getByTestId("relay-add-open").click();
+		};
+		const readDraft = async () => {
+			await detail.getByTestId("channel-tab-connection").click();
+			return draft.inputValue();
+		};
 		const cancel = async () => { await panel.getByRole("button", { name: "取消", exact: true }).click(); await panel.waitFor({ state: "hidden" }); };
 		const input = panel.getByTestId("relay-add-input");
 		const manualPreview = panel.getByTestId("relay-add-preview");
 		const submit = panel.getByTestId("relay-add-save");
-		const checkbox = (id) => panel.getByRole("checkbox", { name: id, exact: true });
+		const checkbox = (id) => panel.locator('[data-testid="relay-add-directory-row"]').filter({ has: page.getByText(id, { exact: true }) }).getByRole("checkbox");
 		const aPath = `${custom}/${a.id}`;
 		const save = async () => {
 			const [response] = await Promise.all([page.waitForResponse((r) => new URL(r.url()).pathname === aPath && r.request().method() === "PUT"), submit.click()]);
@@ -44,19 +51,24 @@ await withChannelModelAdd(async ({ base, run, a, b, custom, snapshot, picker, hi
 			await panel.waitFor({ state: "hidden" });
 		};
 
-		await detail.getByTestId(`service-edit-${a.id}`).click();
-		const draft = detail.getByRole("textbox", { name: "服务名称" });
+		await detail.getByTestId("channel-tab-connection").click();
+		const draft = detail.getByRole("textbox", { name: "渠道名称" });
 		await draft.fill("不要保存的连接草稿");
 		await open();
 		await checkbox(sharedModel).check();
 		assert.equal(await checkbox(existingModel).isDisabled(), true);
 		const sharedRow = checkbox(sharedModel).locator("xpath=ancestor::label");
-		assert.match(await sharedRow.innerText(), /能识图/);
-		assert.match(await sharedRow.getByTestId("relay-add-capability").innerText(), /可选：高/);
+		assert.match(await sharedRow.innerText(), /识图/);
+		assert.match(await sharedRow.innerText(), /思考·高/);
 		await cancel();
 		assert.deepEqual(await snapshot(a.id), aBefore);
 		assert.deepEqual(writes, []);
-		assert.equal(await draft.inputValue(), "不要保存的连接草稿");
+		const restoredDraft = await readDraft();
+		if (restoredDraft !== "不要保存的连接草稿") {
+			const out = new URL("../artifacts/ux-v2-review/", import.meta.url); await mkdir(out, { recursive: true });
+			await writeFile(new URL("channel-draft-failure.json", out), JSON.stringify({ expected: "不要保存的连接草稿", actual: restoredDraft, writes, persisted: await snapshot(a.id), dom: await detail.innerText() }, null, 2));
+		}
+		assert.equal(restoredDraft, "不要保存的连接草稿", "切换页签不得丢失未保存草稿");
 
 		await open();
 		await checkbox(sharedModel).check();
@@ -69,15 +81,16 @@ await withChannelModelAdd(async ({ base, run, a, b, custom, snapshot, picker, hi
 		failure.delete("a");
 		const removed = catalogs.a.pop();
 		assert.equal(removed.id, skippedModel);
+		await panel.getByTestId("relay-add-catalog").click();
 		await panel.getByTestId("relay-fetch").click();
 		await checkbox(sharedModel).waitFor();
 		assert.equal(await checkbox(sharedModel).isChecked(), true);
 		assert.equal(await checkbox(skippedModel).count(), 0);
-		assert.match(await submit.innerText(), /添加 1 款/);
+		assert.match(await panel.innerText(), /将新增 1 个模型/);
 		catalogs.a.push(removed);
-		await panel.getByRole("button", { name: "手动输入型号" }).click();
+		await panel.getByTestId("relay-add-manual").click();
 		await input.fill(existingModel);
-		await panel.getByText("当前渠道已有这个型号。").waitFor();
+		assert.equal(await panel.getByText("当前渠道已有这个型号。", { exact: true }).count(), 1, "前端回归：手动输入重复型号需保留明确反馈");
 		assert.equal(await submit.isDisabled(), true);
 
 		// Hold an actual API response until B is previewed, then release A out of order.
@@ -105,7 +118,7 @@ await withChannelModelAdd(async ({ base, run, a, b, custom, snapshot, picker, hi
 		assert.match(await manualPreview.innerText(), /待确认/);
 		await save();
 		assert.deepEqual((await snapshot(a.id)).models.map((m) => m.id), [existingModel, manualId]);
-		assert.equal(await draft.inputValue(), "不要保存的连接草稿");
+		assert.equal(await readDraft(), "不要保存的连接草稿");
 
 		await open();
 		await checkbox(sharedModel).check();
@@ -117,7 +130,7 @@ await withChannelModelAdd(async ({ base, run, a, b, custom, snapshot, picker, hi
 		assert.deepEqual(saved.models.slice(2).map((m) => m.id).sort(), [sharedModel, extraModel].sort());
 		assert.deepEqual(saved.models[0], aBefore.models[0]);
 		assert.equal(saved.name, aBefore.name);
-		assert.equal(await draft.inputValue(), "不要保存的连接草稿");
+		assert.equal(await readDraft(), "不要保存的连接草稿");
 		assert.deepEqual([await snapshot(b.id), await picker(b.id)], bBefore);
 		assert.deepEqual(await selection(), selectionBefore);
 		assert.deepEqual(writes.map(({ path, method }) => [path, method]), [[aPath, "PUT"], [aPath, "PUT"]]);

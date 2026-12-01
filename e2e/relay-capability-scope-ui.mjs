@@ -54,30 +54,29 @@ try {
 	});
 	const settings = async () => {
 		await page.goto(`${base}/?settings=models`);
-		const toggle = page.getByTestId("service-list-toggle");
-		await toggle.waitFor();
-		if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+		await page.getByTestId("channel-sidebar").waitFor();
 	};
 	const add = async (name, path, api) => {
 		await page.getByTestId("add-service-open").click();
-		await page.getByTestId("add-service-kind").click();
-		await page.getByRole("option", { name: /自定义/ }).click();
-		const form = page.getByTestId("custom-provider-form");
-		await form.getByPlaceholder("例如：我的中转站").fill(name);
-		await form.getByTestId("custom-base-url").fill(url + path);
-		await form.getByRole("combobox", { name: "API 类型" }).selectOption(api);
-		await form.getByRole("checkbox", { name: /无需 Key/ }).check();
-		await form.getByRole("button", { name: "自动获取" }).click();
-		for (const id of ids) await page.getByRole("button", { name: id, exact: true }).click();
-		const saved = await response("POST", "/api/models/custom", () => form.getByRole("button", { name: "保存", exact: true }).click());
+		await page.getByTestId("add-custom-relay").click();
+		await page.getByTestId("wizard-name").fill(name);
+		await page.getByTestId("wizard-url").fill(url + path);
+		await page.getByTestId("wizard-api").click();
+		await page.getByRole("option", { name: api === "auto" ? "智能自动识别" : "OpenAI Responses", exact: true }).click();
+		await page.getByTestId("wizard-nokey").check();
+		await page.getByTestId("wizard-next").click();
+		await page.getByTestId("custom-wizard-step2").waitFor();
+		for (const id of ids) await page.getByTestId("wizard-model-list").locator("label").filter({ hasText: id }).getByRole("checkbox").check();
+		const saved = await response("POST", "/api/models/custom", () => page.getByTestId("wizard-finish").click());
 		assert.ok(saved.id);
 		return saved.id;
 	};
 	const open = async (id) => {
-		const detail = page.getByTestId(`relay-detail-${id}`);
-		if (!(await detail.isVisible())) await page.getByTestId(`service-toggle-${id}`).click();
-		const advanced = detail.getByTestId("relay-advanced");
-		if (await advanced.getAttribute("open") === null) await advanced.locator("summary").first().click();
+		await page.getByTestId(`service-toggle-${id}`).click();
+		const detail = page.getByTestId("relay-detail");
+		await detail.getByTestId("channel-tab-connection").click();
+		const advanced = detail.getByTestId("relay-advanced-fold-toggle");
+		if (await advanced.getAttribute("aria-expanded") !== "true") await advanced.click();
 		return detail;
 	};
 	const choose = async (box, label, option) => {
@@ -91,7 +90,10 @@ try {
 	console.log("PASS new channels created in browser with the same three model IDs");
 	let detail = await open(a);
 	let scope = detail.getByTestId("relay-capability-scope");
-	await detail.getByTestId("relay-url-openai-completions").fill(`${url}/override`);
+	// 保留严格范围编辑覆盖：缺失时保存 DOM 和 HTTP 快照，不用 API 预置冒充浏览器编辑。
+	if (!(await scope.count())) await writeFile(join(out, "scope-missing-evidence.json"), JSON.stringify({ selector: "relay-capability-scope", count: 0, dom: await detail.innerText(), provider: await snapshot(a) }, null, 2));
+	assert.equal(await scope.count(), 1, "前端回归：连接与高级缺少渠道能力范围编辑，不能削弱原范围/例外/回读覆盖");
+	await detail.getByRole("textbox", { name: "OpenAI 兼容", exact: true }).fill(`${url}/override`);
 	await scope.getByRole("button", { name: "添加范围" }).click();
 	assert.equal(await scope.getByRole("textbox", { name: "范围绑定地址" }).inputValue(), `${url}/override`);
 	await scope.getByRole("textbox", { name: "渠道文档来源" }).fill("本地测试文档");
@@ -107,7 +109,7 @@ try {
 	const exact = scope.getByTestId("relay-scope-exception");
 	await exact.getByRole("textbox", { name: "例外模型 ID" }).fill(ids[2]);
 	await choose(exact, "识图", "不支持");
-	await response("PUT", `/api/models/custom/${a}`, () => detail.getByTestId("relay-advanced-save").click());
+	await response("PUT", `/api/models/custom/${a}`, () => detail.getByTestId("relay-connection-save").click());
 	const saved = await snapshot(a);
 	assert.deepEqual(saved.capabilityScope, { api: "openai-completions", baseUrl: `${url}/override`, source: "本地测试文档", appliesTo: "all-chat", defaults: { vision: true, reasoning: true, levels: { high: "documented-high", off: null } }, exceptions: { [ids[2]]: { vision: false } } });
 	assert.deepEqual(ids.map((id) => saved.models.find((m) => m.id === id).effectiveCapability.vision), [true, true, false]);
