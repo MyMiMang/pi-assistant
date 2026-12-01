@@ -69,6 +69,19 @@ for (const api of ["openai-completions", "openai-responses", "auto", "anthropic-
  } finally { await customProviders.remove(p.id); }
 });
 
+test("列表仅提供 boolean reasoning 时不捏造档位或档位来源", () => {
+ const api = "openai-completions", baseUrl = "https://fixture.invalid/v1", id = "fixture/boolean-only-r164";
+ const m = { id, listEvidence: { provider: "custom-fixture", model: id, api, baseUrl, reasoning: true } };
+ const p = { id: "custom-fixture", api, baseUrl, name: "fixture", models: [m], noKey: true, headerNames: [], createdAt: 0 };
+ const result = effectiveRelayModel(p, m);
+ assert.equal(result.reasoning, true);
+ assert.ok(result.effectiveCapability);
+ assert.equal(result.effectiveCapability.reasoningSource, "/models");
+ assert.equal(result.thinkingLevelMap, undefined);
+ assert.equal(result.effectiveCapability.levels, undefined);
+ assert.equal(result.effectiveCapability.levelsSource, undefined);
+});
+
 test("能力优先级与 SDK off 参数省略合同", () => {
  const api = "openai-responses", baseUrl = "https://fixture.invalid/v1";
  const m = { id: "fixture", reasoning: true, reasoningAuto: true, input: ["text", "image"] as ("text" | "image")[], inputAuto: true, thinkingLevelMap: { off: null, low: "low" }, thinkingLevelSource: "默认预设", listEvidence: { provider: "custom-fixture", model: "fixture", api, baseUrl, reasoning: true } };
