@@ -2,8 +2,8 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
-- beta.92 候选修复旧文件附录膨胀：完整清单留在整理元数据，复用 `history_read` 有界索引 / 分页回查；本地 check 1971 通过 / 11 跳过 / 0 失败，跨渠道重开续聊与断点续跑浏览器回归通过。仅临时合成数据 / Mock，未对真实长对话再次付费整理；远端发布验收待完成。
-- 最新已发布 [beta.91](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.91)（`c92ea751`，跳过未公开的 `beta.89`/`beta.90` 草稿）：合并底层架构重构阶段 1–4、暖纸日夜双模式与全屏左右双栏设置、Antigravity 多账号实时额度、群聊纯附件与 `activate_tools` 修复；详见 [0036](decisions/0036-portable-working-context.md)、[0037](decisions/0037-prompt-cache-memory-tool-packs.md)、[0038](decisions/0038-session-lifecycle-and-stability.md)、[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md) 与 [beta.91 发布说明](release-notes/v0.1.0-beta.91.md)。发布证据见 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/46467629654)、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/46467635391)（[main](https://github.com/MyMiMang/pi-assistant/actions/runs/46467629740)）、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/46467635337) 及公开 `latest.json`（13 项资产、签名与下载链接核验通过）。
+- 最新已发布 [beta.92](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.92)（`dda38b80`）：修复旧文件清单膨胀阻塞整理，复用 `history_read` 有界索引与分页回查。check 1971 通过 / 11 跳过 / 0 失败；[CI](https://github.com/MyMiMang/pi-assistant/actions/runs/46561570053)、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/46561596551)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/46561596516) 同提交全通过，13 项公开资产、签名、Linux 校验和及自动更新清单核验通过。真实长对话未再次付费整理。
+- 现有基线包含 beta.91 的底层架构重构阶段 1–4、暖纸双模式 / 全屏设置、Antigravity 多账号额度与群聊附件修复；设计见决策 [0036](decisions/0036-portable-working-context.md)–[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md)。
 - 隔离基准复跑：在仓库根目录用 Node 24 执行 `bash scripts/core-arch-benchmark.sh`。证据在 `artifacts/stage4/`，仅用于本地回归，不代表真实服务的缓存命中、计费或性能。
 
 ## 接手说明
