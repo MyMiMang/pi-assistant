@@ -21,7 +21,8 @@ import { MessageActions, QuotedMessage, type MessageInteraction } from "./Messag
 import { fmtClock } from "../clock";
 import { quotedBlock } from "../replies";
 import { canRecall } from "../recall-api";
-import { assistantErrorDetail, assistantErrorKind, assistantErrorText, botBodyView } from "../message-body";
+import { assistantErrorDetail, assistantErrorKind, assistantErrorText, botBodyView, legacyCompactionFallback, type CompactionOutcome } from "../message-body";
+export { legacyCompactionFallback, type LegacyCompactionFallback, type LegacyCompactionMessage } from "../message-body";
 
 // ------------------------------------------------------------------ 工具 → 文案
 const TOOL_LABEL: Record<string, string> = {
@@ -58,14 +59,15 @@ const stepTitle = (m: Message) => m.meta.executionSource === "native-acp" ? Stri
 const secs = (ms: number) => (ms < 1000 ? "<1 秒" : ms < 60_000 ? `${(ms / 1000).toFixed(1)} 秒` : `${Math.floor(ms / 60_000)} 分 ${Math.round((ms % 60_000) / 1000)} 秒`);
 
 // ------------------------------------------------------------------ 消息分组
-export type Part = { kind: "msg"; m: Message } | { kind: "steps"; items: Message[] };
+export type Part = { kind: "msg"; m: Message; next?: Message } | { kind: "steps"; items: Message[] };
 export type Row = { kind: "user"; m: Message } | { kind: "system"; m: Message } | { kind: "bot"; id: string; parts: Part[] } | { kind: "day"; label: string; id: string };
 
 /** quiet：单聊主界面不单独显示只有思考的一步；帮手详情（查看过程）传 false 看完整过程 */
 export function group(list: Message[], quiet = true): Row[] {
 	const rows: Row[] = [];
 	let lastTs = 0;
-	for (const m of list) {
+	for (let i = 0; i < list.length; i++) {
+		const m = list[i]!;
 		if (m.created_at - lastTs > 30 * 60_000) rows.push({ kind: "day", label: fmtClock(m.created_at, "今天 "), id: `d${m.id}` });
 		lastTs = m.created_at;
 		if (m.role === "user" || m.role === "system") {
@@ -80,7 +82,7 @@ export function group(list: Message[], quiet = true): Row[] {
 			const last = parts[parts.length - 1];
 			if (last?.kind === "steps") last.items.push(m);
 			else parts.push({ kind: "steps", items: [m] });
-		} else parts.push({ kind: "msg", m });
+		} else parts.push({ kind: "msg", m, next: list[i + 1] });
 	}
 	return rows;
 }
@@ -187,7 +189,7 @@ export function Thinking({ text, live }: { text: string; live: boolean }) {
 	);
 }
 
-export function BotPart({ p, live, busy, toolOnly, renderSubagent, onQuote, onJump, interaction }: { p: Part; live: boolean; busy?: boolean; toolOnly?: boolean; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
+export function BotPart({ p, live, busy, toolOnly, next, renderSubagent, onQuote, onJump, interaction }: { p: Part; live: boolean; busy?: boolean; toolOnly?: boolean; next?: Message; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
 	if (p.kind === "steps") return <Steps items={p.items} live={live} busy={busy} />;
 	const m = p.m;
 	if (m.role === "card" && m.meta.kind === "compaction-progress") return <CompactionProgress m={m} />;
@@ -200,6 +202,11 @@ export function BotPart({ p, live, busy, toolOnly, renderSubagent, onQuote, onJu
 	// 失败 / 中断即使没有正文也要有气泡把原因显示出来（否则界面上只剩「引用」，看起来像正文空白）
 	// 工具步骤占位（同一轮只有步骤 / toolCall 占位）不算「空回复」，不插兜底文案
 	const toolPlaceholder = !!(m.meta.toolCallId ?? m.meta.toolName) || (Array.isArray(m.meta.toolCalls) && m.meta.toolCalls.length > 0);
+	const metaOutcome: CompactionOutcome | null =
+		m.meta.compactionOutcome === "recovered" || m.meta.compactionOutcome === "handed_off"
+			? m.meta.compactionOutcome
+			: null;
+	const legacy = m.meta.supersededByCompaction ? null : legacyCompactionFallback(m, next ?? p.next);
 	const view = botBodyView({
 		body,
 		thinking: !!thinking,
@@ -210,8 +217,9 @@ export function BotPart({ p, live, busy, toolOnly, renderSubagent, onQuote, onJu
 		retry: m.meta.retry as { attempt?: number; max?: number } | null,
 		retried: !!m.meta.retried,
 		retryFailed: Number(m.meta.retryFailed) || undefined,
-		supersededByCompaction: !!m.meta.supersededByCompaction,
-		compactionRecovering: !!m.meta.compactionRecovering,
+		supersededByCompaction: !!m.meta.supersededByCompaction || !!legacy?.supersededByCompaction,
+		compactionRecovering: m.meta.supersededByCompaction ? !!m.meta.compactionRecovering : !!legacy?.compactionRecovering,
+		compactionOutcome: metaOutcome ?? legacy?.compactionOutcome ?? null,
 	});
 	const softRetry = view.retryState === "retried" || view.retryState === "retrying";
 	const softNotice = softRetry || view.compactionState !== null;

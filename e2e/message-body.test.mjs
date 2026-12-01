@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assistantErrorDetail, assistantErrorKind, assistantErrorText, botBodyView } from "../apps/web/src/message-body.ts";
+import { assistantErrorDetail, assistantErrorKind, assistantErrorText, botBodyView, legacyCompactionFallback } from "../apps/web/src/message-body.ts";
 
 const view = (p) => botBodyView({ body: "", thinking: false, status: "done", error: undefined, ...p });
 
@@ -242,12 +242,86 @@ test("意外上下文溢出被自动整理接管：柔和过渡且不提示开�
 	assert.doesNotMatch(recovered.errorText, /开个新对话/);
 	assert.match(recovered.errorDetail, /maximum context length/);
 
+	const handedOff = view({ ...overflow, supersededByCompaction: true, compactionRecovering: false, compactionOutcome: "handed_off" });
+	assert.equal(handedOff.showBubble, true);
+	assert.equal(handedOff.showError, true);
+	assert.equal(handedOff.errorKind, "context");
+	assert.equal(handedOff.compactionState, "handed_off");
+	assert.equal(handedOff.compactionNote, "上下文超出当前模型上限，已转交下方整理卡片处理");
+	assert.equal(handedOff.errorText, "上下文超出当前模型上限，已转交下方整理卡片处理");
+	assert.doesNotMatch(handedOff.errorText, /开个新对话/);
+	assert.match(handedOff.errorDetail, /maximum context length/);
+
+	// compactionRecovering 为真时优先保持 recovering，不提前切到 handed_off
+	const stillRecovering = view({ ...overflow, supersededByCompaction: true, compactionRecovering: true, compactionOutcome: "handed_off" });
+	assert.equal(stillRecovering.compactionState, "recovering");
+
 	const plain = view(overflow);
 	assert.equal(plain.compactionState, null);
 	assert.equal(plain.compactionNote, "");
 	assert.equal(plain.showError, true);
 	assert.equal(plain.errorKind, "context");
 	assert.match(plain.errorText, /^上下文超出模型上限：开个新对话再试/);
+
+	// 未被整理接管时，compactionOutcome 单独出现不得抑制红框报错
+	const plainWithOutcome = view({ ...overflow, compactionOutcome: "handed_off" });
+	assert.equal(plainWithOutcome.compactionState, null);
+	assert.match(plainWithOutcome.errorText, /^上下文超出模型上限：开个新对话再试/);
+});
+
+test("兼容旧版（beta.93）无 supersededByCompaction 的历史溢出红框：仅紧跟整理卡片或系统整理消息时柔和推断", () => {
+	const legacyErr = (extra = {}) => ({
+		role: "assistant",
+		status: "error",
+		content: "",
+		meta: { error: "This model's maximum context length is 128000 tokens", ...extra },
+	});
+	const progressCard = (status) => ({ role: "card", status, content: "", meta: { kind: "compaction-progress" } });
+	const sysCompaction = { role: "system", status: "done", content: "对话较长，已自动整理前文", meta: { kind: "compaction" } };
+
+	// 1) 紧跟 compaction-progress（streaming / done / error / interrupted）
+	const sStreaming = legacyCompactionFallback(legacyErr(), progressCard("streaming"));
+	assert.deepEqual(sStreaming, { supersededByCompaction: true, compactionRecovering: true });
+	assert.equal(view({ status: "error", error: legacyErr().meta.error, ...sStreaming }).compactionState, "recovering");
+
+	const sDone = legacyCompactionFallback(legacyErr(), progressCard("done"));
+	assert.deepEqual(sDone, { supersededByCompaction: true, compactionRecovering: false, compactionOutcome: "recovered" });
+	assert.equal(view({ status: "error", error: legacyErr().meta.error, ...sDone }).compactionState, "recovered");
+
+	const sError = legacyCompactionFallback(legacyErr(), progressCard("error"));
+	assert.deepEqual(sError, { supersededByCompaction: true, compactionRecovering: false, compactionOutcome: "handed_off" });
+	assert.equal(view({ status: "error", error: legacyErr().meta.error, ...sError }).compactionState, "handed_off");
+
+	const sInterrupted = legacyCompactionFallback(legacyErr(), progressCard("interrupted"));
+	assert.deepEqual(sInterrupted, { supersededByCompaction: true, compactionRecovering: false, compactionOutcome: "handed_off" });
+	assert.equal(view({ status: "error", error: legacyErr().meta.error, ...sInterrupted }).compactionState, "handed_off");
+
+	// 2) 紧跟 system compaction 完成消息
+	const sSys = legacyCompactionFallback(legacyErr(), sysCompaction);
+	assert.deepEqual(sSys, { supersededByCompaction: true, compactionRecovering: false, compactionOutcome: "recovered" });
+	assert.equal(view({ status: "error", error: legacyErr().meta.error, ...sSys }).compactionState, "recovered");
+
+	// 3) 只有思考标签、无实质正文也满足空正文条件
+	const thinkingOnly = { ...legacyErr(), content: "<think>正在分析上下文</think>  " };
+	assert.deepEqual(legacyCompactionFallback(thinkingOnly, progressCard("done")), {
+		supersededByCompaction: true,
+		compactionRecovering: false,
+		compactionOutcome: "recovered",
+	});
+
+	// 4) 红线：必须严格同时满足 4 条件，不满足时一律返回 null（保持红框报错）
+	assert.equal(legacyCompactionFallback(legacyErr(), undefined), null, "无后续消息不能误折叠");
+	assert.equal(legacyCompactionFallback(legacyErr(), { role: "user", status: "done", content: "重发", meta: {} }), null, "后续不是整理卡片/系统整理消息不能误折叠");
+	assert.equal(legacyCompactionFallback(legacyErr(), { role: "card", status: "done", content: "", meta: { kind: "approval" } }), null, "非 compaction-progress 卡片不能误折叠");
+	assert.equal(legacyCompactionFallback(legacyErr(), { role: "system", status: "done", content: "普通通知", meta: {} }), null, "非 compaction 系统消息不能误折叠");
+	assert.equal(legacyCompactionFallback({ ...legacyErr(), content: "先列出部分结果" }, progressCard("done")), null, "带正文不能误折叠");
+	assert.equal(legacyCompactionFallback({ ...legacyErr(), content: "<think>想一下</think>已有正文" }, progressCard("done")), null, "去思考标签后仍有正文不能误折叠");
+	assert.equal(legacyCompactionFallback(legacyErr({ attachments: [{ fileId: "f1" }] }), progressCard("done")), null, "带附件不能误折叠");
+	assert.equal(legacyCompactionFallback(legacyErr({ error: "insufficient_quota" }), progressCard("done")), null, "quota 错误不能误折叠");
+	assert.equal(legacyCompactionFallback(legacyErr({ error: "Connection error." }), progressCard("done")), null, "network 错误不能误折叠");
+	assert.equal(legacyCompactionFallback({ ...legacyErr(), role: "tool" }, progressCard("done")), null, "非 assistant 消息不能误折叠");
+	assert.equal(legacyCompactionFallback({ ...legacyErr(), status: "done" }, progressCard("done")), null, "非 error 状态不能误折叠");
+	assert.equal(legacyCompactionFallback(legacyErr({ supersededByCompaction: true }), progressCard("done")), null, "已有 supersededByCompaction 时走显式字段");
 });
 
 test("思考参数被中转拒绝：优先给出设置引导中文，原文留在可展开详情", () => {

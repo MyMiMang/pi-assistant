@@ -2,7 +2,7 @@
  * Antigravity（反重力）多账号实时额度展示与按需刷新（消费 /api/agy-rt-import/quota 与 /refresh）。
  * 严禁定时轮询；仅在挂载展开、打开管理弹窗、账号变更及用户手动点刷新时按需请求，且仅限本机页面调用。
  */
-import type { AgyAccountQuota, AgyQuotaGroup, AgyQuotaMapResponse } from "@pi-assistant/shared";
+import type { AgyAccountQuota, AgyQuotaBucket, AgyQuotaGroup, AgyQuotaMapResponse } from "@pi-assistant/shared";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, base } from "../api";
@@ -61,6 +61,18 @@ export function quotaBarColor(pct: number): string {
 	if (pct >= 50) return "var(--ok, #16a34a)";
 	if (pct >= 20) return "var(--warn, #d97706)";
 	return "var(--danger, #dc2626)";
+}
+
+/** 统一排序：确保「5 小时额度」始终排在「周额度」之前（兼容历史缓存或不同顺序返回）。 */
+export function quotaPeriodRank(labelOrWindow: string): number {
+	if (/5\s*(?:小时|h\b|hours?\b)/i.test(labelOrWindow)) return 0;
+	if (/周|7\s*天|weekly|\bweek\b/i.test(labelOrWindow)) return 2;
+	return 1;
+}
+
+function sortAgyBuckets(buckets: AgyQuotaBucket[]): AgyQuotaBucket[] {
+	if (buckets.length <= 1) return buckets;
+	return [...buckets].sort((a, b) => quotaPeriodRank(`${a.window ?? ""} ${a.label}`) - quotaPeriodRank(`${b.window ?? ""} ${b.label}`));
 }
 
 function fallbackQuotaError(quota?: AgyAccountQuota): string {
@@ -196,7 +208,7 @@ function QuotaGroupsList({ groups, compact }: { groups: AgyQuotaGroup[]; compact
 						</div>
 						{g.buckets.length > 0 && (
 							<div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10.5px] text-mut2 tabular-nums">
-								{g.buckets.map((b) => (
+								{sortAgyBuckets(g.buckets).map((b) => (
 									<span key={b.id}>{b.label} {toQuotaPercent(b.remainingFraction)}%{b.disabled ? "（已停用）" : ""}</span>
 								))}
 							</div>

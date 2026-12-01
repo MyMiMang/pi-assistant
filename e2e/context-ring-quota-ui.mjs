@@ -78,6 +78,8 @@ const agents = [
 	{ id: "a_custom", name: "中转站助理", avatar: "🔀", color: "#8b5cf6", persona: "", description: "", status: "idle", unread: 0, model: { provider: "custom-relay", id: "deepseek-v3" }, model_provider: "custom-relay", model_id: "deepseek-v3", workspace: "/tmp/a6", conversation_id: "c_custom" },
 	{ id: "a_expired", name: "过期账号", avatar: "⏳", color: "#ef4444", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-expired", id: "gemini-3-pro" }, model_provider: "antigravity-expired", model_id: "gemini-3-pro", workspace: "/tmp/a7", conversation_id: "c_expired" },
 	{ id: "a_error", name: "错误渠道", avatar: "⚠️", color: "#dc2626", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-error", id: "gemini-3-pro" }, model_provider: "antigravity-error", model_id: "gemini-3-pro", workspace: "/tmp/a8", conversation_id: "c_error" },
+	{ id: "a_agy_gemini", name: "反重力 Gemini", avatar: "💎", color: "#2563eb", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-gemini", id: "gemini-3-pro" }, model_provider: "antigravity-gemini", model_id: "gemini-3-pro", workspace: "/tmp/a9", conversation_id: "c_agy_gemini" },
+	{ id: "a_agy_4", name: "反重力四项", avatar: "✨", color: "#7c3aed", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-4", id: "gemini-3-pro" }, model_provider: "antigravity-4", model_id: "gemini-3-pro", workspace: "/tmp/a10", conversation_id: "c_agy_4" },
 ];
 
 const futureIso = (hours) => new Date(Date.now() + hours * 3600_000).toISOString();
@@ -96,10 +98,41 @@ const makeQuotas = () => ({
 		fetchedAt: nowTs,
 		cached: false,
 		windows: [
-			{ id: "g3_pro", label: "Gemini 3 Pro", remainingFraction: 0.35, resetTime: futureIso(4), detail: "Gemini 3 Pro / Flash" },
-			{ id: "g2_flash", label: "Gemini 2.5 Flash", remainingFraction: 0.15, resetTime: futureIso(2) },
-			{ id: "claude_gpt", label: "Claude & GPT", remainingFraction: 0.85, resetTime: futureIso(3), detail: "Sonnet 4.5 / GPT-4o", current: true },
-			{ id: "image_gen", label: "图像生成额度", remainingFraction: 0.62, resetTime: futureIso(12) },
+			{ id: "gemini-pro", label: "Gemini Pro", remainingFraction: 0.35, resetTime: futureIso(4) },
+			{ id: "gemini-flash", label: "Gemini Flash", remainingFraction: 0.15, resetTime: futureIso(2) },
+			// 故意把周额度放前面，验证前端会将「5 小时额度」排在「周额度」之前且周额度无假重置时间
+			{ id: "claude-gpt-weekly", label: "Claude & GPT · 周额度", remainingFraction: 0.62, resetTime: null, current: true },
+			{ id: "claude-gpt-5h", label: "Claude & GPT · 5 小时额度", remainingFraction: 0.85, resetTime: futureIso(3), current: true },
+			{ id: "image-gen", label: "图像生成额度", remainingFraction: 0.62, resetTime: futureIso(12) },
+		],
+	},
+	"antigravity-gemini": {
+		provider: "antigravity-gemini",
+		mode: "active",
+		status: "ok",
+		tier: "Pro",
+		fetchedAt: nowTs,
+		cached: false,
+		windows: [
+			{ id: "gemini-pro", label: "Gemini Pro", remainingFraction: 0.35, resetTime: futureIso(4), current: true },
+			{ id: "gemini-flash", label: "Gemini Flash", remainingFraction: 0.15, resetTime: futureIso(2) },
+			{ id: "claude-gpt-weekly", label: "Claude & GPT · 周额度", remainingFraction: 0.62, resetTime: null },
+			{ id: "claude-gpt-5h", label: "Claude & GPT · 5 小时额度", remainingFraction: 0.85, resetTime: futureIso(3) },
+			{ id: "image-gen", label: "图像生成额度", remainingFraction: 0.62, resetTime: futureIso(12) },
+		],
+	},
+	"antigravity-4": {
+		provider: "antigravity-4",
+		mode: "active",
+		status: "ok",
+		tier: "Pro",
+		fetchedAt: nowTs,
+		cached: false,
+		windows: [
+			{ id: "gemini-pro", label: "Gemini Pro", remainingFraction: 0.35, resetTime: futureIso(4), current: true },
+			{ id: "gemini-flash", label: "Gemini Flash", remainingFraction: 0.15, resetTime: futureIso(2) },
+			{ id: "claude-gpt-weekly", label: "Claude & GPT · 周额度", remainingFraction: 0.62, resetTime: null },
+			{ id: "claude-gpt-5h", label: "Claude & GPT · 5 小时额度", remainingFraction: 0.85, resetTime: futureIso(3) },
 		],
 	},
 	codex: {
@@ -225,6 +258,36 @@ try {
 		if (path === "/api/models/antigravity") {
 			return json(route, { installed: true, loggedIn: true, registered: true, platformSupported: true, version: "1.0.0", authType: "terminal" });
 		}
+		if (path === "/api/agy-rt-import") {
+			return json(route, { activeKey: "__default__", canGoogleLogin: false, accounts: [{ key: "__default__", label: "默认账号", active: true }] });
+		}
+		if (path === "/api/agy-rt-import/quota") {
+			return json(route, {
+				activeKey: "__default__",
+				cooldownMs: 30_000,
+				quotas: {
+					__default__: {
+						status: "ok",
+						tier: "Pro",
+						fetchedAt: nowTs,
+						cached: false,
+						groups: [
+							{
+								id: "claude-gpt",
+								label: "Claude & GPT",
+								models: [],
+								remainingFraction: 0.62,
+								resetTime: futureIso(3),
+								buckets: [
+									{ id: "wk", label: "周额度", window: "weekly", remainingFraction: 0.62, resetTime: null },
+									{ id: "h5", label: "5 小时额度", window: "5h", remainingFraction: 0.85, resetTime: futureIso(3) },
+								],
+							},
+						],
+					},
+				},
+			});
+		}
 		if (/^\/api\/models\/[^/]+$/.test(path)) {
 			return json(route, { installed: false, loggedIn: false, registered: false, platformSupported: true });
 		}
@@ -241,7 +304,8 @@ try {
 			if (body.provider === "antigravity") {
 				agyRefreshCount++;
 				baseSnap.cached = agyRefreshCount >= 2;
-				baseSnap.windows[2].remainingFraction = 0.72; // current: Claude & GPT
+				const target = baseSnap.windows.find((w) => w.id === "claude-gpt-5h");
+				if (target) target.remainingFraction = 0.72;
 				return json(route, baseSnap);
 			}
 			if (body.provider === "codex") {
@@ -298,25 +362,55 @@ try {
 	assert.equal(quotaRequests[0].model, "claude-sonnet-4-5");
 	assert.equal(await secAgy.getAttribute("data-mode"), "active");
 	assert.match(await secAgy.innerText(), /Pro/);
-	// current=true 的 Claude & GPT 排第一；默认显示前 3 条并折叠第 4 条
+	// current=true 的 Claude & GPT（5 小时额度在前、周额度在后）+ Gemini Pro，其余 2 项默认折叠
 	const windowIds = await secAgy.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-	assert.deepEqual(windowIds, ["context-quota-window-claude_gpt", "context-quota-window-g3_pro", "context-quota-window-g2_flash"]);
+	assert.deepEqual(windowIds, ["context-quota-window-claude-gpt-5h", "context-quota-window-claude-gpt-weekly", "context-quota-window-gemini-pro"]);
+	const secText = await secAgy.innerText();
+	assert.ok(secText.indexOf("Claude & GPT · 5 小时额度") < secText.indexOf("Claude & GPT · 周额度"), "5 小时额度必须排在周额度前面");
+	const row5h = await secAgy.getByTestId("context-quota-window-claude-gpt-5h").innerText();
+	const rowWeekly = await secAgy.getByTestId("context-quota-window-claude-gpt-weekly").innerText();
+	assert.match(row5h, /重置/);
+	assert.doesNotMatch(rowWeekly, /重置/, "周额度 resetTime=null 时不得出现误导的「重置」字样");
 	await secAgy.getByTestId("context-quota-expand").waitFor();
-	assert.match(await secAgy.getByTestId("context-quota-expand").innerText(), /展开其余 1 项/);
-	const barColors = await secAgy.locator("[data-quota-bar]").evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
-	assert.equal(new Set(barColors).size, 3, `85%/35%/15% 应对应绿/琥珀/红三档语义色: ${JSON.stringify(barColors)}`);
+	assert.match(await secAgy.getByTestId("context-quota-expand").innerText(), /展开其余 2 项/);
 	assert.equal(await page.evaluate(() => document.documentElement.dataset.mode), "dark");
 	await assertPopFits("desktop-agy-dark", pop);
 	await stableShot(page, pop, join(shots, "01-ctx-quota-agy-dark.png"));
 
 	// 点击刷新：第 1 次更新为 72%，第 2 次返回 cached=true 显示「刚刚刷新过」
 	await secAgy.getByTestId("context-quota-refresh").click();
-	await page.waitForFunction(() => document.querySelector('[data-testid="context-quota-window-claude_gpt"]')?.textContent?.includes("72%"));
+	await page.waitForFunction(() => document.querySelector('[data-testid="context-quota-window-claude-gpt-5h"]')?.textContent?.includes("72%"));
 	await secAgy.getByTestId("context-quota-refresh").click();
 	await secAgy.getByTestId("context-quota-notice").waitFor();
 	assert.match(await secAgy.getByTestId("context-quota-notice").innerText(), /刚刚刷新过/);
 	await secAgy.getByTestId("context-quota-expand").click();
-	await secAgy.getByTestId("context-quota-window-image_gen").waitFor();
+	await secAgy.getByTestId("context-quota-window-gemini-flash").waitFor();
+	await secAgy.getByTestId("context-quota-window-image-gen").waitFor();
+	const expandedIds = await secAgy.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
+	assert.deepEqual(expandedIds, ["context-quota-window-claude-gpt-5h", "context-quota-window-claude-gpt-weekly", "context-quota-window-gemini-pro", "context-quota-window-gemini-flash", "context-quota-window-image-gen"]);
+	const barColors = await secAgy.locator("[data-quota-bar]").evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
+	assert.equal(new Set(barColors).size, 3, `72%/62%/35%/15% 应对应绿/琥珀/红三档语义色: ${JSON.stringify(barColors)}`);
+	assert.match(await secAgy.getByTestId("context-quota-expand").innerText(), /收起/);
+	await secAgy.getByTestId("context-quota-expand").click();
+	assert.equal(await secAgy.locator('[data-testid^="context-quota-window-"]').count(), 3, "收起后应回到 3 项");
+
+	// 1b) 折叠边界：第 3 与第 4 项同组（「Claude & GPT · 5 小时额度」与「Claude & GPT · 周额度」）时默认展示 4 项，不把同一组拆半
+	await selectAgent(agents[8]);
+	pop = await openRing();
+	const secBoundary5 = pop.getByTestId("context-quota-section");
+	await secBoundary5.waitFor();
+	assert.deepEqual(
+		await secBoundary5.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid"))),
+		["context-quota-window-gemini-pro", "context-quota-window-gemini-flash", "context-quota-window-claude-gpt-5h", "context-quota-window-claude-gpt-weekly"],
+	);
+	assert.match(await secBoundary5.getByTestId("context-quota-expand").innerText(), /展开其余 1 项/);
+
+	await selectAgent(agents[9]);
+	pop = await openRing();
+	const secBoundary4 = pop.getByTestId("context-quota-section");
+	await secBoundary4.waitFor();
+	assert.equal(await secBoundary4.locator('[data-testid^="context-quota-window-"]').count(), 4);
+	assert.equal(await secBoundary4.getByTestId("context-quota-expand").count(), 0, "仅剩 0 项隐藏时不显示展开按钮");
 
 	// 2) 切到浅色模式，验证 codex（5 小时额度 + 周额度 + Plus + 刷新）
 	await page.evaluate(() => localStorage.setItem("pia.theme", "light"));
@@ -333,11 +427,17 @@ try {
 	await page.waitForFunction(() => document.querySelector('[data-testid="context-quota-window-5h"]')?.textContent?.includes("65%"));
 	await stableShot(page, pop, join(shots, "02-ctx-quota-codex-light.png"));
 
-	// 验证设置 › 模型与渠道里的 Codex 卡片也接入了同一个 ProviderQuotaSection
+	// 验证设置 › 模型与渠道里的 Codex 卡片与 Antigravity 卡片（bucket 兜底排序）
 	await page.goto(`${base}/?settings=models`);
 	await page.getByTestId("cli-nav-codex").click();
 	await page.getByTestId("codex-card").getByTestId("context-quota-section").waitFor();
 	assert.match(await page.getByTestId("codex-card").getByTestId("context-quota-section").innerText(), /5 小时额度/);
+	await page.getByTestId("cli-nav-antigravity").click();
+	const agySummary = page.getByTestId("antigravity-card").getByTestId("agy-quota-summary");
+	await agySummary.waitFor();
+	await page.waitForFunction(() => document.querySelector('[data-testid="agy-quota-summary"]')?.textContent?.includes("5 小时额度"));
+	const agySummaryText = await agySummary.innerText();
+	assert.ok(agySummaryText.indexOf("5 小时额度") < agySummaryText.indexOf("周额度"), "AgyQuotaPanel 渲染 buckets 时 5 小时额度应排在周额度前面");
 
 	// 3) passive 模式：empty 态安静中文说明 & ok 态限额进度条 + 更新于 HH:mm（均无刷新按钮）
 	await selectAgent(agents[2]);
