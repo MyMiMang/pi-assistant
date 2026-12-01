@@ -69,6 +69,18 @@ export const ProjectsButton = ({ room }: { room: Room }) => <ProjectsPanel base=
 /** 面板里要用的项目字段（群聊项目和单聊项目共有的部分）。 */
 export type PanelProject = Omit<RoomProject, "roomId">;
 
+export const STALE_PROJECT_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** 超过 14 天未更新的待确认 / 进行中项目（纯逻辑，仅用于温和提醒，不自动改动项目状态）。 */
+export function isStaleProject(
+	p: Pick<PanelProject, "status" | "updatedAt" | "confirmedAt" | "createdAt">,
+	nowMs: number = Date.now(),
+): boolean {
+	if (p.status !== "active" && p.status !== "proposed") return false;
+	const lastActive = p.updatedAt ?? p.confirmedAt ?? p.createdAt;
+	return Number.isFinite(lastActive) && nowMs - lastActive > STALE_PROJECT_MS;
+}
+
 /**
  * 项目入口 + 面板（群聊和单聊共用）：base 是接口前缀（/api/rooms/:id 或 /api/conversations/:id），refresh 在停下 / 恢复后重新取项目；
  * solo = 单聊：说话对象是「我」（助理自己）而不是管理者，没有关键点等待和任务清单，也没有「接着做」。
@@ -123,6 +135,18 @@ export function ProjectsPanel({ base, projects, refresh, solo }: { base: string;
 	const stop = async (p: PanelProject) => {
 		if (await ask({ title: `停下项目「${p.title}」？`, body: solo ? "我手上正在做的活会停下，进度保留。" : "这个项目下正在做的任务会暂停，进度保留；想继续就在群里跟管理者说。", ok: "停下", danger: true })) await updateProject(p, "stop");
 	};
+	const archiveStale = async (p: PanelProject) => {
+		if (
+			await ask({
+				title: `搁置归档项目「${p.title}」？`,
+				body: "进度保留，不再占用日常对话上下文，之后随时可在已结束项目中查看。",
+				ok: "搁置归档",
+			})
+		) {
+			await updateProject(p, p.status === "proposed" ? "dismiss" : "stop");
+		}
+	};
+	const now = Date.now();
 	return (
 		<>
 			<button className={cx("pa-chip", active && "pa-chip-on", waiting && "!border-amber-500/60 !bg-amber-500/10 !text-amber-700 dark:!text-amber-400")} data-waiting={waiting ? "1" : undefined} onClick={show} data-testid="room-projects-chip" aria-label="项目" title={projects.map((p) => `${p.title}（${PROJECT_STATUS[p.status]}）`).join("\n")}>
@@ -143,29 +167,49 @@ export function ProjectsPanel({ base, projects, refresh, solo }: { base: string;
 						{solo ? "我按方案一步步推进，只有需要你看一眼或拍板的事才找你。" : "管理者按方案分工推进，只有需要你看一眼或拍板的事才找你。"}
 						<Help>{solo ? "遇到多步骤的大事，我会先出一份方案卡，你确认后项目才开始。想改方案直接跟我说。" : "想做一件新事，直接在群里跟管理者说；管理者会先出一份方案卡，你确认后项目才开始。想改方案也直接在群里说。"}</Help>
 					</p>
-					{projects.map((p) => (
-						<div key={p.id} className="pa-project" data-testid="room-project-item" data-status={p.status}>
-							<div className="pa-project-head">
-								<b>{p.title}</b>
-								<span className="pa-tag">{PROJECT_STATUS[p.status]}</span>
+					{projects.map((p) => {
+						const stale = isStaleProject(p, now);
+						const showActions = p.status === "active" || (solo && p.status === "proposed") || stale;
+						return (
+							<div key={p.id} className="pa-project" data-testid="room-project-item" data-status={p.status}>
+								<div className="pa-project-head flex-wrap">
+									<b>{p.title}</b>
+									<div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+										{stale && (
+											<span data-testid="room-project-stale">
+												<Badge tone="amber">长期未更新</Badge>
+											</span>
+										)}
+										<span className="pa-tag !ml-0">{PROJECT_STATUS[p.status]}</span>
+									</div>
+								</div>
+								{p.status === "active" && p.waiting ? <WaitingBlock w={p.waiting} /> : null}
+								<PlanBody plan={p.plan} solo={solo} />
+								{p.status === "proposed" && <p className="text-xs text-mut2">方案卡在{solo ? "聊天" : "群"}里，确认后开始。</p>}
+								{p.draft && <p className="text-xs text-mut2">有一份改过的方案在{solo ? "聊天" : "群"}里等你确认；确认前按原方案继续。</p>}
+								{p.status === "active" && p.progress ? <ProjectProgressView progress={p.progress} noTasks={solo} /> : null}
+								{showActions && (
+									<div className="flex flex-wrap justify-end gap-2">
+										{stale && (
+											<button className="pa-btn sm" disabled={busy} onClick={() => void archiveStale(p)} data-testid="room-project-archive-stale">
+												搁置归档
+											</button>
+										)}
+										{p.status === "active" && (
+											<button className="pa-btn sm" disabled={busy} onClick={() => void stop(p)} data-testid="room-project-stop">
+												停下这个项目
+											</button>
+										)}
+										{solo && p.status === "proposed" && (
+											<button className="pa-btn sm" disabled={busy} onClick={() => void updateProject(p, "dismiss")} data-testid="room-project-dismiss">
+												先不做
+											</button>
+										)}
+									</div>
+								)}
 							</div>
-							{p.status === "active" && p.waiting ? <WaitingBlock w={p.waiting} /> : null}
-							<PlanBody plan={p.plan} solo={solo} />
-							{p.status === "proposed" && <p className="text-xs text-mut2">方案卡在{solo ? "聊天" : "群"}里，确认后开始。</p>}
-							{p.draft && <p className="text-xs text-mut2">有一份改过的方案在{solo ? "聊天" : "群"}里等你确认；确认前按原方案继续。</p>}
-							{p.status === "active" && p.progress ? <ProjectProgressView progress={p.progress} noTasks={solo} /> : null}
-							{p.status === "active" && (
-								<div className="flex justify-end">
-									<button className="pa-btn sm" disabled={busy} onClick={() => void stop(p)} data-testid="room-project-stop">停下这个项目</button>
-								</div>
-							)}
-							{solo && p.status === "proposed" && (
-								<div className="flex justify-end">
-									<button className="pa-btn sm" disabled={busy} onClick={() => void updateProject(p, "dismiss")} data-testid="room-project-dismiss">先不做</button>
-								</div>
-							)}
-						</div>
-					))}
+						);
+					})}
 					{err ? <p className="pa-work-error" role="alert">{err}</p> : null}
 					<Fold icon={Archive} title="已结束的项目" count={ended?.length} open={showEnded} onToggle={() => { if (!showEnded && !ended) void loadEnded(); setShowEnded(!showEnded); }} testId="room-projects-ended">
 						{!ended ? (

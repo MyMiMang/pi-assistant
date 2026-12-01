@@ -221,3 +221,31 @@ test("Pi 自动重试：重试中 / 已重试成功显示灰色一行，最终�
 	assert.equal(failed.retryNote, "已自动重试 5 次仍失败");
 	assert.equal(view(err).retryState, null);
 });
+
+test("意外上下文溢出被自动整理接管：柔和过渡且不提示开新对话，普通真溢出照常显示", () => {
+	const overflow = { status: "error", error: "This model's maximum context length is 128000 tokens" };
+
+	const recovering = view({ ...overflow, supersededByCompaction: true, compactionRecovering: true });
+	assert.equal(recovering.showBubble, true);
+	assert.equal(recovering.showError, true);
+	assert.equal(recovering.errorKind, "context");
+	assert.equal(recovering.compactionState, "recovering");
+	assert.equal(recovering.compactionNote, "上下文超出当前模型上限，正在自动整理后继续…");
+	assert.doesNotMatch(recovering.errorText, /开个新对话/);
+	assert.match(recovering.errorDetail, /maximum context length/);
+
+	const recovered = view({ ...overflow, supersededByCompaction: true, compactionRecovering: false });
+	assert.equal(recovered.showBubble, true);
+	assert.equal(recovered.showError, true);
+	assert.equal(recovered.compactionState, "recovered");
+	assert.equal(recovered.compactionNote, "上下文曾超出上限，已自动整理并继续");
+	assert.doesNotMatch(recovered.errorText, /开个新对话/);
+	assert.match(recovered.errorDetail, /maximum context length/);
+
+	const plain = view(overflow);
+	assert.equal(plain.compactionState, null);
+	assert.equal(plain.compactionNote, "");
+	assert.equal(plain.showError, true);
+	assert.equal(plain.errorKind, "context");
+	assert.match(plain.errorText, /^上下文超出模型上限：开个新对话再试/);
+});

@@ -7,8 +7,9 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { newClientId } from "../replies";
+import { useStore } from "../store";
 import type { Message } from "../types";
-import { CompactionProgress } from "./CompactionProgress";
+import { CompactionProgress, shouldSuggestModelSwitch } from "./CompactionProgress";
 import { api } from "../api";
 import { Button, Modal } from "./ui";
 
@@ -48,6 +49,7 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 	const show = (onDone?: () => void) => {
 		setText("");
 		setErr("");
+		setLookup(null);
 		setDone(() => onDone ?? null);
 		setOpen(true);
 	};
@@ -87,6 +89,10 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 			setOperation(null);
 		}
 	};
+	const openModels = () => {
+		if (!busy) setOpen(false);
+		useStore.getState().set({ settings: "models" });
+	};
 	const focus = text.trim();
 	const node = (
 		<Modal open={open} onClose={close} title="整理上下文" testId="compact-dialog">
@@ -102,16 +108,21 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 					autoFocus
 					data-testid="compact-instructions"
 				/>
-				{currentLookup?.progress && <CompactionProgress m={currentLookup.progress} showCancel={false} />}
-				{currentLookup?.error && <p role="status" className="text-sm text-red-500">{currentLookup.error}</p>}
+				{currentLookup?.progress && <CompactionProgress m={currentLookup.progress} showCancel={false} onSwitchModel={openModels} />}
+				{currentLookup?.error && <p role="status" className="text-sm text-red-500 [overflow-wrap:anywhere]">{currentLookup.error}</p>}
 				{err && (
-					<div className="text-sm text-red-500" data-testid="compact-error">
-						{err}
+					<div className="space-y-1.5 text-sm text-red-500 [overflow-wrap:anywhere]" data-testid="compact-error">
+						<div>{err}</div>
+						{shouldSuggestModelSwitch("error", err) && (
+							<Button variant="ghost" size="sm" onClick={openModels} data-testid="compact-switch-model">
+								切换模型
+							</Button>
+						)}
 					</div>
 				)}
-				<div className="flex justify-end gap-2">
+				<div className="flex flex-wrap justify-end gap-2">
 					<Button variant="ghost" onClick={() => void cancel()} disabled={cancelling} data-testid="compact-cancel">
-						取消
+						{busy ? (cancelling ? "正在暂停…" : "暂停整理") : "取消"}
 					</Button>
 					<Button variant="outline" disabled={busy || !conversationId} onClick={() => void submit("")} title="不指定重点，按原行为整理" data-testid="compact-direct">
 						直接整理

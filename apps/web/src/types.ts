@@ -56,6 +56,7 @@ export interface ProjectWaiting { checkpoint: string; message: string; options?:
 export interface RoomProject {
 	id: string; roomId: string; title: string; status: ProjectStatus; plan: ProjectPlan; draft: ProjectPlan | null;
 	cardMessageId: string | null; summary: string | null; createdAt: number; confirmedAt: number | null; endedAt: number | null;
+	updatedAt?: number;
 	/** 服务端还没有这个字段时为 undefined：界面按「没有进度清单」处理，不报错。 */
 	progress?: ProjectProgress | null;
 	/** 管理者请用户看一眼的关键点；服务端还没有这个字段时为 undefined（当作没有）。 */
