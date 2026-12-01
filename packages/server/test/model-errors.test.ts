@@ -2,6 +2,13 @@ import "./setup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classifyModelError, isRecoverableModelError, reasoningParameterError } from "../src/model-errors.ts";
+import { reasoningParameterError as sharedReasoningParameterError } from "@pi-assistant/shared";
+
+test("思考参数提示由共享层唯一实现，服务端原样重导出", () => {
+ assert.equal(reasoningParameterError, sharedReasoningParameterError);
+ assert.match(sharedReasoningParameterError("Unsupported parameter: reasoning_effort")!, /关闭思考或调整思考档位/);
+ assert.equal(sharedReasoningParameterError(null), null);
+});
 
 test("可恢复的模型故障：限流 / 服务不可用 / 模型不存在 / 鉴权不通 / 超时", () => {
 	assert.equal(classifyModelError("429 Too Many Requests")?.kind, "rate_limit");

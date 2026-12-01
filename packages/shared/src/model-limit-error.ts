@@ -21,6 +21,13 @@ export function limitResetHint(raw: string): string {
 	return "";
 }
 
+/** 参数拒绝不能通过换模型绕过；提示用户修正当前渠道设置。 */
+export function reasoningParameterError(message?: string | null): string | null {
+ const text = message ?? "";
+ return /reasoning(?:[_ .-]effort)?|thinking(?:[_ .-](?:level|budget))?/i.test(text) && /unsupported|not supported|invalid|unknown|not allowed|not permitted|unrecognized|不支持|无效|拒绝/i.test(text)
+  ? "中转渠道不接受当前思考参数，请前往设置→模型与渠道，关闭思考或调整思考档位。" : null;
+}
+
 /** 是额度 / 限流 / 冷却就返回一句中文，否则 null（交给其它分类） */
 export function modelLimitText(raw: string): string | null {
 	if (!raw) return null;
