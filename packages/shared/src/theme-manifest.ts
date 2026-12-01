@@ -1,52 +1,44 @@
-/**
- * Pi Assistant 自有「外观主题」Typed ThemeManifest v1（前后端共用）。
- *
- * 用途：让用户 / AI 生成一套外观主题。**不是** Pi SDK 的 TUI theme；不改 SDK / node_modules。
- * 这份 schema 放在 shared，是因为网页端（解析 / 应用 / 预览）与后端 `theme_draft` 工具
- * （校验 AI 产出）必须用同一套白名单与 fail-closed 规则，避免两边漂移。
- *
- * 安全边界（v1 冻结，不扩 scope）：
- * - 只接受**白名单 CSS 变量**；出现未知 `--x` 一律报错（不静默丢弃、不注入）。
- * - 颜色只允许 hex / rgb()/rgba()/hsl()/hsla() / transparent；尺寸只允许 px/rem 且限范围；
- *   字体只允许字体名列表字符集。任何值里出现 `url(`、`\`、`;`、`{}`、`<>`、`@`、换行都拒绝。
- * - 装饰只允许 enum（纹理 / 边角 / 阴影 / 背景），由内置 CSS 映射，不接受自由字符串。
- * - 不允许任意 JS、远程 CSS、`@import`、`url()` 追踪、读取本地文件、HTML 注入。
- * - 坏值 fail-closed：拒绝整份 manifest，**不 reset 当前主题**，返回可读错误列表。
- * - 对比度低只给 warning，不强制禁止（保留创作自由）。
- *
- * 图片素材：只存**附件 id + 元数据**（mime / 尺寸 / 字节数 / sha256），**绝不写 base64 / 本地绝对路径**。
- * `usage: "reference"` 仅作视觉参考，默认导出**不包含**；`"background" | "decor"` 才是用户显式选定的
- * 主题素材（首版导出仍不打包 zip，见 docs/design/appearance-themes.md）。
+/** 前后端共享的安全主题白名单；整份 fail-closed，对比度只警告。
+ * 禁止自由 CSS/JS/url；图片仅存稳定附件 id，不存路径或 base64。
+ * 不是 Pi SDK TUI theme；设计见 docs/design/appearance-themes.md。
  */
 
 export const THEME_MANIFEST_VERSION = 1 as const;
 
+/** 可直接编辑的黑白起点；不是内置皮肤，不参与继承。 */
+export const THEME_STARTER_TEMPLATE: ThemeManifestV1 = {
+ manifestVersion: 1, id: "starter-template", name: "黑白起点", basedOn: "default",
+ modes: {
+  light: { "--bg": "#ffffff", "--side": "#ffffff", "--panel": "#ffffff", "--card": "#ffffff", "--fg": "#000000", "--mut": "#000000", "--mut2": "#000000", "--line": "#000000", "--line-strong": "#000000", "--hover": "#ffffff", "--active": "#ffffff", "--user-bg": "#000000", "--user-fg": "#ffffff", "--acc": "#000000", "--acc-fg": "#ffffff", "--acc-soft": "#ffffff", "--ok": "#000000", "--warn": "#000000", "--danger": "#000000", "--z-light": "#ffffff", "--z-dark": "#000000" },
+  dark: { "--bg": "#000000", "--side": "#000000", "--panel": "#000000", "--card": "#000000", "--fg": "#ffffff", "--mut": "#ffffff", "--mut2": "#ffffff", "--line": "#ffffff", "--line-strong": "#ffffff", "--hover": "#000000", "--active": "#000000", "--user-bg": "#ffffff", "--user-fg": "#000000", "--acc": "#ffffff", "--acc-fg": "#000000", "--acc-soft": "#000000", "--ok": "#ffffff", "--warn": "#ffffff", "--danger": "#ffffff", "--z-light": "#ffffff", "--z-dark": "#000000" },
+ },
+ decor: { texture: "none", corner: "round", shadow: "none", background: "flat" },
+ createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+export function describeThemeSchema() {
+ return {
+  version: THEME_MANIFEST_VERSION, requiredColors: REQUIRED_COLOR_TOKENS, optionalColors: OPTIONAL_COLOR_TOKENS,
+  optionalSizes: OPTIONAL_SIZE_TOKENS, optionalFonts: OPTIONAL_FONT_TOKENS,
+  decor: { texture: DECOR_TEXTURES, corner: DECOR_CORNERS, shadow: DECOR_SHADOWS, background: DECOR_BACKGROUNDS },
+  motion: { durationMinMs: MOTION_DURATION_MIN_MS, durationMaxMs: MOTION_DURATION_MAX_MS, ease: MOTION_EASE_NAMES, scaleMin: MOTION_SCALE_MIN, scaleMax: MOTION_SCALE_MAX, glow: MOTION_GLOW_LEVELS, style: MOTION_STYLES, defaults: DEFAULT_THEME_MOTION },
+  starterTemplate: structuredClone(THEME_STARTER_TEMPLATE),
+  tokenDescriptions: {
+   "--bg": "页面背景", "--side": "侧栏背景", "--panel": "面板背景", "--card": "卡片背景", "--fg": "正文颜色", "--mut": "次要文字", "--mut2": "弱化文字", "--line": "边框", "--line-strong": "强调边框", "--hover": "悬停背景", "--active": "选中背景", "--user-bg": "用户消息背景", "--user-fg": "用户消息文字", "--acc": "强调色", "--acc-fg": "强调色上的文字", "--acc-soft": "柔和强调背景", "--ok": "成功", "--warn": "警告", "--danger": "危险操作与错误", "--z-light": "明亮混色端点", "--z-dark": "深色混色端点", "--acc2": "辅助强调色", "--live": "实时状态",
+   "--r": "通用圆角", "--r-sm": "小圆角", "--r-bubble": "消息圆角", "--r-tail": "消息尾部圆角", "--r-comp": "输入区圆角", "--r-btn": "按钮圆角", "--r-chip": "标签圆角", "--r-logo": "标志圆角", "--r-av": "头像圆角", "--font": "正文字体", "--display": "标题字体", "--mono": "等宽字体",
+   colors: "只接受十六进制、rgb/rgba/hsl/hsla 或 transparent；禁止任意 CSS、JS、url()", sizes: "0..64px 或 0..4rem/em", fonts: "仅字体名列表，不接受函数或网址", motion: "时长 40..1200ms；缓动枚举或受限 cubic-bezier（x 为 0..1，y 为 -0.5..1.5）；倍率 0.5..2",
+  },
+ };
+}
+
 /** 必需的颜色 token（缺一个就 fail-closed；保证换主题后界面不会出现未定义变量导致白屏 / 透明）。 */
 export const REQUIRED_COLOR_TOKENS = [
-	"--bg",
-	"--side",
-	"--panel",
-	"--card",
-	"--fg",
-	"--mut",
-	"--mut2",
-	"--line",
-	"--line-strong",
-	"--hover",
-	"--active",
-	"--user-bg",
-	"--user-fg",
-	"--acc",
-	"--acc-fg",
-	"--acc-soft",
-	"--ok",
-	"--warn",
-	"--z-light",
-	"--z-dark",
+ "--bg", "--side", "--panel", "--card", "--fg", "--mut", "--mut2", "--line", "--line-strong", "--hover", "--active",
+ "--user-bg", "--user-fg", "--acc", "--acc-fg", "--acc-soft", "--ok", "--warn", "--z-light", "--z-dark",
 ] as const;
 
 /** 可选颜色 token（缺省由引擎补内置中性值）。 */
-export const OPTIONAL_COLOR_TOKENS = ["--acc2", "--live"] as const;
+export const OPTIONAL_COLOR_TOKENS = ["--acc2", "--live", "--danger"] as const;
 
 /** 可选尺寸 token（px / rem，限范围）。 */
 export const OPTIONAL_SIZE_TOKENS = ["--r", "--r-sm", "--r-bubble", "--r-tail", "--r-comp", "--r-btn", "--r-chip", "--r-logo", "--r-av"] as const;
@@ -67,14 +59,7 @@ export type DecorCorner = (typeof DECOR_CORNERS)[number];
 export type DecorShadow = (typeof DECOR_SHADOWS)[number];
 export type DecorBackground = (typeof DECOR_BACKGROUNDS)[number];
 
-/* ------------------------------------------------------------------ *
- * 动效 token（v1 增量，可选；模式无关：light / dark 共用一套）
- *
- * 设计原则：**有界 typed token**，不是任意 CSS。时长限范围、缓动只允许枚举名或受限
- * cubic-bezier()，其余 enum；引擎把它们编译成 `--pa-dur-*` / `--pa-ease-*`（公共控件已有）
- * 与 `--mo-scale` / `--mo-glow` / `--mo-style`（七档滑块等组件消费）。
- * 老 v1 主题（没有 motion）继续合法：引擎补内置默认，不丢 / 不覆盖。
- * ------------------------------------------------------------------ */
+/** 有界动效 token；light/dark 共用，旧主题缺省由引擎补默认。 */
 
 /** 允许的时长范围（毫秒）。太短看不见、太长拖慢交互。 */
 export const MOTION_DURATION_MIN_MS = 40;
@@ -97,14 +82,8 @@ export type MotionStyle = (typeof MOTION_STYLES)[number];
 
 /** 缓动枚举名 → CSS 值（引擎映射；cubic-bezier 只作内置常量，不接受任意字符串）。 */
 export const MOTION_EASE_CSS: Record<MotionEaseName, string> = {
-	linear: "linear",
-	ease: "ease",
-	"ease-in": "ease-in",
-	"ease-out": "ease-out",
-	"ease-in-out": "ease-in-out",
-	standard: "cubic-bezier(.2,.8,.2,1)",
-	emphasized: "cubic-bezier(.22,1,.36,1)",
-	"spring-soft": "cubic-bezier(.2,.9,.3,1.35)",
+ linear: "linear", ease: "ease", "ease-in": "ease-in", "ease-out": "ease-out", "ease-in-out": "ease-in-out",
+ standard: "cubic-bezier(.2,.8,.2,1)", emphasized: "cubic-bezier(.22,1,.36,1)", "spring-soft": "cubic-bezier(.2,.9,.3,1.35)",
 };
 
 /** 光晕枚举 → `--mo-glow` 数字。 */
@@ -112,33 +91,16 @@ export const MOTION_GLOW_VALUE: Record<MotionGlow, string> = { none: "0", subtle
 
 /** 主题动效段（顶层，模式无关）。全部可选；缺省由引擎补内置默认。 */
 export interface ThemeMotion {
-	/** 时长（`ms` / `s`，40..1200ms）：fast=即时反馈、base=常规、slow=折叠 / 展开。 */
-	durationFast?: string;
-	duration?: string;
-	durationSlow?: string;
-	/** 缓动：枚举名（`MOTION_EASE_NAMES`）或受限 `cubic-bezier(a,b,c,d)`。 */
-	easeOut?: string;
-	easeExpand?: string;
-	easeSpring?: string;
-	/** 时长倍率（0.5..2）→ `--mo-scale`，供七档滑块等按主题整体缩放。 */
-	scale?: number;
-	/** 光晕强度 → `--mo-glow`。 */
-	glow?: MotionGlow;
-	/** 过渡风格 → `--mo-style`。 */
-	style?: MotionStyle;
+ durationFast?: string; duration?: string; durationSlow?: string;
+ easeOut?: string; easeExpand?: string; easeSpring?: string;
+ scale?: number; glow?: MotionGlow; style?: MotionStyle;
 }
 
 /** 引擎 / 文档使用的内置默认动效（与 `base.css` 的 `html{}` 默认值一致）。 */
 export const DEFAULT_THEME_MOTION: Required<ThemeMotion> = {
-	durationFast: ".12s",
-	duration: ".18s",
-	durationSlow: ".26s",
-	easeOut: "cubic-bezier(.2,.8,.2,1)",
-	easeExpand: "cubic-bezier(.22,1,.36,1)",
-	easeSpring: "cubic-bezier(.2,.9,.3,1.35)",
-	scale: 1,
-	glow: "normal",
-	style: "smooth",
+ durationFast: ".12s", duration: ".18s", durationSlow: ".26s",
+ easeOut: "cubic-bezier(.2,.8,.2,1)", easeExpand: "cubic-bezier(.22,1,.36,1)", easeSpring: "cubic-bezier(.2,.9,.3,1.35)",
+ scale: 1, glow: "normal", style: "smooth",
 };
 
 /** 图片素材用途：reference 只作参考（默认导出不含）；background / decor 是用户显式选定的主题素材。 */
@@ -146,56 +108,29 @@ export const THEME_IMAGE_USAGES = ["reference", "background", "decor"] as const;
 export type ThemeImageUsage = (typeof THEME_IMAGE_USAGES)[number];
 
 export const MANIFEST_LIMITS = {
-	nameMax: 24,
-	authorMax: 32,
-	altMax: 80,
-	imagesMax: 6,
-	imageBytesMax: 8 * 1024 * 1024,
-	imagePixelsMax: 4096 * 4096,
-	idMax: 64,
-	basedOnMax: 64,
+ nameMax: 24, authorMax: 32, altMax: 80, imagesMax: 6,
+ imageBytesMax: 8 * 1024 * 1024, imagePixelsMax: 4096 * 4096, idMax: 64, basedOnMax: 64,
 } as const;
 
 export interface ThemeImageRef {
-	/** 本地上传附件的稳定 id（不是路径、不是 base64）。 */
-	attachmentId: string;
-	/** 用途；缺省按 reference 处理（仅作参考，不导出）。 */
-	usage?: ThemeImageUsage;
-	/** 实际校验过的 MIME（image/png 等）。 */
-	mime: string;
-	width?: number;
-	height?: number;
-	bytes?: number;
-	/** 可选内容指纹，用于去重 / 完整性核对。 */
-	sha256?: string;
-	/** 无障碍文本（用户可改）。 */
-	alt?: string;
+ /** 稳定附件 id；usage 缺省 reference，不导出参考图。 */
+ attachmentId: string; usage?: ThemeImageUsage; mime: string;
+ width?: number; height?: number; bytes?: number; sha256?: string; alt?: string;
 }
 
 export interface ThemeDecor {
-	texture?: DecorTexture;
-	corner?: DecorCorner;
-	shadow?: DecorShadow;
-	background?: DecorBackground;
+ texture?: DecorTexture; corner?: DecorCorner; shadow?: DecorShadow; background?: DecorBackground;
 }
 
 export type ThemeTokenMap = Record<string, string>;
 
 export interface ThemeManifestV1 {
-	manifestVersion: 1;
-	/** 仅作 key，绝不作文件路径。 */
-	id: string;
-	name: string;
-	author?: string;
-	/** 可选：基于哪个内置主题（v1 仅作来源标注与 UI 展示，不做 token 继承）。 */
-	basedOn?: string;
-	modes: { light: ThemeTokenMap; dark: ThemeTokenMap };
-	decor?: ThemeDecor;
-	/** 动效 token（可选，模式无关；旧 v1 主题缺省即内置默认）。 */
-	motion?: ThemeMotion;
-	images?: ThemeImageRef[];
-	createdAt: string;
-	updatedAt: string;
+ manifestVersion: 1; id: string; name: string; author?: string;
+ /** basedOn 仅作来源标注，不继承 token；id 不直接作为路径。 */
+ basedOn?: string;
+ modes: { light: ThemeTokenMap; dark: ThemeTokenMap };
+ decor?: ThemeDecor; motion?: ThemeMotion; images?: ThemeImageRef[];
+ createdAt: string; updatedAt: string;
 }
 
 export interface ThemeError {
@@ -211,9 +146,7 @@ export type ThemeManifestValidation =
 	| { ok: true; manifest: ThemeManifestV1; warnings: string[] }
 	| { ok: false; errors: ThemeError[]; warnings: string[] };
 
-/* ------------------------------------------------------------------ *
- * 值校验（严格、fail-closed）
- * ------------------------------------------------------------------ */
+// 值校验（严格、fail-closed）
 
 const FORBIDDEN_IN_VALUE = /[\\;{}<>@\n\r]|url\s*\(|\/\*/i;
 
@@ -353,7 +286,7 @@ function validateTokenMap(map: unknown, path: string, errors: ThemeError[], warn
 			errors.push(err(tokenPath, "value", "值里含被禁止的字符 / 函数（url、@、;、{}、<>、\\ 等）", "安全的颜色 / 尺寸 / 字体值", v.slice(0, 40)));
 			continue;
 		}
-		if (REQUIRED_COLOR_TOKEN_SET.has(key) || key === "--acc2" || key === "--live") {
+		if (REQUIRED_COLOR_TOKEN_SET.has(key) || (OPTIONAL_COLOR_TOKENS as readonly string[]).includes(key)) {
 			if (!isColor(v)) {
 				errors.push(err(tokenPath, "value", "不是允许的颜色写法", "#rgb/#rrggbb(/#aa) 或 rgb()/rgba()/hsl()/hsla()/transparent", v));
 				continue;
@@ -381,6 +314,7 @@ function validateDecor(decor: unknown, errors: ThemeError[]): ThemeDecor | undef
 		return undefined;
 	}
 	const d = decor as Record<string, unknown>;
+	for (const key of Object.keys(d)) if (!["texture", "corner", "shadow", "background"].includes(key)) errors.push(err(`decor.${key}`, "unknown_token", "未知装饰字段"));
 	const out: ThemeDecor = {};
 	const check = <T extends string>(key: keyof ThemeDecor, allowed: readonly T[]) => {
 		const v = d[key];
@@ -474,9 +408,7 @@ function validateImages(images: unknown, errors: ThemeError[]): ThemeImageRef[] 
 	return out.length ? out : undefined;
 }
 
-/* ------------------------------------------------------------------ *
- * 主校验入口
- * ------------------------------------------------------------------ */
+// 主校验入口
 
 /** 解析并校验一份 manifest（未知输入）。fail-closed：任一错误即返回 ok:false，不产出部分结果。 */
 export function validateThemeManifest(input: unknown): ThemeManifestValidation {
@@ -486,6 +418,7 @@ export function validateThemeManifest(input: unknown): ThemeManifestValidation {
 		return { ok: false, errors: [err("", "type", "manifest 必须是对象", "object", Array.isArray(input) ? "array" : typeof input)], warnings };
 	}
 	const raw = input as Record<string, unknown>;
+	for (const key of Object.keys(raw)) if (!["manifestVersion", "id", "name", "author", "basedOn", "modes", "decor", "motion", "images", "createdAt", "updatedAt"].includes(key)) errors.push(err(key, "unknown_token", "未知主题字段，不接受任意 CSS 或脚本"));
 
 	if (raw.manifestVersion !== THEME_MANIFEST_VERSION) {
 		errors.push(err("manifestVersion", "unsupported", "manifest 版本不支持", String(THEME_MANIFEST_VERSION), String(raw.manifestVersion)));
@@ -556,9 +489,7 @@ export function validateThemeManifest(input: unknown): ThemeManifestValidation {
 	return { ok: true, manifest, warnings };
 }
 
-/* ------------------------------------------------------------------ *
- * 对比度 warning（提示但不禁止）
- * ------------------------------------------------------------------ */
+// 对比度 warning（提示但不禁止）
 
 function parseHex(c: string): [number, number, number] | null {
 	const h = c.trim();
@@ -606,9 +537,7 @@ export function manifestContrastWarnings(manifest: ThemeManifestV1, minRatio = 3
 	return out;
 }
 
-/* ------------------------------------------------------------------ *
- * 图片素材：导出过滤
- * ------------------------------------------------------------------ */
+// 图片素材：导出过滤
 
 /** 参考图（usage 缺省 / reference）不参与导出；只有用户显式选为 background / decor 的才算主题素材。 */
 export function isThemeAsset(ref: ThemeImageRef): boolean {
@@ -625,46 +554,19 @@ export function stripReferenceImages(manifest: ThemeManifestV1): ThemeManifestV1
 	return next;
 }
 
-/* ------------------------------------------------------------------ *
- * AI 草稿对话 DTO（后端 `theme_draft` 工具与前端面板共用的 contract）
- *
- * 说明：图片**只以附件 id + 元数据**出现；历史每轮也只带引用，不带 base64。
- * 「仅作参考」的图片只参与**用户显式发起的那一轮** AI 请求。
- * 若当前 agent 模型不支持视觉，后端必须如实返回 `visionUnsupported`，由 UI 提示用户
- * 换支持视觉的模型或仅用文字，**不得偷偷改走别的视觉服务 / 收费模型**。
- * ------------------------------------------------------------------ */
+/** 草稿 DTO：图片只带引用；不支持视觉需明确返回，不得转用其他服务。 */
 
 export interface ThemeDraftRequest {
-	turnId: string;
-	/** 用户这轮的文字要求。 */
-	prompt: string;
-	/** 用户这轮显式附带的参考图（只带引用）。 */
-	images?: ThemeImageRef[];
-	/** 「继续修改」时带上上一版合法 manifest。 */
-	previousManifest?: ThemeManifestV1;
-	/** 走哪个助理 / agent 的模型（后端按当前 agent 模型，不猜模型能力）。 */
-	agentId?: string;
-	/**
-	 * 面板里显式选定的模型（可选）。
-	 * 缺省 = 旧客户端语义：按 agentId 的当前助理模型（未设则默认模型）；
-	 * 传了就必须是**已配置、真实存在**的聊天模型，服务端会校验；
-	 * 无效 / 已删除 / 缺凭据一律明确报错，**不 fallback 到另一个收费模型**。
-	 * 只作用于这一次草稿请求，**不改**助理主模型 / 模型池 / 全局默认。
-	 */
-	model?: ThemeModelRef;
+ turnId: string; prompt: string;
+ /** 本轮显式参考图与上一版合法草稿。 */
+ images?: ThemeImageRef[]; previousManifest?: ThemeManifestV1; agentId?: string;
+ /** 仅本轮选定模型；缺省按助理模型；无效/缺凭据明确报错，不 fallback 或改全局。 */
+ model?: ThemeModelRef;
 }
 
-/**
- * 主题设计这一轮实际使用的模型（provider + canonical id + 展示用短名）。
- */
+/** 实际模型：provider + canonical id 唯一定位；名称仅展示。 */
 export interface ThemeModelRef {
-	/** 模型服务 id（canonical，和模型 id 一起唯一定位；同一 id 在不同渠道是两条）。 */
-	provider: string;
-	id: string;
-	/** 展示用：服务短名（服务端 providerNames；前端只用它显示，不做选择依据）。 */
-	providerName?: string;
-	/** 展示用：模型友好名。 */
-	name?: string;
+ provider: string; id: string; providerName?: string; name?: string;
 }
 
 export type ThemeDraftResult =

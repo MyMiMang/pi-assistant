@@ -44,7 +44,7 @@ const MANIFEST_PARAM = Type.Object({
 	manifestVersion: Type.Literal(THEME_MANIFEST_VERSION),
 	name: Type.String({ description: "主题名（≤24 字，中文短名）" }),
 	author: Type.Optional(Type.String({ description: "作者（一般填“AI 生成”）" })),
-	basedOn: Type.Optional(Type.String({ description: "参考的内置主题 id：glass / warm / pixel / noir（仅作来源标注）" })),
+	basedOn: Type.Optional(Type.String({ description: "参考的内置主题 id：default / glass / warm / pixel / noir（默认 default，仅作来源标注）" })),
 	modes: Type.Object({
 		light: TOKEN_MAP,
 		dark: TOKEN_MAP,

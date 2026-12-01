@@ -1,13 +1,6 @@
-/**
- * 自定义模型服务（中转站 / 第三方 / 本地推理服务），完全走 Pi 自己的 models.json 机制：
- *  - 结构（name / api / baseUrl / headers / models）写入 Pi 的 models.json，由 Pi 解析与校验；
- *  - API Key 不写进 models.json，而是通过 Pi 的通用登录写进加密凭据存储（Pi 的凭据优先级高于 models.json 的 apiKey）；
- *  - 自定义请求头的值同样加密保存，models.json 里只写 `${PIA_H_xxx}`（Pi 原生的环境变量插值），
- *    启动时在本进程内注入；沙箱子进程会清掉所有 PIA_* 变量。
- * 支持的 API 类型来自 pi-ai 的 API 注册表，Pi 新增协议后自动可选。
- */
+/** 自定义服务复用 Pi models.json；密钥走凭据存储，请求头以 PIA_H_* 环境变量插值。 */
 import { createHash } from "node:crypto";
-import { THINKING_LEVEL_ORDER, isThinkingLevel } from "@pi-assistant/shared";
+import { isThinkingLevel } from "@pi-assistant/shared";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { getApiProviders } from "@earendil-works/pi-ai/compat";
 import type { ClassifierChatModel, ClassifierDeclaration, PiModels } from "./index.ts";
@@ -17,7 +10,7 @@ import { localModelHint } from "../local-models.ts";
 import { modelDb } from "../model-db.ts";
 import { AUTO_API, effectiveApi, effectiveBaseUrl, protocolBaseUrl, RELAY_APIS } from "./relay-protocols.ts";
 import { detectLimits, knownReasoning, knownThinkingLevelMap, knownVision, type LimitsSource, providerHint, resolveLimits } from "./model-limits.ts";
-import { cleanEndpoint, effectiveRelayModel, matchingEvidence, scopedProtocol, validScope, type CapabilityScope, type ModelListEvidence } from "./relay-capabilities.ts";
+import { cleanEndpoint, effectiveRelayModel, piThinkingMap, patchModels, matchingEvidence, scopedProtocol, validScope, type CapabilityScope, type ModelListEvidence } from "./relay-capabilities.ts";
 import { directoryEffort } from "./relay-directory-effort.ts";
 
 export interface CustomModel {
@@ -51,7 +44,7 @@ export interface CustomModel {
 	/** 该模型作为 classifier 的协议：来自对端元数据（api / protocol 字段）或 Pi 官方目录同 id 匹配。 */
 	classifierProtocol?: string;
 }
-export interface FetchedModel extends Pick<CustomModel, "reasoningAuto" | "thinkingLevelMap" | "thinkingLevelSource" | "listEvidence" | "input"> {
+export interface FetchedModel extends Pick<CustomModel, "reasoningAuto" | "thinkingLevelMap" | "thinkingLevelSource" | "listEvidence" | "input" | "inputAuto"> {
 	id: string;
 	reasoning?: boolean;
 	contextWindow: number;
@@ -208,18 +201,28 @@ export class CustomProviders {
 		return this.store.loadMeta().some((m) => m.id === id);
 	}
 
-	/** 识图手动设置同步 Pi，其余能力标签留在元数据。 */
 	async setModelCapabilities(id: string, modelId: string, capabilities: ModelCapability[]): Promise<CustomProviderMeta> {
+		return this.patchModels(id, { updates: [{ id: modelId, capabilities, vision: capabilities.includes("vision") }] });
+	}
+	async patchModels(id: string, body: unknown): Promise<CustomProviderMeta> {
 		const metas = this.store.loadMeta();
 		const meta = metas.find((m) => m.id === id);
 		if (!meta) throw new Error("自定义服务不存在");
-		if (!meta.models.some((m) => m.id === modelId)) throw new Error("模型不存在");
-		const next: CustomProviderMeta = { ...meta, models: meta.models.map((m) => (m.id === modelId ? { ...m, capabilities, ...(scopedProtocol(effectiveApi(meta, m)) ? { visionOverride: capabilities.includes("vision") } : {}) } : m)) };
+		const rows = patchModels(meta, body);
+		const next: CustomProviderMeta = { ...meta, models: rows.map((m) => meta.models.includes(m) ? m : this.withLimits(m, undefined, meta.baseUrl, effectiveApi(meta, m))) };
+		const err = this.validate(next); if (err) throw new Error(err);
 		next.discoveredClassifiers = this.discoverClassifiers(next);
-		this.store.saveMeta(metas.map((m) => (m.id === id ? next : m)));
 		const cfg = this.readFile();
 		const p = cfg.providers?.[id];
-		if (p) { (p as { models?: unknown }).models = piModels(next); this.writeFile(cfg); await this.models.reloadConfig(); }
+		if (!p) throw new Error("渠道配置不存在，请重新保存渠道");
+		const previous = structuredClone(cfg);
+		(p as { models?: unknown }).models = piModels(next);
+		try {
+			this.writeFile(cfg); this.store.saveMeta(metas.map((m) => m.id === id ? next : m));
+			await this.models.reloadConfig();
+		} catch (error) {
+			this.writeFile(previous); this.store.saveMeta(metas); await this.models.reloadConfig(); throw error;
+		}
 		this.reapplyClassifiers();
 		return next;
 	}
@@ -244,13 +247,7 @@ export class CustomProviders {
 		return out;
 	}
 
-	/**
-	 * 按**可靠来源**自动识别一个服务的 classifier，不靠名字或付费探测：
-	 *  - 对端 `/models` 明确给出 type/api/capabilities=classifier（`detectedType` / `classifierProtocol`）；
-	 *  - 用户把模型显式标为 classifier 能力；
-	 *  - 模型 id 与 Pi 官方目录里的 canonical classifier **完全相同**（协议一并取自官方目录）。
-	 * 协议无法确定的一律不产出（宁可不注册，也不向未知端点乱发可调用请求）。
-	 */
+	/** classifier 仅接受目录明确协议、用户声明或官方完全同名；未知协议 fail-closed，不探测。 */
 	discoverClassifiers(meta: Pick<CustomProviderMeta, "models" | "classifiers">): ClassifierDeclaration[] {
 		const canonical = this.canonicalClassifierProtocols();
 		const declaredIds = new Set(normalizeClassifiers(meta.classifiers).map((c) => c.modelId));
@@ -467,14 +464,10 @@ export class CustomProviders {
 		const builtin = [...piCatalog, ...modelDb()];
 		const l = resolveLimits(m, detected, builtin, providerHint(baseUrl));
 		const out: CustomModel = { ...m, contextWindow: l.contextWindow, maxTokens: l.maxTokens, limitsSource: l.source };
-		if (api && scopedProtocol(api)) {
-			if (out.reasoning === false && !out.reasoningAuto && out.thinkingLevelSource === "user") { delete out.thinkingLevelMap; delete out.thinkingLevelSource; }
-			return out;
-		}
 		// 是否识图：用户没指定 input 时按 models.dev 判断，参数库还没收录的新模型再看 Pi 内置目录（支持图片的模型 Pi 才会把图片发过去）
 		if (!m.input || m.inputAuto) {
 			const v = knownVision(m.id, modelDb()) ?? knownVision(m.id, piCatalog.map((x) => ({ ...x, vision: x.input.includes("image") })));
-			if (v) Object.assign(out, { input: ["text", "image"], inputAuto: true });
+			if (v !== undefined) Object.assign(out, { input: v ? ["text", "image"] : ["text"], inputAuto: true });
 			else (delete out.input, delete out.inputAuto);
 		}
 		if (m.reasoning === undefined || m.reasoningAuto) {
@@ -484,10 +477,14 @@ export class CustomProviders {
 		}
 		// 显式用户映射优先；未声明的档位全部禁用，避免 SDK 默认候选意外扩展子集。
 		if (out.reasoning && m.thinkingLevelSource === "user" && m.thinkingLevelMap) {
-			out.thinkingLevelMap = Object.fromEntries(THINKING_LEVEL_ORDER.map((level) => [level, m.thinkingLevelMap![level]?.trim() || null]));
+			out.thinkingLevelMap = { ...m.thinkingLevelMap };
 		} else {
 			const known = out.reasoning ? knownThinkingLevelMap(m.id, builtin, api) : undefined;
-			if (known) Object.assign(out, { thinkingLevelMap: known.map, thinkingLevelSource: known.source });
+			if (known) {
+				const map = { ...known.map }; // Translate SDK off semantics into the capability contract.
+				if (map.off === null) delete map.off; else if (map.off === undefined) map.off = null;
+				Object.assign(out, { thinkingLevelMap: map, thinkingLevelSource: known.source });
+			} else if (out.reasoning) Object.assign(out, { thinkingLevelMap: { off: null, low: "low", medium: "medium", high: "high" }, thinkingLevelSource: "默认预设" });
 			else (delete out.thinkingLevelMap, delete out.thinkingLevelSource);
 		}
 		return out;
@@ -573,7 +570,7 @@ export class CustomProviders {
 				base,
 				o.api,
 			);
-			seen.set(id, { id, listEvidence: m.listEvidence, input: m.input, ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}), ...(m.reasoningAuto ? { reasoningAuto: true } : {}), ...(m.thinkingLevelMap ? { thinkingLevelMap: m.thinkingLevelMap, thinkingLevelSource: m.thinkingLevelSource } : {}), contextWindow: m.contextWindow!, maxTokens: m.maxTokens!, limitsSource: m.limitsSource!, ...(m.detectedType ? { detectedType: m.detectedType } : {}), ...(m.classifierProtocol ? { classifierProtocol: m.classifierProtocol } : {}) });
+			seen.set(id, { id, listEvidence: m.listEvidence, input: m.input, inputAuto: m.inputAuto, ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}), ...(m.reasoningAuto ? { reasoningAuto: true } : {}), ...(m.thinkingLevelMap ? { thinkingLevelMap: m.thinkingLevelMap, thinkingLevelSource: m.thinkingLevelSource } : {}), contextWindow: m.contextWindow!, maxTokens: m.maxTokens!, limitsSource: m.limitsSource!, ...(m.detectedType ? { detectedType: m.detectedType } : {}), ...(m.classifierProtocol ? { classifierProtocol: m.classifierProtocol } : {}) });
 		}
 		if (!seen.size) throw new Error("没有获取到模型，请手动填写");
 		return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id));
@@ -583,7 +580,7 @@ export class CustomProviders {
 /** 把持久化元数据里的 chat 模型映射成注册 classifier 时要一并重建的模型。 */
 function chatModelFromMeta(meta: CustomProviderMeta, model: CustomModel): ClassifierChatModel {
 	const m = effectiveRelayModel(meta, model);
-	return { id: m.id, name: m.name, api: effectiveApi(meta, m), baseUrl: effectiveBaseUrl(meta, m), input: m.input, reasoning: m.reasoning, contextWindow: m.contextWindow, maxTokens: m.maxTokens, thinkingLevelMap: m.reasoning ? m.thinkingLevelMap : undefined };
+	return { id: m.id, name: m.name, api: effectiveApi(meta, m), baseUrl: effectiveBaseUrl(meta, m), input: m.input, reasoning: m.reasoning, contextWindow: m.contextWindow, maxTokens: m.maxTokens, thinkingLevelMap: m.reasoning && m.thinkingLevelMap ? (scopedProtocol(effectiveApi(meta, m)) ? m.thinkingLevelMap : piThinkingMap(m.thinkingLevelMap)) : undefined };
 }
 /** 写进 Pi models.json 的模型列表：自动模式下每个模型带上自己的协议和地址（Pi 支持按模型覆盖 api / baseUrl） */
 function piModels(meta: CustomProviderMeta) {
@@ -596,5 +593,6 @@ function piModels(meta: CustomProviderMeta) {
 function piModel(m: CustomModel & { effectiveCapability?: unknown }) {
 	const { effectiveCapability: _e, listEvidence: _l, visionOverride: _v, api: _api, limitsSource: _s, inputAuto: _a, reasoningAuto: _r, thinkingLevelSource: _t, capabilities: _c, detectedType: _d, classifierProtocol: _p, ...rest } = m;
 	if (!m.reasoning) delete rest.thinkingLevelMap;
+	else if (!m.effectiveCapability && m.thinkingLevelMap) rest.thinkingLevelMap = piThinkingMap(m.thinkingLevelMap);
 	return Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== ""));
 }

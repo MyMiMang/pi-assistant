@@ -2,9 +2,10 @@ import { createToolSearchExtension, type ExtensionAPI, type ExtensionFactory, ty
 import { Type } from "typebox";
 import { setTimeout as delay } from "node:timers/promises";
 
-const packNames = ["browser", "hostpc", "computer", "automation", "skills", "email", "wechat", "image_gen"] as const;
+const packNames = ["browser", "hostpc", "computer", "automation", "skills", "email", "wechat", "image_gen", "themes"] as const;
 type Pack = typeof packNames[number];
 const guides: Record<Pack, string> = {
+ themes: "主题创作：先读 theme_spec，只按用户要求预览、保存或删除；预览不等于应用，禁止任意 CSS/JS/url。",
  browser: "助理浏览器：先读页面结构再操作；页面变化后重读元素编号。提交、上传、付款等照常审批，登录与验证码交用户。",
  hostpc: `用户电脑：操作已授权的窗口或浏览器，不绕过审批。\n先用 list_apps / list_windows 找到准确的 pid 和 window_id，再用 get_window_state(query) 定向读结构；结构不足或必须用坐标时才加截图。同一窗口复读用 since:\"latest\"，element_token 使用当前快照的 <snapshot_id>:N，不猜、不复用旧令牌。\n已知的窗口动作交给 run_steps 成批执行，默认后台送达，不抢前台；遇到拒绝先看原因。只有确需前台且获用户同意时才升级。连续网页/应用操作优先用 hostpc_quick_open / hostpc_quick_steps。\n本机 Chrome / Edge 先用 get_browser_state 绑定窗口；仅在返回需连接或同意时调用 browser_prepare，再重新绑定。binding_quality=exact 且 mutation_allowed=true 才能操作。页面变化后重读 refs；驱动明确建议合成输入时才用 input_route:\"dom_event\"。上传和下载用 browser_set_input_files / browser_download，受原文件范围及审批约束。\n全程用同一 session，完成时 end_session；系统授权弹窗、登录、验证码交用户处理。用户拒绝、暂停或降权后立即停下，不换路径重试。`,
  computer: "助理电脑：未开机先用 computer_open。先读窗口结构再操作；缺少可读结构时再截图核对。提交、上传、付款等照常审批，登录交用户。",
@@ -15,6 +16,7 @@ const guides: Record<Pack, string> = {
  image_gen: "仅按用户要求生成或修改图片；不要在只问文字问题时调用。",
 };
 export function toolPackOf(name: string): Pack | undefined {
+ if (/^theme_(spec|preview|save|delete)$/.test(name)) return "themes";
  if (/^browser_/.test(name)) return "browser";
  if (/^(hostpc_|mcp__hostpc__)/.test(name)) return "hostpc";
  if (/^(computer_|mcp__computer__|request_handoff$)/.test(name)) return "computer";

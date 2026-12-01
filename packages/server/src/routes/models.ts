@@ -4,7 +4,8 @@ import { previewRelayAddition } from "../pi-adapter/relay-add-preview.ts";
 import { effectiveApi, effectiveBaseUrl, guessFromUrl } from "../pi-adapter/relay-protocols.ts";
 import { registryAsrProviders } from "../voice/index.ts";
 import { Hono } from "hono";
-import { modelLimitText } from "@pi-assistant/shared";
+import { modelLimitText, THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
+import { reasoningParameterError } from "../model-errors.ts";
 import { bus } from "../bus.ts";
 import { addClaudeCustomModel, claudeCustomModels, removeClaudeCustomModel } from "../claude-custom-models.ts";
 import { cliServices } from "../cli-services.ts";
@@ -19,7 +20,7 @@ import { localModelHints } from "../local-models.ts";
 import { legacyAgySelection } from "../pi-adapter/cli-models/antigravity.ts";
 import { hasKey as hasImageKey, listProviders as listImageProviders } from "../image-gen/index.ts";
 import { costNote, supportsEdit } from "../image-gen/providers.ts";
-import { supportedApis, MODEL_CAPABILITIES, type CustomProviderInput } from "../pi-adapter/custom-providers.ts";
+import { supportedApis, MODEL_CAPABILITIES, type CustomProviderInput, type CustomProviderMeta } from "../pi-adapter/custom-providers.ts";
 import type { ModelCapability } from "../model-registry.ts";
 import { classifierProtocols } from "../pi-adapter/index.ts";
 import { errJson, type Env } from "./common.ts";
@@ -42,7 +43,29 @@ const registryJson = () => {
 	};
 };
 
+const providerView = (p: CustomProviderMeta) => ({ ...p, models: p.models.map((m) => ({ ...m, effectiveCapability: effectiveRelayModel(p, m).effectiveCapability, apiEffective: effectiveApi(p, m), baseUrlEffective: effectiveBaseUrl(p, m) })) });
+const CUSTOM_PRESETS = [
+ ["deepseek", "DeepSeek", "DeepSeek 官方模型", "https://api.deepseek.com"],
+ ["openrouter", "OpenRouter", "多厂商模型聚合", "https://openrouter.ai/api/v1"],
+ ["siliconflow", "SiliconFlow", "硅基流动模型服务", "https://api.siliconflow.cn/v1"],
+ ["glm", "GLM", "智谱 GLM 模型", "https://open.bigmodel.cn/api/paas/v4"],
+ ["kimi", "Kimi", "月之暗面模型服务", "https://api.moonshot.cn/v1"],
+ ["dashscope", "DashScope", "阿里云百炼兼容接口", "https://dashscope.aliyuncs.com/compatible-mode/v1"],
+ ["volcengine", "火山", "火山方舟模型服务", "https://ark.cn-beijing.volces.com/api/v3"],
+ ["minimax", "MiniMax", "MiniMax 模型服务", "https://api.minimaxi.com/v1"],
+ ["ollama", "Ollama", "本机 Ollama 服务", "http://localhost:11434/v1"],
+ ["lm-studio", "LM Studio", "本机 LM Studio 服务", "http://localhost:1234/v1"],
+].map(([id, name, description, baseUrl], i) => ({ id, name, description, api: "openai-completions", baseUrl, ...(i >= 8 ? { noKey: true } : {}), category: i >= 8 ? "local" : "popular" }));
+
 export function mountModelRoutes(app: Hono<Env>) {
+ app.get("/api/models/custom/presets", (c) => c.json({ presets: CUSTOM_PRESETS }));
+ app.patch("/api/models/custom/:id/models", async (c) => {
+  try {
+   const saved = await customProviders.patchModels(c.req.param("id"), await c.req.json());
+   bus.emit({ type: "settings.changed" });
+   return c.json({ provider: providerView(saved) });
+  } catch (e) { return errJson(c, e); }
+ });
 	// 本机命令行渠道（Claude Code / Codex）：检测 + 重新检测（装好后就地注册渠道，不用重启服务）；只读本机状态，不读凭证
 	for (const svc of cliServices) {
 		for (const [action, run] of Object.entries(svc.actions ?? {})) {
@@ -80,7 +103,7 @@ export function mountModelRoutes(app: Hono<Env>) {
 	});
 	// 自定义模型服务（中转站 / 第三方 / 本地），写入 Pi 的 models.json
 	// 每个模型附上实际协议 / 地址（自动模式按模型识别），界面直接显示，不在前端再猜一遍
-	app.get("/api/models/custom", (c) => c.json({ providers: customProviders.list().map((p) => ({ ...p, models: p.models.map((m) => ({ ...m, effectiveCapability: effectiveRelayModel(p, m).effectiveCapability, apiEffective: effectiveApi(p, m), baseUrlEffective: effectiveBaseUrl(p, m) })), references: providerReferences(p.id) })), apis: supportedApis(), classifierProtocols: classifierProtocols() }));
+	app.get("/api/models/custom", (c) => c.json({ providers: customProviders.list().map((p) => ({ ...providerView(p), references: providerReferences(p.id) })), apis: supportedApis(), classifierProtocols: classifierProtocols() }));
 	// 新建时从地址猜接口格式和名称（只是预填）
 	app.get("/api/models/custom/guess", (c) => c.json(guessFromUrl(c.req.query("url") ?? "")));
 	app.post("/api/models/custom", async (c) => {
@@ -138,7 +161,7 @@ export function mountModelRoutes(app: Hono<Env>) {
 		return c.json(models.listModels(c.req.query("provider") || undefined).map((m) => {
 			const meta = custom.get(JSON.stringify([m.provider, m.id]));
 			const capability = meta?.effectiveCapability;
-			return { ...withProviderName(m, names), ...(meta ? { reasoning: meta.reasoning, thinkingLevelSource: capability ? capability.levelsSource : meta.thinkingLevelSource } : {}), ...(capability ? { effectiveCapability: capability, thinking: m.thinking.filter((level) => capability.reasoning === true && typeof capability.levels?.[level] === "string") } : {}), fast: fastCapability(m.api, m.provider) };
+			return { ...withProviderName(m, names), ...(meta ? { reasoning: meta.reasoning, thinkingLevelSource: capability ? capability.levelsSource : meta.thinkingLevelSource } : {}), ...(capability ? { effectiveCapability: capability, thinking: THINKING_LEVEL_ORDER.filter((level) => capability.reasoning === true && (typeof capability.levels?.[level] === "string" || (level === "off" && capability.levels?.off === null))) } : {}), fast: fastCapability(m.api, m.provider) };
 		}));
 	});
 	app.get("/api/models/registry", (c) => c.json(registryJson()));
@@ -187,7 +210,7 @@ export function mountModelRoutes(app: Hono<Env>) {
 		const b = await c.req.json<{ provider: string; model: string }>();
 		const r = await models.test(b.provider, b.model);
 		// 额度 / 限流 / 冷却：给一句带恢复时间的中文，原文放 detail（界面 ? 提示里看）
-		const friendly = r.ok ? null : modelLimitText(r.message);
+		const friendly = r.ok ? null : reasoningParameterError(r.message) ?? modelLimitText(r.message);
 		return c.json(friendly ? { ok: false, message: friendly, detail: r.message } : r);
 	});
 	// 识图模型（legacy，已废弃）：图片现在只跟随当前对话模型，这里仅保留只读兼容旧界面，不再影响路由。
