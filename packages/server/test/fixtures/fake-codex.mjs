@@ -135,6 +135,7 @@ async function runTurn(threadId, turnId, input) {
 const handlers = {
 	initialize: () => ({ userAgent: "fake/0.161.0", codexHome: "/tmp/fake", platformFamily: "unix", platformOs: "macos" }),
 	"config/read": () => ({ config: { model: "x", ...(mcp.length ? { mcp_servers: Object.fromEntries(mcp.map((n) => [n, { command: "x" }])) } : {}) }, origins: {} }),
+	"account/rateLimits/read": () => ({ ordinaryUsageAllowed: true, rateLimits: { planType: "plus", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 60, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } }),
 	"model/list": () => ({
 		data: [
 			{ id: "gpt-6.1-sol", model: "gpt-6.1-sol", displayName: "GPT-6.1-Sol", hidden: false, isDefault: true, supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"].map((reasoningEffort) => ({ reasoningEffort, description: "" })), inputModalities: ["text", "image"] },

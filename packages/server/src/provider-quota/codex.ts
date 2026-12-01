@@ -13,7 +13,7 @@ export function parseCodexRateLimits(raw: unknown, modelId: string | undefined, 
 		?? entries.find(([id, v]) => id === modelId || object(v).limitId === modelId) : undefined;
 	const limits = object(match?.[1] ?? root.rateLimits);
 	const tier = typeof limits.planType === "string" && TIERS.has(limits.planType) ? limits.planType : undefined;
-	const disabled = limits.ordinaryUsageAllowed === false;
+	const disabled = root.ordinaryUsageAllowed === false || limits.ordinaryUsageAllowed === false;
 	const windows: ProviderQuotaSnapshot["windows"] = [];
 	for (const id of ["primary", "secondary"] as const) {
 		const w = object(limits[id]);
