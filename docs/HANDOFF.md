@@ -3,8 +3,8 @@
 
 ## 当前状态
 - 最新已发布 [beta.93](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.93)（`921e1afe`，0040）：完整摘要先保存、超长只收短已存结果、取消整理确认卡；复用现有检查点、渠道预算和进度卡。check 1984 通过 / 11 跳过 / 0 失败，三项相关浏览器回归通过；[CI](https://github.com/MyMiMang/pi-assistant/actions/runs/46571407390)、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/46571415822)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/46571415850) 同提交通过，13 项公开资产及更新清单核验通过；用户授权通过 App 更新，本机版本已核实。
-- 当前跟进：用户要求总管整体审视 Agent 工作流、上下文和记忆的职责与数据流，形成通用、模块化设计及迁移验收方案，避免零散补丁；先以实际故障和最新代码为依据。beta.92 的旧文件清单有界索引修复继续保留。
-- 现有基线包含 beta.91 的底层架构重构阶段 1–4、暖纸双模式 / 全屏设置、Antigravity 多账号额度与群聊附件修复；设计见决策 [0036](decisions/0036-portable-working-context.md)–[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md)。
+- 当前集成分支 `stage/ux-v2`（待用户确认是否合并 `main` / 打包发布）：已完成三项并行主线合流与隔离验证——① 上下文与记忆重构 Phase 0（统一预算计量、前置准入、有界工作态投影、单卡状态机及中文整理留尾收紧）；② UX v2 外观与模型渠道重构（仅保留纯白/纯黑默认主题、主题库迁服务端持久化与 WS 底部实时预览条、助理主题工具、主题工作台、模型与渠道左右分栏与 2 步向导、思考档位含 `off` 与原子 `PATCH`、折叠高级能力范围与切页保草稿）；③ 聊天界面「上下文圆圈」多渠道额度展示（统一 `/api/quota` 与 `/api/quota/refresh`：Antigravity 与本机 Codex CLI 主动实时查/刷新、`openai-codex` / `anthropic` / `claude-code` 被动捕获最近限额、不支持渠道自动隐藏，并复用到设置页 Codex 卡片）。
+- 现有基线包含 beta.91 的底层架构重构阶段 1–4、全屏设置、Antigravity 多账号额度与群聊附件修复；设计见决策 [0036](decisions/0036-portable-working-context.md)–[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md)。
 - 隔离基准复跑：在仓库根目录用 Node 24 执行 `bash scripts/core-arch-benchmark.sh`。证据在 `artifacts/stage4/`，仅用于本地回归，不代表真实服务的缓存命中、计费或性能。
 
 ## 接手说明
