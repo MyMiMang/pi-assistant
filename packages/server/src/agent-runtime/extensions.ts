@@ -1,7 +1,7 @@
 /** 每个会话挂哪些 Pi 扩展（工具）：沙箱、审批、投递、记忆、技能、主动性、定时、邮箱、浏览器、电脑、图片；以及 MCP / Pi 扩展包。 */
 import { spawnSubagent, listSubagents, getSubagent, hasSubagentCapacity, messageSubagent, stopSubagent, resumeSubagent, restartSubagent, withResumeInfo, type Subagent } from "../subagents.ts";
 import { helperRoomOf, helperScope, helperSteps, peerHelperView, roomHelpers, scopedContext } from "../helper-scope.ts";
-import { listWaits, parseDue, refreshWait, registerWait, cancelWait, WAIT_DEFAULT_INTERVAL_MS } from "../task-waits.ts";
+import { getWait, listWaits, waitView, parseDue, refreshWait, registerWait, cancelWait, WAIT_DEFAULT_INTERVAL_MS } from "../task-waits.ts";
 import { themeTools } from "../themes/agent-tools.ts";
 import { imageExtensions } from "../image-gen/extension.ts";
 import { join } from "node:path";
@@ -167,16 +167,15 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 							const w = registerWait(agentId, conversationId, { subagentId: i.subagentId, githubRun: i.githubRun, dueAt: i.due ? parseDue(i.due) : undefined, checkIntervalMs, reason: i.reason });
 							return { id: w.id, kind: w.target_kind, dueAt: w.due_at, intervalMs: w.check_interval_ms };
 						},
-						list: () =>
-							listWaits(agentId).map((w) => ({ id: w.id, kind: w.target_kind, ref: w.target_ref, status: w.status, reason: w.reason, dueAt: w.due_at, lastCheckedAt: w.last_checked_at, checkCount: w.check_count, firedReason: w.fired_reason, outcome: w.outcome })),
+						list: (query) => listWaits(agentId, query).map(waitView),
+						get: (id) => { const w = getWait(id); return w?.agent_id === agentId ? waitView(w) : undefined; },
 						refresh: async (id) => {
-							const owned = listWaits(agentId).find((w) => w.id === id);
-							if (!owned) throw new Error("等待记录不存在");
+							if (getWait(id)?.agent_id !== agentId) throw new Error("等待记录不存在");
 							const r = await refreshWait(id);
 							const o = r.outcome;
 							return { status: r.wait.status, detail: o ? `${o.state}${o.conclusion ? `/${o.conclusion}` : ""}${o.detail ? `：${o.detail}` : ""}` : "还没有结果", fired: r.fired };
 						},
-						cancel: (id) => (listWaits(agentId).some((w) => w.id === id) ? cancelWait(id) : false),
+						cancel: (id) => (getWait(id)?.agent_id === agentId ? cancelWait(id) : false),
 					}
 					: undefined,
 			}),

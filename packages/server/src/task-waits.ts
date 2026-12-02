@@ -141,14 +141,18 @@ export function setWaitNoteInjector(fn: WaitNoteInjector | null) { noteInjector 
 const waking = new Set<string>();
 
 const changed = (agentId: string) => bus.emit({ type: "task-waits.changed", agentId });
-export const listWaits = (agentId?: string, opts: { status?: WaitStatus } = {}) => {
+export const listWaits = (agentId?: string, opts: { status?: WaitStatus; offset?: number; limit?: number } = {}) => {
+	const offset = opts.offset ?? 0, limit = opts.limit ?? 100;
+	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("等待列表范围无效");
 	const where: string[] = [];
 	const args: (string | number)[] = [];
 	if (agentId) (where.push("agent_id = ?"), args.push(agentId));
 	if (opts.status) (where.push("status = ?"), args.push(opts.status));
-	return db.prepare(`SELECT * FROM task_waits ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 100`).all(...args) as unknown as TaskWait[];
+	return db.prepare(`SELECT * FROM task_waits ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset) as unknown as TaskWait[];
 };
 export const getWait = (id: string) => db.prepare("SELECT * FROM task_waits WHERE id = ?").get(id) as TaskWait | undefined;
+export const waitView = (w: TaskWait) => ({ id: w.id, kind: w.target_kind, ref: w.target_ref, status: w.status, reason: w.reason,
+	dueAt: w.due_at, lastCheckedAt: w.last_checked_at, checkCount: w.check_count, firedReason: w.fired_reason, outcome: w.outcome });
 
 /**
  * 跨机制去重：这个子代理的终态唤醒是否已由一条 task_wait 负责（复用 task_waits 的持久投递状态）。

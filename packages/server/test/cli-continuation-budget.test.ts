@@ -7,6 +7,7 @@ import { estimatedSummaryTokens, inputBudget } from "../src/pi-adapter/compactio
 import { createCliChannel, type CliBackend, type CliLive, type LaunchRequest, type Step } from "../src/pi-adapter/cli-models/channel-core.ts";
 import { EventQueue } from "../src/pi-adapter/cli-models/event-queue.ts";
 import { SyncStore } from "../src/pi-adapter/cli-models/sync-map.ts";
+import { resolveToolResults } from "../src/pi-adapter/cli-models/process-pool.ts";
 
 const model = { id: "fake-cli", api: "fake", provider: "codex", contextWindow: 32_000, maxTokens: 4_000,
  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<Api>;
@@ -75,5 +76,49 @@ for (const mode of ["ordinary", "summary", "oversized"] as const) test(`CLI cont
   if (summary) assert.match(result.errorMessage!, /单次整理请求/);
   if (mode === "oversized") assert.doesNotMatch(result.errorMessage!, /context window exceeded/);
   assert.deepEqual(history, snapshot, "预算与 normalizeContext 不改写原历史");
+ } finally { channel.disposeAll(); }
+});
+
+test("整理后大工具结果走 MCP 回填，不套用用户输入的字符上限，也不重跑工具", async () => {
+ const large = "completed historical task ".repeat(6400);
+ let delivered = "", launches = 0;
+ let steps: Step[] = [
+  { type: "content", ev: { type: "tool_call_start", id: "waits", name: "echo" } },
+  { type: "content", ev: { type: "tool_call_end", id: "waits", name: "echo", args: {} } },
+  { type: "tool_use" },
+ ];
+ const backend: CliBackend<CliLive> = {
+  label: "受限用户入口与 MCP", freshInputMaxChars: 60_000, composite: () => "same",
+  async launch(req) {
+   launches++; const queue = new EventQueue<{ type: string }>(); queue.push({ type: "event" });
+   return { key: req.key, queue, dead: false, offs: [], pendingIds: new Set(), composite: req.composite };
+  },
+  async resume(live, cont, ids, check) {
+   resolveToolResults(new Map(ids.map(id => [id, id])), cont, ids, (_key, result) => {
+    delivered = result.content.flatMap(b => b.type === "text" ? [b.text] : []).join("\n");
+   }, check);
+   live.queue.push({ type: "event" });
+  },
+  abort() {}, step: () => steps, isResumeFailure: () => false,
+ };
+ const channel = createCliChannel(backend, new SyncStore(null));
+ const target = { ...model, contextWindow: 1_048_576 };
+ const options = { sessionId: "large-tool-return", piaContextRecovery: {} };
+ const run = async (messages: Message[]) => {
+  const stream = channel.streamSimple(target, normalizeContext({ messages, tools: [tool] }), options);
+  for await (const _ of stream) { /* drain */ } return stream.result();
+ };
+ try {
+  const history = [user("继续已整理的任务")];
+  const call = await run(history); assert.equal(call.stopReason, "toolUse");
+  steps = [{ type: "finish", reason: "stop" }];
+  const result = await run([...history, call, { role: "toolResult", toolCallId: "waits", toolName: "echo",
+   content: [{ type: "text", text: large }], isError: false, timestamp: 20 }]);
+  assert.equal(result.stopReason, "stop", result.errorMessage ?? "工具结果应能回传");
+  assert.equal(delivered, large, "HTTP MCP 回填保留完整结果");
+  assert.equal(launches, 1, "同一轮续接，不重开或重跑工具");
+  const blocked = await run([user(large)]);
+  assert.equal(blocked.stopReason, "error", "用户输入仍受原字符上限保护");
+  assert.equal(launches, 1);
  } finally { channel.disposeAll(); }
 });

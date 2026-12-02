@@ -1,7 +1,7 @@
 /** The SDK owns the single compaction commit. This hook owns all summary calls. */
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { SessionManager, estimateTokens, convertToLlm, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { SessionManager, estimateTokens, convertToLlm, findCutPoint, type AgentSession, type ExtensionFactory, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens } from "./budget-meter.ts";
 import { channelCapabilities, channelCapacity } from "./channel-capabilities.ts";
 import { planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
@@ -37,6 +37,15 @@ type SummaryOptions = {
 	progress?: (progress: CompactionProgress) => void;
 	usage?: (model: ModelRef, usage: AssistantMessage["usage"]) => void;
 };
+
+const tailLimitFor = (model: Model<string>) => Math.min(20_000, Math.floor(channelCapacity(model).tokenBudget * 0.35));
+/** The SDK preparation and the summary hook must agree on the same persisted tail budget. */
+function planTail(model: Model<string>, entries: readonly ProjectedSessionEntry[], branch: readonly SessionEntry[], firstKeptId: string, systemPrompt: string, tools: unknown) {
+	return planCompactionSlice(entries, firstKeptId, (tail, _moved, kept) => {
+		const details = describeFiles(branch, kept[0].sourceEntry.id);
+		return verifyCompactedContextFit(model, maxSummaryReserve(model, fileAppendix(details).length), tail, systemPrompt, tools);
+	}, tailLimitFor(model), model);
+}
 
 export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactory => pi => {
 	let active: AbortController | undefined;
@@ -90,11 +99,7 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			const activeTools = new Set(pi.getActiveTools?.() ?? []);
 			const tools = (pi.getAllTools?.() ?? []).filter(t => activeTools.has(t.name));
 			const branch = manager.getBranch?.() ?? [];
-			const slice = planCompactionSlice(entries, p.firstKeptEntryId, (tail, _moved, kept) => {
-				const details = describeFiles(branch, kept[0].sourceEntry.id);
-				// Only persisted edits survive the compaction and reopening the session.
-				return verifyCompactedContextFit(model, maxSummaryReserve(model, fileAppendix(details).length), tail, systemPrompt, tools);
-			}, Math.min(20_000, Math.floor(channelCapacity(model).tokenBudget * 0.35)), model);
+			const slice = planTail(model, entries, branch, p.firstKeptEntryId, systemPrompt, tools);
 			if (!slice) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未发送整理请求。");
 			const history = workingMessages([...p.messagesToSummarize, ...p.turnPrefixMessages, ...slice.moved], entries, model.contextWindow, { mode: "compact" });
 			const previous = branch.findLast(e => e.type === "compaction");
@@ -175,12 +180,16 @@ export async function compactSession(s: AgentSession, instructions?: string, ope
 			const boundary = projection.entries.findLastIndex(e => e.sourceEntry.type === "compaction" && e.messages.length > 0);
 			const messages = projection.entries.slice(boundary + 1).flatMap(e => e.messages);
 			const sdkTokens = messages.reduce((sum, message) => sum + estimateTokens(message), 0);
-			const tailLimit = Math.min(20_000, Math.floor(channelCapacity(model).tokenBudget * 0.35));
+			const tailLimit = tailLimitFor(model);
+			const tools = s.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
+			const contextEntries = s.sessionManager.buildContextEntries?.();
+			const cut = contextEntries && findCutPoint(contextEntries, contextEntries.findLastIndex(e => e.type === "compaction") + 1, contextEntries.length, current.keepRecentTokens);
+			const firstKeptId = cut && contextEntries?.[cut.firstKeptEntryIndex]?.id;
+			const oversizedTail = !!firstKeptId && !planTail(model, projection.entries, s.sessionManager.getBranch(), firstKeptId, s.systemPrompt, tools);
 			const hasHistory = messages.filter(m => m.role !== "system").length > 1;
-			if (hasHistory && sdkTokens > 0 && sdkTokens < current.keepRecentTokens
+			if (hasHistory && sdkTokens > 0 && (sdkTokens < current.keepRecentTokens || oversizedTail)
 				&& (options?.trigger === "preflight" || options?.trigger === "overflow"
-					|| estimateContextTokens({ messages: convertToLlm(projection.messages), systemPrompt: s.systemPrompt,
-						tools: s.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }, model) > tailLimit)) {
+					|| oversizedTail || estimateContextTokens({ messages: convertToLlm(projection.messages), systemPrompt: s.systemPrompt, tools }, model) > tailLimit)) {
 				const modelKey = `${model.provider}/${model.id}`;
 				const override = s.settingsManager.getSettings?.().compaction?.modelOverrides?.[modelKey]?.keepRecentTokens;
 				// Update the existing resolution level; restore its effective value even

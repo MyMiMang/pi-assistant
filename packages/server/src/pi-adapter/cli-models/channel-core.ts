@@ -290,11 +290,12 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		if (account === null) return b.fail("error", "Antigravity 当前账号尚未核对，暂不能启动任务。");
 		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
 		if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，未向旧模型发送请求。");
-		const check = (input: CliInput, framing: unknown, allowRecovery = messages.at(-1)?.role === "user", contextTokens?: number) => {
+		const check = (input: CliInput, framing: unknown, { allowRecovery = messages.at(-1)?.role === "user", contextTokens, userInput = true }: { allowRecovery?: boolean; contextTokens?: number; userInput?: boolean } = {}) => {
 			options?.signal?.throwIfAborted();
 			const chars = typeof input === "string" ? input.length : inputChars(input);
 			const measure = intent?.piaContextSummary ? estimatedSummaryTokens : estimatedPayloadTokens;
-			if ((backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || (contextTokens ?? measure(framing)) > inputBudget(model, options?.maxTokens)) {
+			// User-message transport limits do not apply to MCP/RPC tool replies.
+			if ((userInput && backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || (contextTokens ?? measure(framing)) > inputBudget(model, options?.maxTokens)) {
 				// A fresh user input can enter the existing one-shot overflow recovery.
 				// A tool result has already executed: do not turn a blocked return into a retry.
 				const overflow = allowRecovery ? "（context window exceeded）" : "";
@@ -316,7 +317,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				if (protectContinuation) {
 					try {
 						const extra = [...cont.results.values(), ...cont.extras];
-						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools }, false, intent?.piaContextSummary ? undefined : estimateContextTokens({ messages, systemPrompt, tools }, model));
+						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools }, { allowRecovery: false, userInput: false, contextTokens: intent?.piaContextSummary ? undefined : estimateContextTokens({ messages, systemPrompt, tools }, model) });
 					} catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
 				}
 				b.start();
@@ -331,7 +332,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 					if (leadingCliTurnContext(cont.extras)) pendingState.set(existing, () => unknownTurnState);
 					await backend.resume(existing, cont, ids, (input, frame) => {
 						ensureActive();
-						if (protectContinuation) check(input, frame, false);
+						if (protectContinuation) check(input, frame, { allowRecovery: false, userInput: false });
 					});
 				}
 				catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }

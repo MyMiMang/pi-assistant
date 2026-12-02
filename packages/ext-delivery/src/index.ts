@@ -6,6 +6,7 @@
  */
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerWaitList, type WaitListHost } from "./wait-list.ts";
 
 export interface DeliveryHost {
 	deliverFile(path: string, caption?: string): Promise<{ fileId: string; name: string }>;
@@ -20,9 +21,8 @@ export interface DeliveryHost {
 		restart?(id: string, note: string): Promise<boolean>;
 		stop(id: string): Promise<boolean>;
 	};
-	waits?: {
+	waits?: WaitListHost & {
 		register(input: { reason: string; subagentId?: string; githubRun?: { repo: string; runId?: number; branch?: string }; due?: string; checkMinutes?: number }): { id: string; kind: string; dueAt: number | null; intervalMs: number };
-		list(): { id: string; kind: string; ref: string | null; status: string; reason: string; dueAt: number | null; lastCheckedAt: number | null; checkCount: number; firedReason: string | null; outcome: string | null }[];
 		refresh(id: string): Promise<{ status: string; detail: string; fired: boolean }>;
 		cancel(id: string): boolean;
 	};
@@ -101,17 +101,7 @@ export function deliveryExtension(host: DeliveryHost) {
 					return text(`已登记等待（${r.id}，等 ${r.kind}），${when}唤醒你。现在结束这一轮：简短告诉用户在等什么，不要再轮询或等待。`);
 				},
 			});
-			pi.registerTool({
-				name: "task_wait_list",
-				label: "查看等待",
-				description: "查看当前登记的任务等待和最后检查时间（用户问“现在怎么样了”时可以先看，再决定要不要刷新）。",
-				parameters: Type.Object({}),
-				annotations: { readOnlyHint: true },
-				async execute() {
-					const l = w.list();
-					return text(l.length ? l.map((x) => `- ${x.id} · ${x.status} · 等 ${x.kind}${x.ref ? ` ${x.ref}` : ""} · 最后检查 ${x.lastCheckedAt ? new Date(x.lastCheckedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "—"}（已查 ${x.checkCount} 次）${x.firedReason ? ` · 结果：${x.firedReason}` : ""} · ${x.reason}`).join("\n") : "没有登记中的等待。");
-				},
-			});
+			registerWaitList(pi, w);
 			pi.registerTool({
 				name: "task_wait_check",
 				label: "立即检查等待",

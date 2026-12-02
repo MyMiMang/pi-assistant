@@ -33,7 +33,7 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 			sessionId: s.sessionId, piaSandbox: sessionCodexSandbox(s), piaCompactionEntry: s.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id,
 		}) : undefined;
 		return (cli?.tokens ?? estimateContextTokens(frame, model)) > tokenBudget
-			|| (Number.isFinite(charBudget) && (cli?.chars ?? inputChars(renderFreshInput(messages))) > charBudget);
+			|| (cli?.mode !== "continuation" && Number.isFinite(charBudget) && (cli?.chars ?? inputChars(renderFreshInput(messages))) > charBudget);
 	};
 	if (!overBudget()) return !cancelled();
 	return compactSession(s, undefined, undefined, { trigger: "preflight" }).then(

@@ -22,6 +22,7 @@ import { createPiSession, defineTool, disposeSession, lastAssistantText, PiModel
 import type { Env } from "../src/routes/common.ts";
 import { mountToolBridgeRoutes } from "../src/routes/tool-bridge.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { setActiveAgyRtAccount } from "../src/cli-agents/agy-account-journal.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-agy.mjs");
 const dataDir = mkdtempSync(join(tmpdir(), "pia-agy-session-"));
@@ -60,7 +61,7 @@ test("渠道注册后：每个家族一项，思考档位按 agy 的档位，没
 	assert.deepEqual(list[2].thinking, ["medium"], "单档仅公布目录确认的 medium，不冒充 off");
 });
 
-async function createAgyTestSession(id: string, ran: string[]) {
+async function createAgyTestSession(id: string, ran: string[], toolResult?: string) {
 	const ws = join(config.workspaceRoot, id);
 	mkdirSync(ws, { recursive: true });
 	const echo = defineTool({
@@ -70,7 +71,7 @@ async function createAgyTestSession(id: string, ran: string[]) {
 		parameters: Type.Object({ text: Type.String() }),
 		execute: async (_id, params) => {
 			ran.push(params.text);
-			return { content: [{ type: "text", text: `ECHO:${params.text}` }], details: {} };
+			return { content: [{ type: "text", text: toolResult ?? `ECHO:${params.text}` }], details: {} };
 		},
 	});
 	return createPiSession({
@@ -132,6 +133,32 @@ test("连续四轮 18000 中文字符热续用不误判 fresh 或吞消息", { t
 		assert.equal(compactions, 0);
 		assert.equal(session.sessionManager.getBranch().filter(e => e.type === "compaction").length, 0);
 	} finally { unsubscribe(); await disposeSession(session); }
+});
+
+test("切账号及已保存摘要后，超过用户入口字符数的工具结果经真实 MCP 完整回填", { timeout: 60000 }, async () => {
+	const large = "completed historical task ".repeat(6400).trimEnd(), ran: string[] = [];
+	setActiveAgyRtAccount({ subject: "synthetic-before", email: "before@example.invalid" });
+	setScenario("meta");
+	const session = await createAgyTestSession("agy-account-tool-return", ran, large);
+	try {
+		await promptSession(session, "账号 A 已完成的前序任务");
+		const first = channel.store.get(session.sessionId)?.claudeSessionId;
+		assert.ok(first);
+		const entry = session.sessionManager.getBranch().find(e => e.type === "message" && e.message.role === "user")!;
+		session.sessionManager.appendCompaction("前序任务已完成，继续核验当前任务。", entry.id, 100_000);
+		session.refreshContext();
+		setActiveAgyRtAccount({ subject: "synthetic-after", email: "after@example.invalid" });
+		setScenario("one-tool");
+		await promptSession(session, "切账号后继续");
+		assert.deepEqual(ran, ["hi"], "工具只执行一次");
+		assert.equal(lastAssistantText(session), `got:${large}`, "MCP 实际收到完整结果并继续回复");
+		assert.equal(session.sessionManager.getBranch().filter(e => e.type === "compaction").length, 1, "保留原摘要，没有追加模型整理");
+		setScenario("meta");
+		await promptSession(session, "继续新账号的同一对话");
+		const second = JSON.parse(lastAssistantText(session));
+		assert.notEqual(channel.store.get(session.sessionId)?.claudeSessionId, first, "账号隔离，不串用旧账号会话");
+		assert.equal(second.seq, 2, "新账号线程后续仍可增量续接");
+	} finally { await disposeSession(session); channel.disposeAll(); setActiveAgyRtAccount(null); }
 });
 
 async function checkUsage(id: string, scenarios: string[], expected: number[], restartAfter?: number, expectedText?: string[]) {

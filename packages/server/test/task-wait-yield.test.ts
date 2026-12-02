@@ -49,6 +49,7 @@ test("task_wait 后会话自然结束（settle），等待期零模型调用", a
 							return { id: w.id, kind: w.target_kind, dueAt: w.due_at, intervalMs: w.check_interval_ms };
 						},
 						list: () => [],
+						get: () => undefined,
 						refresh: async () => ({ status: "waiting", detail: "还没结果", fired: false }),
 						cancel: () => false,
 					},

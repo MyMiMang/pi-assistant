@@ -84,6 +84,14 @@ test("软上限推进完成尾轮时也不拆跨切点工具配对", () => {
  assert.equal(plan?.firstKeptEntryId,"end"); assert.ok(plan?.moved.includes(call.messages[0])); assert.ok(plan?.moved.includes(result.messages[0]));
 });
 
+test("整理状态和上下文编辑等空投影记录不遮住已经完成的尾轮", () => {
+ const entries = [entry("u",user("x".repeat(62_000))),entry("done",assistant([{type:"text",text:"已完成，待验收"}]))];
+ entries.push({sourceEntry:{type:"custom",id:"meta",parentId:"done",timestamp:"2026-12-03T00:00:00Z",customType:"status",data:{}},messages:[]});
+ const plan = planCompactionSlice(entries,"u",tail=>verifyCompactedContextFit(agy,"工作摘要",tail,"",[]),20_000);
+ assert.equal(plan?.firstKeptEntryId,"done");
+ assert.deepEqual(plan?.moved,entries[0].messages);
+});
+
 test("AGY 容量包含每张图片占位及块间换行", () => {
  const images = Array.from({length:10}, () => ({type:"image" as const,mimeType:"image/png",data:"AA=="}));
  const fit = (n: number) => verifyCompactedContextFit({...agy,contextWindow:1_000_000},"交接",[{role:"user",timestamp:1,content:[{type:"text",text:"x".repeat(n)},...images]}],"",[]);

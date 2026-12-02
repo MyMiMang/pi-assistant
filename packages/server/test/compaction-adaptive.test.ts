@@ -26,7 +26,8 @@ function prepareCompaction(entries: SessionEntry[], settings: ReturnType<Setting
 
 // Real public managers + public SDK cut-point/commit; only session orchestration and
 // provider transport are fixtures, so there is no network or persisted settings.
-function fixture(mode: "success" | "failure" | "cancel" = "success", initial = { compaction: { keepRecentTokens: 20_000, reserveTokens: 1000 } }) {
+function fixture(mode: "success" | "failure" | "cancel" = "success", initial = { compaction: { keepRecentTokens: 20_000, reserveTokens: 1000 } }, target = model) {
+	const model = target;
 	const manager = SessionManager.inMemory();
 	const settings = SettingsManager.inMemory(initial);
 	const controller = new AbortController();
@@ -117,4 +118,28 @@ test("常规大历史不改阈值；单条超大输入无先前历史不伪造�
 	const empty = fixture();
 	await assert.rejects(Promise.resolve(admitTurn(empty.session, { text: "中".repeat(30_000) }, () => false)), /无法继续整理/);
 	assert.equal(empty.requests(), 0);
+});
+
+test("长工具轮因额度中断后，SDK 默认尾部超过渠道字符容量时自适应缩尾，保留原记录与设置", async () => {
+	const target = { ...model, provider: "antigravity", api: "antigravity-cli", contextWindow: 1_048_576, maxTokens: 4096 };
+	const f = fixture("success", undefined, target);
+	f.manager.appendMessage(user("先前任务"));
+	f.manager.appendMessage(reply("older ".repeat(7000)));
+	f.manager.appendMessage(user("当前任务：继续开发；保留约束。" + "任务状态 ".repeat(2600)));
+	for (let i = 0; i < 20; i++) {
+		f.manager.appendMessage({ ...reply(""), stopReason: "toolUse", content: [{ type: "toolCall", id: `t-${i}`, name: "read", arguments: { path: `file-${i}.ts`, note: "x".repeat(1000) } }] });
+		f.manager.appendMessage({ role: "toolResult", toolCallId: `t-${i}`, toolName: "read", content: [{ type: "text", text: "r".repeat(1200) }], isError: false, timestamp: i + 3 });
+	}
+	f.manager.appendMessage({ ...reply(""), content: [], stopReason: "error", errorMessage: "synthetic quota exhausted" });
+	f.manager.appendCustomEntry("synthetic-status", {});
+	const history = structuredClone(f.manager.getBranch()), settings = f.settings.getSettings();
+	assert.ok(f.manager.buildSessionProjection().messages.reduce((n, m) => n + estimateTokens(m), 0) > 20_000);
+	assert.equal(await admitTurn(f.session, { text: "切换账号后继续" }, () => false), true);
+	assert.ok(f.observed[0] < 20_000, "过大的保留尾部不能卡在 SDK 默认值");
+	assert.ok(f.requests() > 0);
+	assert.deepEqual(f.manager.getBranch().slice(0, history.length), history, "不删改原历史");
+	assert.deepEqual(f.settings.getSettings(), settings, "只为本次整理临时调整，随后恢复设置");
+	const calls = f.requests();
+	assert.equal(await admitTurn(f.session, { text: "继续" }, () => false), true);
+	assert.equal(f.requests(), calls, "下一条消息复用摘要，不重复整理");
 });

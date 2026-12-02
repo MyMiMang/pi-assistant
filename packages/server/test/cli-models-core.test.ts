@@ -194,19 +194,20 @@ test("恢复路径核对最终 payload，native fresh 备选过长不启动；�
  assert.equal(n.requests.length, 0);
 });
 
-test("恢复代际只回填新轮工具，旧结果不重放，且新结果仍受预算约束", async () => {
+test("恢复代际只回填新轮工具，旧结果不重放，且新结果仍受模型预算约束", async () => {
  const steps: Step[] = [{ type: "content", ev: { type: "tool_call_start", id: "t", name: "echo" } }, { type: "content", ev: { type: "tool_call_end", id: "t", name: "echo", args: {} } }, { type: "tool_use" }];
- for (const mode of ["new", "old", "large"] as const) {
+ for (const mode of ["new", "old", "large-input", "large-model"] as const) {
   const f = fixture(300);
   const generation = { piaContextRecovery: {} };
   f.setSteps(steps);
   const first = await f.run([user("恢复任务")], true, undefined, mode === "old" ? {} : generation);
   assert.equal(first.stopReason, "toolUse");
-  const result: Message = { role: "toolResult", toolCallId: "t", toolName: "echo", content: [{ type: "text", text: mode === "large" ? "x".repeat(400) : "已执行一次" }], isError: false, timestamp: 2 };
+  const result: Message = { role: "toolResult", toolCallId: "t", toolName: "echo", content: [{ type: "text", text: mode === "large-model" ? "x".repeat(160_000) : mode === "large-input" ? "x".repeat(400) : "已执行一次" }], isError: false, timestamp: 2 };
   f.setSteps([{ type: "finish", reason: "stop" }]);
   const outcome = await f.run([user("恢复任务"), first, result], true, undefined, generation);
-  assert.equal(outcome.stopReason, mode === "new" ? "stop" : "error");
-  assert.equal(f.resumes(), mode === "new" ? 1 : 0);
+  const allowed = mode === "new" || mode === "large-input";
+  assert.equal(outcome.stopReason, allowed ? "stop" : "error");
+  assert.equal(f.resumes(), allowed ? 1 : 0);
   assert.equal(f.requests.length, 1);
  }
 });

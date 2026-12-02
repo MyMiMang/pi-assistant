@@ -91,6 +91,7 @@
 | `ext-browser` | 浏览器工具；`session.ts` 为宿主页身份/输入执行端口，移除扩展内部current/owned状态；导航/表单/上传复用宿主执行器和requests |
 | `ext-connectors` | 邮箱等连接器工具 |
 | `ext-delivery` | 发文件 / 提问 / 派帮手（spawn_subagent 等；后台任务工具已并进帮手，决策 0027） |
+| `ext-delivery/src/wait-list.ts`、`server/test/task-wait-list.test.ts` | 等待列表默认当前状态、历史有界索引和按 ID 分页原文；复用 task-waits 账本，按助理隔离 |
 | `ext-memory` | 记忆工具 |
 | `ext-skills` | 技能工具 |
 | `ext-routines` | 定时任务工具 |
@@ -138,7 +139,7 @@
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；active run 同步占位覆盖 Pi 异步 preflight/准入/恢复忙状态；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `test/prompt-preflight.test.ts`、`test/cache-warming.test.ts` | Pi 1.7 离线回归：发送即忙、preflight 插话 FIFO/撤回与隐藏/后台队列；主/群对话 idle 保活、其他默认 streaming，公开 usage 事件经既有账本落账且不延长空闲寿命 |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox，实时调用 WeakMap 中宿主注入的读取器（未绑定返回 undefined），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
-| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；通过公开设置临时适配小历史留尾并最终恢复，避免中文准入死锁；无备用模型选择与重试，兼容 Codex 登录协议 |
+| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生执行能力、字符容量和已观察的线路 token 限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算边界批量归档、超大旧历史临时投影、当前分支按 ID 回查原文 |
 | `pi-adapter/tool-packs.ts` | 按组延迟声明宿主工具、复用 SDK 搜索、沿用注册权限并在激活后提示使用守则 |

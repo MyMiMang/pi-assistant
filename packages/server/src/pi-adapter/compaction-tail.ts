@@ -31,7 +31,7 @@ export function planCompactionSlice(entries: readonly ProjectedSessionEntry[], f
 		if (m.role === "assistant") for (const b of m.content) if (b.type === "toolCall") mark(b.id, i);
 	}));
 	const lastUser = entries.findLastIndex(e => e.sourceEntry.type === "message" && e.messages.some(m => m.role === "user"));
-	const last = entries.at(-1)?.messages.at(-1);
+	const last = entries.findLast(e => e.messages.length)?.messages.at(-1);
 	const completedTurn = last?.role === "assistant" && last.stopReason === "stop" && !last.content.some(b => b.type === "toolCall");
 	const lastCut = Number.isFinite(tailTokenLimit) && completedTurn ? entries.length - 1 : lastUser >= start ? lastUser : entries.length - 1;
 	let fallback: { firstKeptEntryId: string; tail: Message[]; moved: Message[]; tailEntries: readonly ProjectedSessionEntry[]; movedEntries: readonly ProjectedSessionEntry[] } | undefined;
