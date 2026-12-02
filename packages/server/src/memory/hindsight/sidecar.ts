@@ -25,7 +25,7 @@ import { ensureUv } from "./uv-bin.ts";
 import { readZip } from "./zip.ts";
 import { recordHealth, setActiveModel, setSidecarProblem } from "./health.ts";
 import { hindsightSecrets, hindsightSettings, LOCAL_EMBEDDINGS, LOCAL_RERANKERS, pickMemoryModel, type HindsightSecrets, type HindsightSettings, type Mirror } from "./settings.ts";
-
+import { filterMemoryModels } from "./model-filter.ts";
 export const PROFILE = "pia";
 export const MEMORY_MODEL_ALIAS = "memory";
 const PROJECT_FILES = ["pyproject.toml", ".python-version"].map((f) => join(import.meta.dirname, "..", "..", "..", "hindsight", f));
@@ -145,12 +145,12 @@ export function sidecarEnv(o: { s: HindsightSettings; sec: HindsightSecrets; mir
 }
 
 /** 记忆用模型：设置里选的；没选就自动挑（同渠道便宜快速的）。每次请求时解析，换模型不用重启 Hindsight */
-export async function configuredModels() {
-	const { models } = await import("../../models.ts");
-	return models.listProviders().filter((p) => p.configured).flatMap((p) => models.listModels(p.id));
+export async function configuredModels(providers?: import("../../pi-adapter/index.ts").ProviderInfo[]) {
+	const { models, customProviders } = await import("../../models.ts"), s = hindsightSettings();
+	const snapshot = providers ?? models.listProviders(), configured = new Set(snapshot.filter((p) => p.configured).map((p) => p.id));
+	return filterMemoryModels(models.listModels().filter((m) => configured.has(m.provider)), customProviders.list(snapshot), [...(s.llm ? [s.llm] : []), ...s.llmFallbacks]);
 }
-let cachedModels: { provider: string; id: string; reasoning?: boolean }[] = [];
-let cachedAt = 0;
+let cachedModels: { provider: string; id: string; reasoning?: boolean }[] = [], cachedAt = 0;
 /** 安装包里 pin 的 Hindsight 版本（界面显示；升级见 scripts/hindsight-update.mjs） */
 export const hindsightVersion = () => readFileSync(PROJECT_FILES[0], "utf8").match(/"hindsight-api-slim(?:\[[^\]]*\])?==([^"]+)"/)?.[1] ?? null;
 

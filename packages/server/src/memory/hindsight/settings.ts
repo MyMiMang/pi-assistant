@@ -8,6 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { getSetting, setSetting } from "../../db.ts";
 import { openJson, sealJson } from "../../secrets.ts";
+import { filterMemoryModels, type MemoryModel } from "./model-filter.ts";
 
 export type EmbeddingCfg =
 	| { kind: "local"; model: "intfloat/multilingual-e5-small" | "BAAI/bge-m3" }
@@ -117,7 +118,8 @@ const CHEAP = /(flash|mini|haiku|lite|small|nano|turbo|air|fast|instant|8b|7b|4b
  * 自动挑记忆用模型：优先“与默认聊天模型同一渠道里”名字像便宜快速的；没有就用默认聊天模型。
  * models：已配置渠道里的全部模型
  */
-export function pickMemoryModel(models: { provider: string; id: string; reasoning?: boolean }[], chat: { provider: string; id: string } | null) {
+export function pickMemoryModel(models: (MemoryModel & { reasoning?: boolean })[], chat: { provider: string; id: string } | null) {
+	models = filterMemoryModels(models);
 	if (!models.length) return null;
 	const same = chat ? models.filter((m) => m.provider === chat.provider) : [];
 	const cheap = (l: typeof models) => l.filter((m) => CHEAP.test(m.id)).sort((a, b) => Number(!!a.reasoning) - Number(!!b.reasoning) || a.id.length - b.id.length)[0];

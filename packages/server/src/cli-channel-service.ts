@@ -43,7 +43,7 @@ export interface CliChannelAdapter<S extends { installed: boolean; loggedIn: boo
 
 export type CliChannelInfo<S> = S & { registered: boolean } & Record<string, unknown>;
 
-export function createCliChannelService<S extends { installed: boolean; loggedIn: boolean }, C extends { disposeAll(): void }>(a: CliChannelAdapter<S, C>, retryDelaysMs: readonly number[] = [30_000, 60_000, 120_000, 300_000]) {
+export function createCliChannelService<S extends { installed: boolean; loggedIn: boolean }, C extends { disposeAll(): void }>(a: CliChannelAdapter<S, C>, retryDelaysMs: readonly number[] = [30_000, 60_000, 120_000, 300_000], cacheTtlMs = 30_000) {
 	let channel: C | undefined;
 	/** 渠道注册在哪个模型目录上（initModels 可能被调用多次，每次换一个新目录，要重新注册） */
 	let registeredOn: PiModels | undefined;
@@ -52,6 +52,17 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 	let failures = 0;
 	let generation = 0;
 	let retryTimer: NodeJS.Timeout | undefined;
+	let revision = 0;
+	let cache: { models: PiModels; cmd: string | null; status: S; at: number; channel: C | undefined } | undefined;
+	let checking = new WeakMap<PiModels, { cmd: string | null; p: Promise<CliChannelInfo<S>> }>();
+	const info = (models: PiModels, status: S): CliChannelInfo<S> => ({ ...structuredClone(status), ...a.extra?.(), registered: !!channel && registeredOn === models });
+	function invalidate() {
+		revision++; cache = undefined; checking = new WeakMap();
+		a.invalidate?.();
+	}
+	function remember(models: PiModels, cmd: string | null, status: S) {
+		cache = { models, cmd, status: structuredClone(status), at: Date.now(), channel };
+	}
 	const cancelRetry = () => { clearTimeout(retryTimer); retryTimer = undefined; };
 	function retry(models: PiModels) {
 		if (stopped || retryTimer) return;
@@ -86,11 +97,12 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 		if (pending?.models === models) return pending.p;
 		if (stopped) return Promise.resolve(false);
 		cancelRetry();
-		const attempt = generation;
+		const attempt = generation, statusRevision = revision;
 		const p = (async () => {
 			const cmd = command();
 			if (!cmd) { lastError = a.notFound; return false; }
 			const status = known ?? (a.requireLogin ? await a.detect(cmd) : undefined);
+			if (status && !stopped && statusRevision === revision && cmd === command()) remember(models, cmd, status);
 			if (status && (!status.installed || (a.requireLogin && !status.loggedIn))) {
 				lastError = String((status as S & { error?: string }).error || "尚未登录，请先到设置里登录");
 				// Antigravity 用列模型探测登录；网络超时不能当成明确退出登录。
@@ -102,6 +114,8 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 			if (stopped || attempt !== generation) { registered.disposeAll(); models.unregisterProvider(a.id); return false; }
 			channel = registered;
 			registeredOn = models;
+			cache = undefined;
+			if (status && statusRevision === revision && cmd === command()) remember(models, cmd, status);
 			lastError = "";
 			failures = 0;
 			cancelRetry();
@@ -119,41 +133,55 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 	}
 
 	/** 检测并（装好了就）注册，不用重启服务；`recheck` 时顺便刷新模型列表。 */
-	async function check(models: PiModels, recheck = false): Promise<CliChannelInfo<S>> {
+	function check(models: PiModels, recheck = false): Promise<CliChannelInfo<S>> {
 		const busy = a.busyStatus?.(command);
-		if (busy) return { ...busy, ...a.extra?.(), registered: !!channel && registeredOn === models };
-		if (recheck) a.invalidate?.();
+		if (busy) { revision++; cache = undefined; checking = new WeakMap(); return Promise.resolve(info(models, busy)); }
+		if (recheck) invalidate();
 		const cmd = command();
-		const status = cmd ? await a.detect(cmd) : ({ installed: false, loggedIn: false, ...(a.managed ? {} : { error: a.notFound }) } as unknown as S);
-		if (!status.installed || (a.requireLogin && !status.loggedIn)) { generation++; cancelRetry(); }
-		if ((!status.installed || (a.requireLogin && !status.loggedIn)) && channel) {
-			channel.disposeAll();
-			channel = undefined;
-			registeredOn = undefined;
-			models.unregisterProvider(a.id);
-			bus.emit({ type: "models.changed", provider: a.id });
-		}
-		const wasRegistered = !!channel && registeredOn === models;
-		if (status.installed) {
-			try {
-				if (await ensure(models, status)) {
-					if (recheck && wasRegistered && channel && a.refresh) {
-						await a.refresh(models, channel);
-						bus.emit({ type: "models.changed", provider: a.id });
-					}
-				}
-			} catch (e) {
-				console.error(`[${a.id}] 注册模型渠道失败`, e);
+		const inFlight = checking.get(models);
+		if (!recheck && inFlight?.cmd === cmd) return inFlight.p;
+		const cached = !recheck && cache?.models === models && cache.cmd === cmd && cache.channel === channel && Date.now() - cache.at < cacheTtlMs ? cache.status : undefined;
+		const current = ++revision;
+		const p = (async () => {
+			const status = cached ?? (cmd ? await a.detect(cmd) : ({ installed: false, loggedIn: false, ...(a.managed ? {} : { error: a.notFound }) } as unknown as S));
+			// 已被重新检测、换路径或关闭取代的慢探针不能改注册状态或回填旧缓存。
+			if (stopped || current !== revision || cmd !== command()) return info(models, status);
+			if (!status.installed || (a.requireLogin && !status.loggedIn)) { generation++; cancelRetry(); }
+			if ((!status.installed || (a.requireLogin && !status.loggedIn)) && channel) {
+				channel.disposeAll();
+				channel = undefined;
+				registeredOn = undefined;
+				cache = undefined;
+				models.unregisterProvider(a.id);
+				bus.emit({ type: "models.changed", provider: a.id });
 			}
-		}
-		return { ...status, ...a.extra?.(), registered: !!channel && registeredOn === models };
+			const wasRegistered = !!channel && registeredOn === models;
+			if (status.installed) {
+				try {
+					if (await ensure(models, status)) {
+						if (recheck && wasRegistered && channel && a.refresh) {
+							await a.refresh(models, channel);
+							bus.emit({ type: "models.changed", provider: a.id });
+						}
+					}
+				} catch (e) {
+					console.error(`[${a.id}] 注册模型渠道失败`, e);
+				}
+			}
+			// 命中不延长 TTL，避免持续访问永不重新探测。
+			if (!cached && !stopped && current === revision && cmd === command()) remember(models, cmd, status);
+			return info(models, status);
+		})().finally(() => { if (checking.get(models)?.p === p) checking.delete(models); });
+		checking.set(models, { cmd, p });
+		return p;
 	}
 
 	return {
 		id: a.id,
 		label: a.label,
 		error: () => lastError,
-		actions: a.actions,
+		actions: a.actions && Object.fromEntries(Object.entries(a.actions).map(([name, run]) => [name, () => { invalidate(); return run(); }])),
+		invalidate,
 		command,
 		registered: () => !!channel,
 		/** 正在注册这一家的 Promise；没在注册返回 undefined */
@@ -161,7 +189,7 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 		ensure: (models: PiModels) => ensure(models),
 		check,
 		/** 服务关闭：结束还在跑的进程 */
-		dispose: () => { stopped = true; generation++; cancelRetry(); channel?.disposeAll(); channel = undefined; registeredOn = undefined; },
+		dispose: () => { stopped = true; generation++; revision++; cache = undefined; checking = new WeakMap(); cancelRetry(); channel?.disposeAll(); channel = undefined; registeredOn = undefined; },
 	};
 }
 

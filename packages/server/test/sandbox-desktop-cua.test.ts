@@ -114,6 +114,18 @@ for (const name of [binary, `./${binary}`, `bundle/linux/${binary}`, `with space
   });
 }
 
+test("官方 Wayland 伴随目录含 @ 时只安全提取目标二进制", (t) => {
+  const dir = temporary(t), out = join(dir, "out");
+  const archive = tarFixture(dir, [
+    { name: binary, content: "synthetic payload" },
+    { name: "wayland-helper/", type: "5" },
+    { name: "wayland-helper/winrects@cua/", type: "5" },
+    { name: "wayland-helper/winrects@cua/metadata.json", content: "{}" },
+  ]);
+  assert.equal(readFileSync(extractCuaArchive(archive, out), "utf8"), "synthetic payload");
+  assert.deepEqual(readdirSync(out), [binary]);
+});
+
 for (const unsafe of ["../evil", "/evil", "nested/../../evil"]) {
   test(`归档离线提取拒绝越界成员 ${unsafe}`, (t) => {
     const dir = temporary(t), out = join(dir, "out");

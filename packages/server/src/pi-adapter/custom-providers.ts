@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isThinkingLevel } from "@pi-assistant/shared";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { getApiProviders } from "@earendil-works/pi-ai/compat";
-import type { ClassifierChatModel, ClassifierDeclaration, PiModels } from "./index.ts";
+import type { ClassifierChatModel, ClassifierDeclaration, PiModels, ProviderInfo } from "./index.ts";
 import { isClassifierProtocol } from "./index.ts";
 import type { ModelCapability } from "../model-registry.ts";
 import { localModelHint } from "../local-models.ts";
@@ -193,8 +193,8 @@ export class CustomProviders {
 		private store: CustomStorage,
 	) {}
 
-	list(): (CustomProviderMeta & { configured: boolean })[] {
-		const status = new Map(this.models.listProviders().map((p) => [p.id, p.configured]));
+	list(providers: ProviderInfo[] = this.models.listProviders()): (CustomProviderMeta & { configured: boolean })[] {
+		const status = new Map(providers.map((p) => [p.id, p.configured]));
 		return this.store.loadMeta().map((m) => ({ ...m, configured: m.noKey || !!status.get(m.id) }));
 	}
 	isCustom(id: string) {

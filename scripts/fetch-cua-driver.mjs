@@ -18,7 +18,7 @@ export function selectCuaArchiveMember(listing, verbose, binaryName = CUA_BINARY
 	const seen = new Map(), candidates = [];
 	for (let i = 0; i < names.length; i++) {
 		const raw = names[i], detail = details[i];
-		if (!/^[\w./+ -]+$/.test(raw) || raw !== raw.trim() || raw.startsWith("/")) throw new Error(`归档含不安全路径：${JSON.stringify(raw)}`);
+		if (!/^[\w./+@ -]+$/.test(raw) || raw !== raw.trim() || raw.startsWith("/")) throw new Error(`归档含不安全路径：${JSON.stringify(raw)}`);
 		const name = raw.replace(/^(?:\.\/)+/, "").replace(/\/$/, "");
 		const type = detail[0];
 		if (!detail.endsWith(` ${raw}`) || !["-", "d"].includes(type)) throw new Error(`归档含非普通文件或链接：${raw}`);

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { config } from "./config.ts";
 import { db, getSetting, setSetting } from "./db.ts";
 import { CustomProviders, type CustomProviderMeta } from "./pi-adapter/custom-providers.ts";
-import { PiModels, setLimitsLearner, type CredentialStore } from "./pi-adapter/index.ts";
+import { PiModels, setLimitsLearner, type CredentialStore, type ProviderInfo } from "./pi-adapter/index.ts";
 import { startCliChannels } from "./cli-services.ts";
 import { refreshModelDb } from "./model-db.ts";
 import { MOCK_MODEL, MOCK_PROVIDER, registerMockProvider } from "./pi-adapter/mock-provider.ts";
@@ -86,9 +86,9 @@ export const defaultThinkingSetting = () => getSetting<string | null>("defaultTh
 export const defaultThinking = (): string => defaultThinkingSetting() ?? "medium";
 
 /** 界面显示的服务名：自定义服务用用户起的名字（内部 id 如 custom-xxxx 不给用户看） */
-export function providerNames() {
-	const m = new Map(models.listProviders().map((p) => [p.id, p.name || p.id]));
-	for (const cp of customProviders.list()) m.set(cp.id, cp.name || cp.id);
+export function providerNames(providers: ProviderInfo[] = models.listProviders()) {
+	const m = new Map(providers.map((p) => [p.id, p.name || p.id]));
+	for (const cp of customProviders.list(providers)) m.set(cp.id, cp.name || cp.id);
 	return m;
 }
 export const withProviderName = <T extends { provider: string }>(x: T, names = providerNames()) => ({ ...x, providerName: names.get(x.provider) ?? x.provider });

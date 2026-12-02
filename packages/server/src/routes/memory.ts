@@ -1,7 +1,7 @@
 /** 从 http.ts 拆出的路由（行为不变）。 */
 import { Hono } from "hono";
 import { setSetting } from "../db.ts";
-import { defaultModel, models, withProviderName } from "../models.ts";
+import { defaultModel, models, providerNames, withProviderName } from "../models.ts";
 import { globalMemoryProviderId, hindsightInUse, listMemoryProviders, memory } from "../memory/index.ts";
 import { flush, hindsightMemory, probeRecall, resyncAll } from "../memory/hindsight/provider.ts";
 import { configuredModels, resetEmbeddingStore, resolveMemoryModel, sidecar } from "../memory/hindsight/sidecar.ts";
@@ -28,15 +28,16 @@ export function mountMemoryRoutes(app: Hono<Env>) {
 	// ---------------------------------------------------------------- 高级记忆（Hindsight）
 	app.get("/api/memory/hindsight", async (c) => {
 		const proxy = await llmProxy();
-		const ms = await configuredModels();
+		const providers = models.listProviders(), names = providerNames(providers);
+		const ms = await configuredModels(providers);
 		return c.json({
 			settings: publicSettings(),
 			status: hindsightMemory.status(),
 			inUse: hindsightInUse(),
-			models: ms.map((m) => withProviderName({ provider: m.provider, id: m.id, name: m.name })),
+			models: ms.map((m) => withProviderName({ provider: m.provider, id: m.id, name: m.name }, names)),
 			autoModel: (() => {
 				const a = pickMemoryModel(ms, defaultModel());
-				return a ? withProviderName(a) : a;
+				return a ? withProviderName(a, names) : a;
 			})(),
 			effectiveModel: resolveMemoryModel(),
 			localEmbeddings: LOCAL_EMBEDDINGS,

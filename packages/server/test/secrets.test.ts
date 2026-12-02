@@ -1,6 +1,8 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import crypto from "node:crypto";
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,6 +20,78 @@ test("凭据加密落盘，可读回，可删除", async () => {
 	assert.deepEqual(await s2.list(), [{ providerId: "openai", type: "api_key" }]);
 	await s2.delete("openai");
 	assert.equal(await s2.read("openai"), undefined);
+});
+
+test("缓存只解密一次，save 后免重读，返回值和 modify 回调不能污染缓存", async (t) => {
+	const writer = new EncryptedCredentialStore();
+	await writer.modify("cache", async () => ({ type: "api_key", key: "synthetic-key" }));
+	const reader = new EncryptedCredentialStore();
+	const decipher = t.mock.method(crypto, "createDecipheriv"); syncBuiltinESMExports();
+	t.after(() => { decipher.mock.restore(); syncBuiltinESMExports(); });
+	const first = await reader.read("cache");
+	assert.equal(first?.type, "api_key");
+	if (first?.type === "api_key") first.key = "changed-by-caller";
+	for (let i = 0; i < 20; i++) { await reader.list(); assert.equal((await reader.read("cache"))?.type, "api_key"); }
+	assert.equal(decipher.mock.callCount(), 1);
+	assert.deepEqual(await reader.read("cache"), { type: "api_key", key: "synthetic-key" });
+	await assert.rejects(reader.modify("cache", async (c) => {
+		if (c?.type === "api_key") c.key = "failed-mutation";
+		throw new Error("abort synthetic modification");
+	}));
+	assert.deepEqual(await reader.read("cache"), { type: "api_key", key: "synthetic-key" });
+	const next = { type: "api_key" as const, key: "saved-value" };
+	await reader.modify("cache", async () => next);
+	next.key = "changed-after-save";
+	assert.deepEqual(await reader.read("cache"), { type: "api_key", key: "saved-value" });
+	assert.equal(decipher.mock.callCount(), 1, "save 立即更新缓存");
+	await reader.delete("cache");
+	assert.equal(await reader.read("cache"), undefined);
+});
+
+test("原子替换即便 mtime/size 相同也按 inode 失效；删除重建可见；损坏文件不能回退旧明文", async () => {
+	const file = join(config.dataDir, "credentials.enc");
+	const writer = new EncryptedCredentialStore(), reader = new EncryptedCredentialStore();
+	await writer.modify("external", async () => ({ type: "api_key", key: "same-size-one" }));
+	utimesSync(file, new Date(1_000_000), new Date(1_000_000));
+	const original = statSync(file), bytes = readFileSync(file);
+	assert.deepEqual(await reader.read("external"), { type: "api_key", key: "same-size-one" });
+	await writer.modify("external", async () => ({ type: "api_key", key: "same-size-two" }));
+	utimesSync(file, original.atime, original.mtime);
+	assert.equal(statSync(file).size, original.size);
+	assert.equal(statSync(file).mtimeMs, original.mtimeMs);
+	assert.notEqual(statSync(file).ino, original.ino);
+	assert.deepEqual(await reader.read("external"), { type: "api_key", key: "same-size-two" });
+	rmSync(file);
+	assert.deepEqual(await reader.list(), []);
+	assert.equal(await reader.read("external"), undefined);
+	writeFileSync(file, bytes);
+	assert.deepEqual(await reader.read("external"), { type: "api_key", key: "same-size-one" });
+	writeFileSync(file, Buffer.alloc(48));
+	await assert.rejects(reader.read("external"));
+	await assert.rejects(reader.list());
+	const replacement = file + ".replacement";
+	writeFileSync(replacement, bytes); renameSync(replacement, file);
+	assert.deepEqual(await reader.read("external"), { type: "api_key", key: "same-size-one" });
+});
+
+test("文件原地 mtime 或 size 改变均使缓存失效，串行修改保留全部条目", async (t) => {
+	const file = join(config.dataDir, "credentials.enc"), store = new EncryptedCredentialStore();
+	await store.modify("stat", async () => ({ type: "api_key", key: "value" }));
+	const decipher = t.mock.method(crypto, "createDecipheriv"); syncBuiltinESMExports();
+	t.after(() => { decipher.mock.restore(); syncBuiltinESMExports(); });
+	const before = statSync(file);
+	utimesSync(file, before.atime, new Date(before.mtimeMs + 2000));
+	await store.list(); await store.read("stat");
+	assert.equal(decipher.mock.callCount(), 1, "mtime 变化只重新解密一次");
+	const fixed = statSync(file);
+	writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from("extra")]));
+	utimesSync(file, fixed.atime, fixed.mtime);
+	await assert.rejects(store.list());
+	assert.equal(decipher.mock.callCount(), 2, "size 变化不能命中缓存");
+	rmSync(file);
+	await Promise.all(Array.from({ length: 5 }, (_, i) => store.modify("serial-" + i, async () => ({ type: "api_key", key: "synthetic-" + i }))));
+	assert.equal((await store.list()).length, 5);
+	assert.ok(!readFileSync(file).toString("latin1").includes("synthetic-"));
 });
 
 // ---------------------------------------------------------------- 主密钥读不到时停下、不覆盖（决策 0015）

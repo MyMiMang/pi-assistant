@@ -27,15 +27,15 @@ import { errJson, type Env } from "./common.ts";
 
 /** 统一模型服务注册表：一份带能力的元数据视图（内置 + 自定义 + 生图 + 本地；凭据仍由 Pi 按 provider 解析）。 */
 const registryJson = () => {
-	const names = providerNames();
-	const providers: RegistryProviderHint[] = models.listProviders().map((p) => ({ id: p.id, name: p.name, configured: p.configured, source: p.source }));
+	const snapshot = models.listProviders(), names = providerNames(snapshot);
+	const providers: RegistryProviderHint[] = snapshot.map((p) => ({ id: p.id, name: p.name, configured: p.configured, source: p.source }));
 	const image: RegistryImageProvider[] = listImageProviders().map((p) => ({ id: p.id, name: p.name, kind: p.kind, baseUrl: p.baseUrl, models: p.models, configured: hasImageKey(p), credentialProvider: p.keyFrom || undefined }));
 	return {
 		providers: buildRegistry({
 			providers,
 			chatModels: models.listModels(),
 			classifierModels: models.listClassifierModels(),
-			custom: customProviders.list().map((p) => ({ ...p, name: p.name || names.get(p.id) || p.id })),
+			custom: customProviders.list(snapshot).map((p) => ({ ...p, name: p.name || names.get(p.id) || p.id })),
 			image: { providers: image, supportsEdit: (kind, model) => supportsEdit(kind as Parameters<typeof supportsEdit>[0], model), costNote },
 			local: localModelHints(),
 			asr: registryAsrProviders(),
@@ -204,6 +204,8 @@ export function mountModelRoutes(app: Hono<Env>) {
 	app.post("/api/models/logout", async (c) => {
 		const b = await c.req.json<{ provider: string }>();
 		await models.logout(b.provider);
+		bus.emit({ type: "models.changed", provider: b.provider });
+		bus.emit({ type: "settings.changed" });
 		return c.json({ ok: true });
 	});
 	app.post("/api/models/test", async (c) => {

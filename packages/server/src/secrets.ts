@@ -6,7 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CredentialStore } from "./pi-adapter/index.ts";
 import { BRAND, LEGACY } from "@pi-assistant/shared";
@@ -102,6 +102,18 @@ export class EncryptedCredentialStore implements CredentialStore {
 	readonly backend: string;
 	private file = join(config.dataDir, "credentials.enc");
 	private chain: Promise<unknown> = Promise.resolve();
+	private cached: Record<string, NonNullable<Cred>> | undefined;
+	private signature: string | undefined;
+
+	private fileSignature(): string | undefined {
+		try {
+			const { mtimeMs, size, ino } = statSync(this.file);
+			return JSON.stringify([mtimeMs, size, ino]);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+			throw e;
+		}
+	}
 
 	constructor() {
 		const m = loadMasterKey();
@@ -109,32 +121,39 @@ export class EncryptedCredentialStore implements CredentialStore {
 		this.backend = m.backend;
 	}
 	private load(): Record<string, NonNullable<Cred>> {
-		if (!existsSync(this.file)) return {};
+		const signature = this.fileSignature();
+		if (signature === undefined) { this.cached = undefined; this.signature = undefined; return {}; }
+		if (this.cached && this.signature === signature) return this.cached;
+		this.cached = undefined; this.signature = undefined;
 		const buf = readFileSync(this.file);
 		const iv = buf.subarray(0, 12), tag = buf.subarray(12, 28), data = buf.subarray(28);
 		const d = createDecipheriv("aes-256-gcm", this.key, iv);
 		d.setAuthTag(tag);
-		return JSON.parse(Buffer.concat([d.update(data), d.final()]).toString("utf8"));
+		this.cached = JSON.parse(Buffer.concat([d.update(data), d.final()]).toString("utf8"));
+		this.signature = signature;
+		return this.cached!;
 	}
-	private save(all: Record<string, unknown>) {
+	private save(all: Record<string, NonNullable<Cred>>) {
 		const iv = randomBytes(12);
 		const c = createCipheriv("aes-256-gcm", this.key, iv);
 		const data = Buffer.concat([c.update(JSON.stringify(all), "utf8"), c.final()]);
 		const tmp = `${this.file}.tmp`;
 		writeFileSync(tmp, Buffer.concat([iv, c.getAuthTag(), data]), { mode: 0o600 });
 		renameSync(tmp, this.file);
+		this.cached = structuredClone(all);
+		this.signature = this.fileSignature();
 	}
 	sealPrivateJson(value: unknown) { return sealWithKey(value, this.key); }
 	openPrivateJson<T>(value: string) { return openWithKey<T>(value, this.key); }
 	async read(providerId: string) {
-		return this.load()[providerId];
+		return structuredClone(this.load()[providerId]);
 	}
 	async list() {
 		return Object.entries(this.load()).map(([providerId, c]) => ({ providerId, type: c.type }));
 	}
 	modify(providerId: string, fn: (current: Cred) => Promise<Cred>) {
 		const run = async () => {
-			const all = this.load();
+			const all = structuredClone(this.load());
 			const next = await fn(all[providerId]);
 			if (next) all[providerId] = next;
 			else delete all[providerId];
