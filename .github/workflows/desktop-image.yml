@@ -55,6 +55,14 @@ jobs:
           docker exec -e DISPLAY=:$d pia-desk-ci xdpyinfo >/dev/null
           docker exec pia-desk-ci test -S /tmp/cua-s-ci.sock
           docker exec pia-desk-ci test -f /tmp/pia-vnc-tokens/s-ci
+      - name: 核验新镜像的四项桌面驱动安全开关
+        run: |
+          cua_expected=$(node --input-type=module -e 'import {CUA_DRIVER_ENV} from "./packages/ext-computer/src/driver-env.ts"; console.log(Object.entries(CUA_DRIVER_ENV).map(([k,v])=>k+"="+v).join("\n"))')
+          [ -n "$cua_expected" ]
+          cua_actual=$(docker exec pia-desk-ci env)
+          while IFS= read -r pair; do
+            grep -Fxq -- "$pair" <<< "$cua_actual" || { echo "桌面驱动安全开关未生效：${pair%%=*}" >&2; exit 1; }
+          done <<< "$cua_expected"
       - name: 输出 digest
         run: |
           echo "### 助理电脑镜像 ${{ steps.v.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
@@ -74,4 +82,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: sudo env PATH="$PATH" scripts/smoke-desktop-nerdctl.sh ghcr.io/mymimang/pi-assistant-desktop@${{ needs.build.outputs.digest }}
+      - run: sudo env PATH="$PATH" PIA_EXPECT_CUA_ENV="$PIA_EXPECT_CUA_ENV" scripts/smoke-desktop-nerdctl.sh ghcr.io/mymimang/pi-assistant-desktop@${{ needs.build.outputs.digest }}
+        env: { PIA_EXPECT_CUA_ENV: "1" }

@@ -10,6 +10,9 @@ ARG TARGETARCH
 LABEL org.opencontainers.image.source="https://github.com/MyMiMang/pi-assistant" org.opencontainers.image.description="Pi Assistant 助理电脑（sandbox desktop）" org.opencontainers.image.licenses="MIT"
 ENV DEBIAN_FRONTEND=noninteractive LANG=zh_CN.UTF-8 LC_ALL=zh_CN.UTF-8 TZ=Asia/Shanghai \
     DISPLAY=:1 SCREEN=1440x900x24 HOME=/home/agent
+# 与 packages/ext-computer/src/driver-env.ts 的 CUA_DRIVER_ENV 保持一致。
+ENV CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 \
+    CUA_DRIVER_TELEMETRY=0 CUA_DRIVER_DISABLE_RUN_SCRIPT=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
       xvfb x11vnc novnc websockify xfce4-session xfwm4 xfdesktop4 xfce4-panel xfce4-terminal thunar dbus-x11 \
       chromium fonts-noto-cjk fonts-noto-color-emoji locales ca-certificates curl tini xdotool x11-utils \

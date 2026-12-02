@@ -3,6 +3,12 @@
 在下一次请求前换到那块屏幕的 cua-driver 守护进程（重新握手），对 Pi 透明。cua-driver mcp 在守护进程重启时会退出，这里也会自动重连。"""
 import json, os, subprocess, sys, threading
 
+# 默认继承到中继子进程；键值由 driver-env.ts 的 CUA_DRIVER_ENV 契约测试约束。
+os.environ.setdefault("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0")
+os.environ.setdefault("CUA_TELEMETRY_ENABLED", "0")
+os.environ.setdefault("CUA_DRIVER_TELEMETRY", "0")
+os.environ.setdefault("CUA_DRIVER_DISABLE_RUN_SCRIPT", "1")
+
 agent = sys.argv[1] if len(sys.argv) > 1 else ""
 DIR = "/tmp/pia-screens"
 out_lock = threading.Lock()

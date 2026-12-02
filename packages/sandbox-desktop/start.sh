@@ -5,6 +5,9 @@
 #   DISPLAY_NUM（默认 1）、VNC_PORT（5900，只在回环）、NOVNC_PORT（6080）、CDP_PORT（Chromium 调试端口 9222，只在回环）、
 #   CDP_PROXY_PORT（9223，socat 转发给宿主 Playwright）、BIND_ADDR（noVNC / socat 的监听地址：默认 0.0.0.0 = 容器自己的网络；host 网络时设 127.0.0.1）
 set -e
+# 固定安全开关覆盖外部环境；唯一常量源：packages/ext-computer/src/driver-env.ts。
+export CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 \
+  CUA_DRIVER_TELEMETRY=0 CUA_DRIVER_DISABLE_RUN_SCRIPT=1
 DISPLAY_NUM="${DISPLAY_NUM:-1}"; VNC_PORT="${VNC_PORT:-5900}"; NOVNC_PORT="${NOVNC_PORT:-6080}"
 CDP_PORT="${CDP_PORT:-9222}"; CDP_PROXY_PORT="${CDP_PROXY_PORT:-9223}"; BIND_ADDR="${BIND_ADDR:-0.0.0.0}"
 export DISPLAY=":${DISPLAY_NUM}"

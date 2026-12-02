@@ -43,5 +43,14 @@ $N exec pia-desk-nerdctl-ci test -S /tmp/cua-main.sock
 $N exec pia-desk-nerdctl-ci curl -sf -o /dev/null http://127.0.0.1:6080/
 d=$($N exec pia-desk-nerdctl-ci pia-screen add s-ci 5910 | tail -1) && [ "$d" -ge 100 ]
 $N exec -e DISPLAY=:$d pia-desk-nerdctl-ci xdpyinfo >/dev/null
+# 旧版 0.1.4 镜像没有这些 ENV；只在新镜像构建显式启用检查，不影响 ci.yml。
+if [ "${PIA_EXPECT_CUA_ENV:-}" = 1 ]; then
+  cua_expected=$(node --input-type=module -e 'import {CUA_DRIVER_ENV} from "./packages/ext-computer/src/driver-env.ts"; console.log(Object.entries(CUA_DRIVER_ENV).map(([k,v])=>k+"="+v).join("\n"))')
+  [ -n "$cua_expected" ]
+  cua_actual=$($N exec pia-desk-nerdctl-ci env)
+  while IFS= read -r pair; do
+    grep -Fxq -- "$pair" <<< "$cua_actual" || { echo "桌面驱动安全开关未生效：${pair%%=*}" >&2; exit 1; }
+  done <<< "$cua_expected"
+fi
 $N rm -f pia-desk-nerdctl-ci >/dev/null; $N volume rm pia-home-nerdctl-ci >/dev/null || true
 echo "nerdctl 冒烟通过（$ARCH）：$IMG"
