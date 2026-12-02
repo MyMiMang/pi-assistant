@@ -78,11 +78,11 @@ test("迟到的完整结果可恢复，保存失败或用户停止后不能发�
 for (const mode of ["default", "compat-disabled"] as const) test(`真实 Codex 登录编码（${mode}）：超长摘要保留，重开只收短并仅提交一次`, async t => {
 	let fail = true;
 	const server = await startMockCodex(body => {
-		assert.equal(body.max_output_tokens, mode === "default" ? 1024 : undefined);
+		assert.equal(body.max_output_tokens, mode === "default" ? 2048 : undefined);
 		const text = JSON.stringify(body.input);
 		if (text.includes("<conversation>")) {
 			assert.equal(server.seen.length, 1, "原始历史只准发送一次");
-			return oversized;
+			return oversized.repeat(2);
 		}
 		assert.match(text, /<summary-to-shorten>/); assert.match(text, /已生成摘要标记/);
 		assert.doesNotMatch(text, /原始历史唯一标记/);

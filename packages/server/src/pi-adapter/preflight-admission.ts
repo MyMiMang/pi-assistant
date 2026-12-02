@@ -1,7 +1,7 @@
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { convertToLlm, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens } from "./budget-meter.ts";
-import { channelCapabilities, channelCapacity } from "./channel-capabilities.ts";
+import { channelCapabilities, compactionThresholds } from "./channel-capabilities.ts";
 import { compactSession, CompactionCardError } from "./compaction-fallback.ts";
 import { inputChars, predictCliFrame } from "./cli-models/context-input.ts";
 import { renderFreshInput } from "./cli-models/convert.ts";
@@ -16,15 +16,14 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 	if (!model || s.isStreaming || s.isCompacting) return !cancelled();
 	const caps = channelCapabilities(model);
 	archiveIdleWorkingContext(s, model.contextWindow);
-	if (!caps.supportsSummary) return !cancelled();
-	const overBudget = () => {
+		const overBudget = () => {
 		const content = [{ type: "text" as const, text: input.text }, ...input.images ?? []];
 		const timestamp = Date.now();
 		const messages = convertToLlm([...s.sessionManager.buildSessionProjection().messages, input.customType
 			? { role: "custom", customType: input.customType, display: false, content, timestamp }
 			: { role: "user", content, timestamp }]);
 		const tools = s.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
-		const { tokenBudget, charBudget } = channelCapacity(model);
+		const { tokenBudget, charBudget } = compactionThresholds(model);
 		const frame = { messages, tools, systemPrompt: s.systemPrompt };
 		// The projection already carries SDK system/tool deltas. Prepending the rendered
 		// prompt would duplicate it and change the CLI thread's composite fingerprint.
@@ -36,6 +35,7 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 			|| (cli?.mode !== "continuation" && Number.isFinite(charBudget) && (cli?.chars ?? inputChars(renderFreshInput(messages))) > charBudget);
 	};
 	if (!overBudget()) return !cancelled();
+	if (!caps.supportsSummary) throw new Error("当前原生编程工具渠道不支持自动整理摘要，且工作视图瘦身后历史仍超出模型容量（原历史已完整保留）；请先切换到其他支持整理的模型完成一次整理，再切回继续。");
 	return compactSession(s, undefined, undefined, { trigger: "preflight" }).then(
 		() => {
 			if (cancelled() || s.model !== model) return false;

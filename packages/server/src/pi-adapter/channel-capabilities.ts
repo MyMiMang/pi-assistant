@@ -36,3 +36,14 @@ export function channelCapacity(model: Model<string>, plannedOutput?: number) {
 		charBudget: channelCapabilities(model).freshInputMaxChars ?? Infinity,
 	};
 }
+
+/** Shared single/room capacity policy; only callers decide when an on-demand tidy is allowed. */
+export function compactionThresholds(model: Model<string>) {
+ const capacity = channelCapacity(model);
+ const override = Number(process.env.PIA_TIDY_MIN_TOKENS);
+ const tidyThreshold = !channelCapabilities(model).supportsSummary ? Infinity
+  : override > 0 && Number.isFinite(override) ? override
+  : channelCapabilities(model).ownsContext ? Math.floor(capacity.tokenBudget * 0.85)
+  : Math.min(150_000, Math.floor(capacity.tokenBudget * 0.7));
+ return { ...capacity, tidyThreshold };
+}

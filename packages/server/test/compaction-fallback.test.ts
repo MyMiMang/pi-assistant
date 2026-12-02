@@ -24,28 +24,29 @@ test("只识别明确上下文溢出；不借内容拒绝、认证、网络或�
 });
 
 for (const api of ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "google-vertex"]) {
-	test(`${api} 共用整理层：中途失败后续跑，切换协议不能借用旧进度`, async () => {
+	test(`${api} 共用整理层：中途失败后续跑，跨协议复用同内容块进度`, async () => {
 		const target = model("ordinary-fixture", api);
 		const manager = SessionManager.inMemory();
 		const tail = manager.appendMessage(user("保留的近期内容"));
 		const history = [user("完整历史" + "中".repeat(30_000))];
-		const total = summaryPlan(target, history, "", "").parts.length;
+		const inputs: string[] = [];
 		let requests = 0;
 		const confirmations: number[] = [];
 		const hook = getHook(boundedCompaction({ progress: p => { if (p.status === "running" && p.completed === p.resumed) confirmations.push(p.resumed); } }), manager);
 		const ctx = { model: target, getSystemPrompt: () => "", sessionManager: manager, abort: () => {}, modelRegistry: {
-			find: () => target, hasConfiguredAuth: () => true, streamSimple: () => ({ result: async () => ++requests === 2 ? reply("", "429 quota exceeded") : reply("成功摘要，保留待办") }),
+			find: () => target, hasConfiguredAuth: () => true, streamSimple: (_m: unknown, context: unknown) => ({ result: async () => { inputs.push(JSON.stringify(context)); return ++requests === 2 ? reply("", "429 quota exceeded") : reply("成功摘要，保留待办"); } }),
 		} };
 		const event = { reason: "manual", signal: new AbortController().signal, preparation: { messagesToSummarize: history, turnPrefixMessages: [], firstKeptEntryId: tail, tokensBefore: 1000,
 			fileOps: { read: new Set(), written: new Set(), edited: new Set() } } };
 		assert.deepEqual(await hook(event, ctx), { cancel: true });
 		assert.equal(requests, 2);
 		assert.ok((await hook(event, ctx) as { compaction?: unknown }).compaction);
-		assert.deepEqual(confirmations, [0, 1]);
-		assert.equal(requests, total + 1, "成功段只请求一次");
+		assert.ok(confirmations.includes(1));
+		assert.equal(inputs.filter(input => input === inputs[0]).length, 1, "成功块只请求一次");
+		const before = requests;
 		target.api = "different-route";
-		await hook(event, ctx);
-		assert.equal(confirmations.at(-1), 0, "换协议后重新校验，不沿用旧断点");
+		assert.ok((await hook(event, ctx) as { compaction?: unknown }).compaction);
+		assert.equal(requests, before, "换协议继续复用同内容块和归约结果");
 	});
 }
 
@@ -95,15 +96,7 @@ test("长工具输出不被 SDK 摘要截断；AGY 字符约束进入分批", ()
 	], "", "");
 	assert.ok(plan.parts.length > 1);
 	assert.ok(plan.parts.every(p => p.length < 60_000));
-	const frames = plan.parts.flatMap(part => part.trim().split("\n").map(line => JSON.parse(line)));
-	assert.equal(JSON.parse(frames.map(f => f.text).join(""))[0].text, value);
-	for (const [i, f] of frames.entries()) {
-		assert.equal(f.toolCallId, "pair-19");
-		assert.equal(f.isError, true);
-		assert.equal(f.fragment, i + 1);
-		assert.equal(f.start, frames[i - 1]?.end ?? 0);
-		assert.equal(f.end - f.start, f.text.length);
-	}
+	assert.equal(plan.parts.join(""), `[toolResult read id=pair-19 error]\n${value}\n\n`);
 });
 
 test("不同调用 ID 交换后摘要输入不同，巨大调用参数跨批仍带配对和顺序", () => {
@@ -117,11 +110,10 @@ test("不同调用 ID 交换后摘要输入不同，巨大调用参数跨批仍�
 	const plan = (a: string, b: string) => summaryPlan(model("primary"), history(a, b), "", "").parts.join("");
 	const source = plan("A", "B");
 	assert.notEqual(source, plan("B", "A"));
-	const frames = source.trim().split("\n").map(line => JSON.parse(line));
-	const first = frames.filter(f => f.role === "assistant" && f.toolCallId === "A");
-	assert.ok(first.length > 1);
-	assert.ok(first.every(f => f.toolName === "write" && f.messageIndex === 0 && f.blockIndex === 0));
-	assert.deepEqual(JSON.parse(first.map(f => f.text).join("")), { path: "a.ts", content: "x".repeat(120_000) + "末尾" });
+	assert.ok(summaryPlan(model("primary"), history("A","B"), "", "").parts.length > 1);
+	const first = source.match(/\[toolCall write id=A\]\n([^]*?)\n\n\[toolCall write id=B\]/)?.[1];
+	assert.ok(first);
+	assert.deepEqual(JSON.parse(first), { path: "a.ts", content: "x".repeat(120_000) + "末尾" });
 });
 
 function recordWrite(manager: SessionManager, path: string) {

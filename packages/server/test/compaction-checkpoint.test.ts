@@ -66,6 +66,8 @@ test("完整生成结果先落断点，取消后不继续；不完整、工具�
 	}
 });
 
+import { BLOCK_CHECKPOINT_TYPE } from "../src/pi-adapter/compaction-blocks.ts";
+
 test("真实 Pi 文件和 Codex 登录编码：额度失败后重开会话只发送剩余段，完整结束才提交一次", async t => {
 	let fail = true;
 	const server = await startMockCodex(() => {
@@ -95,7 +97,7 @@ test("真实 Pi 文件和 Codex 登录编码：额度失败后重开会话只发
 	session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
 	await assert.rejects(compactSession(session), /usage limit/);
 	assert.equal(session.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
-	assert.equal(session.sessionManager.getEntries().filter(e => e.type === "custom" && e.customType === CHECKPOINT_TYPE).length, 2);
+	assert.equal(session.sessionManager.getEntries().filter(e => e.type === "custom" && e.customType === BLOCK_CHECKPOINT_TYPE).length, 2);
 	assert.equal(progress.at(-1)?.completed, 2);
 	assert.equal(progress.at(-1)?.status, "error");
 	const firstInputs = server.seen.slice(0, 2).map(r => JSON.stringify(r.input));
@@ -104,11 +106,11 @@ test("真实 Pi 文件和 Codex 登录编码：额度失败后重开会话只发
 	session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
 	fail = false;
 	await compactSession(session);
-	assert.equal(confirmations[1].resumed, 2);
-	assert.equal(confirmations[1].remaining, confirmations[0].remaining - 2);
-	assert.equal(server.seen.length, confirmations[0].remaining + 1, "只多发一次失败请求，成功段不重发");
+	assert.ok(confirmations.some(p => p.resumed >= 2));
+	assert.ok(progress.at(-1)!.resumed >= 2);
+	assert.equal(server.seen.filter(r => firstInputs.includes(JSON.stringify(r.input))).length, 2, "成功块不重发");
 	assert.ok(server.seen.slice(3).every(r => !firstInputs.includes(JSON.stringify(r.input))));
-	assert.match(JSON.stringify(server.seen[3].input), /已完成检查/);
+	assert.match(JSON.stringify(server.seen.at(-1)!.input), /已完成检查/, "最终归约读取块摘要");
 	assert.equal(session.sessionManager.getEntries().filter(e => e.type === "compaction").length, 1);
 	assert.equal(progress.at(-1)?.status, "done");
 	assert.equal(progress.at(-1)?.completed, progress.at(-1)?.total);

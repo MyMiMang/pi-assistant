@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { summaryPlan } from "./compaction-budget.ts";
+import { BLOCK_CHECKPOINT_TYPE } from "./compaction-blocks.ts";
 
 export const CHECKPOINT_TYPE = "pia-compaction-checkpoint";
 // Bump when source serialization/summary meaning changes. Length guidance keeps v3 sources
@@ -12,7 +13,7 @@ export type SummaryCheckpoint = { identity: string; prefix: string; completed: n
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const compactionModelRoute = (m: Model<string> | undefined) => m && JSON.stringify([m.provider, m.id, m.api, m.baseUrl, m.contextWindow, m.maxTokens]);
 export const compactionAnchor = (entries: readonly SessionEntry[]) => entries.findLast(e =>
-	e.type !== "usage" && !(e.type === "custom" && e.customType === CHECKPOINT_TYPE))?.id;
+	e.type !== "usage" && !(e.type === "custom" && (e.customType === CHECKPOINT_TYPE || e.customType === BLOCK_CHECKPOINT_TYPE)))?.id;
 
 export function summaryCheckpoints(model: Model<string>, plan: ReturnType<typeof summaryPlan>, entries: readonly SessionEntry[]) {
 	const identity = hash(JSON.stringify([CHECKPOINT_VERSION, compactionModelRoute(model), plan.output, plan.carry, plan.budget, plan.focus]));

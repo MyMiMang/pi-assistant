@@ -140,7 +140,7 @@
 | `test/prompt-preflight.test.ts`、`test/cache-warming.test.ts` | Pi 1.7 离线回归：发送即忙、preflight 插话 FIFO/撤回与隐藏/后台队列；主/群对话 idle 保活、其他默认 streaming，公开 usage 事件经既有账本落账且不延长空闲寿命 |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox，实时调用 WeakMap 中宿主注入的读取器（未绑定返回 undefined），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
-| `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生执行能力、字符容量和已观察的线路 token 限额 |
+| `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生能力、单聊/群聊容量与整理阈值、线路限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算边界批量归档、超大旧历史临时投影、当前分支按 ID 回查原文 |
 | `pi-adapter/tool-packs.ts` | 按组延迟声明、SDK 搜索、已完成回合闲置回收；CLI 目录提示沿用原审批 |
 | `pi-adapter/cli-models/tool-gateway.ts` | CLI 稳定工具投影与协议解包纯逻辑；目标调用交 Pi 原生审批执行 |
@@ -151,7 +151,9 @@
 | `pi-adapter/compaction-tail.ts` | 整理前后按持久化尾部核验，AGY 按实际文字和图片占位核验；保护最终用户入口和完整工具组，只从原始分支附加已成功配对的文件事实 |
 | `pi-adapter/compaction-files.ts`、`test/compaction-files.test.ts` | 文件清单保存在整理元数据，模型只携带有界索引；迁移旧中文 / SDK 附录，复用 history_read 按分支分页回查 |
 | `pi-adapter/compaction-output.ts`、`compaction-runner.ts`、`test/compaction-output.test.ts` | 通用摘要格式和长度约束；完整结果先持久保存，超长只收短摘要一次，失败/停止/重启恢复不重读已处理历史 |
-| `pi-adapter/compaction-checkpoint.ts`、`test/compaction-checkpoint.test.ts` | Pi 公开 custom entry 保存逐段摘要；线路/重点/历史前缀校验、重开续跑、取消与失败不提交半成品 |
+| `pi-adapter/compaction-checkpoint.ts`、`test/compaction-checkpoint.test.ts` | 旧 v3 断点兼容读取与新旧检查点锚点排除；取消不提交半成品 |
+| `pi-adapter/compaction-blocks.ts`、`test/compaction-blocks.test.ts` | 纯文本标准块、模型无关内容哈希、历史/重点隔离和 Map-Reduce 规划 |
+| `test/native-acp-degrade.test.ts`、`test/compaction-thresholds.test.ts` | 假原生 ACP 免费归档/正式摘要续聊/超窗零启动与群聊阈值统一 |
 | `test/compaction-fallback.test.ts`、`test/bind-session-compaction.test.ts` | 五种 API 共用整理 hook 的失败续跑、切换失效与通知故障保护；持久进度卡更新及操作/对话隔离 |
 | `agent-runtime/compaction-selection.ts` | 助理与默认模型保存，通知进行中的整理停止使用旧选择 |
 | `agent-runtime/compaction-effects.ts` | 整理终止、逐段进度卡和摘要用量落盘；手动弹窗按操作读取同一卡片，复用消息与用量账本 |

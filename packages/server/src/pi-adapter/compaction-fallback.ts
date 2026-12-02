@@ -8,9 +8,9 @@ import { planCompactionSlice, verifyCompactedContextFit } from "./compaction-tai
 import { compactionFileAppendix as fileAppendix, describeCompactionFiles as describeFiles, splitCompactionFiles } from "./compaction-files.ts";
 import { workingMessages } from "./working-context.ts";
 import { finalPayloadOverBudget, maxSummaryReserve, observeInputLimit, requireSummaryOutputCap, SUMMARY_INPUT_TOO_LARGE, summaryPlan } from "./compaction-budget.ts";
-import { CHECKPOINT_TYPE, compactionAnchor, compactionModelRoute as route, summaryCheckpoints } from "./compaction-checkpoint.ts";
-import { summaryBytes } from "./compaction-output.ts";
-import { runSummaryPlan } from "./compaction-runner.ts";
+import { compactionAnchor, compactionModelRoute as route } from "./compaction-checkpoint.ts";
+import { BLOCK_CHECKPOINT_TYPE, blockSourceScope, planBlockCompaction } from "./compaction-blocks.ts";
+import { runBlockCompaction } from "./compaction-runner.ts";
 
 type ModelRef = { provider: string; id: string };
 export type CompactionTrigger = "preflight" | "overflow" | "manual";
@@ -103,8 +103,9 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			if (!slice) throw new Error("摘要和保留的近期消息仍无法放进当前模型，未发送整理请求。");
 			const history = workingMessages([...p.messagesToSummarize, ...p.turnPrefixMessages, ...slice.moved], entries, model.contextWindow, { mode: "compact" });
 			const previous = branch.findLast(e => e.type === "compaction");
-			const plan = summaryPlan(model, history, splitCompactionFiles(p.previousSummary ?? "", previous?.details).summary, event.customInstructions ?? "");
-			const checkpoints = summaryCheckpoints(model, plan, manager.getBranch?.() ?? []);
+			const focus = event.customInstructions ?? "";
+			const plan = planBlockCompaction(history, splitCompactionFiles(p.previousSummary ?? "", previous?.details).summary, focus,
+				summaryPlan(model, [], "", focus), manager.getBranch?.() ?? [], blockSourceScope(branch));
 			const validateHistory = () => {
 				if (ctx.sessionManager !== manager || manager.getSessionId() !== id || compactionAnchor(manager.getBranch?.() ?? []) !== anchor)
 					throw new Error("整理期间会话历史已变化，请重新整理。");
@@ -115,10 +116,9 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 					throw new Error("整理期间会话或模型线路已变化，请重新整理。");
 			};
 			validate();
-			progress = { ...progress, total: plan.parts.length, completed: checkpoints.resume.completed, resumed: checkpoints.resume.completed,
-				needsReduction: summaryBytes(checkpoints.resume.summary) > plan.carry };
+			progress = { ...progress, total: plan.direct ? 1 : plan.blocks.length + 1 };
 			if (notifyProgress(progress)) managed.add(manager);
-			const result = await runSummaryPlan(plan, signal,
+			const result = await runBlockCompaction(plan, signal,
 				(context, maxTokens, requestSignal) => {
 					validate();
 					const streamOptions = { maxTokens, signal: requestSignal, piaContextSummary: true, piaModelSelection: signal, maxRetries: 0, cacheRetention: "none" as const,
@@ -137,13 +137,13 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 						try { options.usage?.(model, response.usage); } catch { /* An optional accounting notification cannot discard a saved reply. */ }
 					}
 					validate();
-				}, checkpoints.resume, (completed, summary) => {
-					// Persist complete replies even if a stop/model switch raced the response.
-					// Identity still binds them to the original route; changed branches cannot receive them.
+				}, checkpoint => {
+					// Content identity is model-independent; changed branches cannot receive late replies.
 					validateHistory();
-					pi.appendEntry(CHECKPOINT_TYPE, checkpoints.checkpoint(completed, summary));
+					pi.appendEntry(BLOCK_CHECKPOINT_TYPE, checkpoint);
+				}, state => {
 					if (progress) {
-						progress = { ...progress, completed, needsReduction: summaryBytes(summary) > plan.carry };
+						progress = { ...progress, ...state };
 						if (notifyProgress(progress)) managed.add(manager);
 					}
 				});

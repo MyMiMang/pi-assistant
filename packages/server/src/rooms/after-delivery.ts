@@ -4,7 +4,7 @@
  *  - 整理：群空闲、没有别的进行中 / 待确认项目时，把成员的群会话用 Pi 自带的整理上下文各整理一次（原始记录留在会话文件里）。
  *    整理期间群里的下一轮先等它做完（scheduler 调 tidyingOf），不和整理同时跑。
  */
-import { channelCapabilities, channelCapacity } from "../pi-adapter/channel-capabilities.ts";
+import { channelCapabilities, compactionThresholds } from "../pi-adapter/channel-capabilities.ts";
 import { reportedContextTokens } from "../pi-adapter/context-ownership.ts";
 import { archiveIdleWorkingContext } from "../pi-adapter/working-context-extension.ts";
 import { HISTORY_TOOL, workingContextPlan } from "../pi-adapter/working-context.ts";
@@ -31,13 +31,12 @@ function canTidy(key: string, tokens: number, threshold = TIDY_MIN_TOKENS()) {
 	return tokens >= threshold && (failed === undefined || tokens >= failed + TIDY_RETRY_GROWTH);
 }
 
-function roomTidyUsage(s: NonNullable<ReturnType<typeof runtime>["session"]>, dbTokens: number, projectedTokens: () => number) {
+export function roomTidyUsage(s: NonNullable<ReturnType<typeof runtime>["session"]>, dbTokens: number, projectedTokens: () => number) {
 	if (!s.model) return;
 	const caps = channelCapabilities(s.model);
 	if (!caps.supportsSummary) return { tokens: 0, threshold: Infinity };
-	const budget = channelCapacity(s.model).tokenBudget;
+	const { tidyThreshold: threshold } = compactionThresholds(s.model);
 	const tokens = caps.ownsContext ? reportedContextTokens(s) ?? (dbTokens > 0 ? dbTokens : projectedTokens()) : projectedTokens();
-	const threshold = process.env.PIA_TIDY_MIN_TOKENS ? TIDY_MIN_TOKENS() : caps.ownsContext ? Math.floor(budget * 0.85) : Math.min(TIDY_MIN_TOKENS(), Math.floor(budget * 0.7));
 	return { tokens, threshold };
 }
 

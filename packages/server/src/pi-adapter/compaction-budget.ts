@@ -1,5 +1,6 @@
 import { type Model, type Context } from "@earendil-works/pi-ai";
-import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import { serializeCompactionRecords, splitBlockText } from "./compaction-blocks.ts";
 
 import { channelCapacity, WRAPPER_RESERVE } from "./channel-capabilities.ts";
 import { estimatePayloadTokens, measureUnifiedTokens, estimateContextTokens } from "./budget-meter.ts";
@@ -10,7 +11,6 @@ type SummaryMessages = Parameters<typeof convertToLlm>[0];
 export const SUMMARY_INPUT_TOO_LARGE = "单次整理请求超出渠道容量，尚未发送。";
 const SUMMARY_BYTES_PER_OUTPUT_TOKEN = 8;
 const MIN_OUTPUT_TOKENS = 128;
-const bytes = (value: string) => Buffer.byteLength(value);
 export const inputBudget = (model: Model<string>, output?: number) => channelCapacity(model, output).tokenBudget;
 
 export function requestSize(context: Context): number {
@@ -46,12 +46,12 @@ export function finalPayloadOverBudget(model: Model<string>, payload: unknown, o
 		contents: p.contents, systemInstruction: config.systemInstruction, googleTools: config.tools, toolConfig: config.toolConfig, responseSchema: config.responseSchema, responseJsonSchema: config.responseJsonSchema }) > inputBudget(model, reserve);
 }
 
-export const summaryOutputBudget = (model: Model<string>) => Math.min(model.maxTokens, Math.max(MIN_OUTPUT_TOKENS, Math.floor(model.contextWindow / 32)), 1024);
-const summaryCarryBudget = (output: number) => output * SUMMARY_BYTES_PER_OUTPUT_TOKEN;
+export const summaryOutputBudget = (model: Model<string>) => Math.min(model.maxTokens, model.contextWindow >= 256_000 ? 3072 : model.contextWindow >= 128_000 ? 2048 : Math.min(Math.max(MIN_OUTPUT_TOKENS, Math.floor(model.contextWindow / 32)), 1024));
+const summaryCarryBudget = (model: Model<string>, output: number) => Math.min(output * SUMMARY_BYTES_PER_OUTPUT_TOKEN, Math.floor(channelCapacity(model).charBudget * 0.28));
 
 /** In the worst case, every allowed summary byte is one character. */
 export const maxSummaryReserve = (model: Model<string>, extraAppendixChars: number) =>
-	"x".repeat(summaryCarryBudget(summaryOutputBudget(model)) + extraAppendixChars);
+	"x".repeat(summaryCarryBudget(model, summaryOutputBudget(model)) + extraAppendixChars);
 
 export function summaryPlan(model: Model<string>, messages: SummaryMessages, previous: string, focus: string) {
 	const output = summaryOutputBudget(model);
@@ -65,61 +65,12 @@ export function summaryPlan(model: Model<string>, messages: SummaryMessages, pre
 	};
 	// The existing 128-unit envelope also covers the short explicit length instruction.
 	const overhead = encodedSize(prompt("", "", focus)) + 128;
-	const carry = summaryCarryBudget(output);
+	const carry = summaryCarryBudget(model, output);
 	// Leave room for channel framing and the prior summary, without assuming an output cap.
 	const charCap = channelCapacity(model).charBudget - WRAPPER_RESERVE;
 	const limit = Math.min(budget, charCap) - overhead - carry;
 	if (output < MIN_OUTPUT_TOKENS || limit <= 0) throw new Error("所选摘要模型没有足够空间整理这段历史。");
-	const parts: string[] = [];
-	let part = "", size = 0;
-	const flush = () => {
-		if (!size) return;
-		// The finite transcript determines the exact call count, confirmed before any
-		// request. An arbitrary eight-call ceiling stranded older, very long chats.
-		parts.push(part); part = ""; size = 0;
-	};
-	const push = (block: string) => {
-		const n = encodedSize(block);
-		if (n <= limit) {
-			if (size + n > limit) flush();
-			part += block; size += n;
-			return;
-		}
-		// Split without dropping content or breaking a Unicode scalar. Quotes/control characters
-		// count by their JSON representation, not raw UTF-16 length.
-		for (const ch of block) {
-			const b = encodedSize(ch, true);
-			if (b > limit) throw new Error("整理模型窗口太小，未发送摘要请求。");
-			if (size + b > limit) flush();
-			part += ch; size += b;
-		}
-	};
-	if (previous) push(`<earlier-summary>\n${previous}\n</earlier-summary>\n\n`);
-	const tool = (metadata: Record<string, unknown>, source: string) => {
-		let start = 0, end = 0, encoded = 0, fragment = 1;
-		const frame = (text: string, to: number) => `${JSON.stringify({ ...metadata, fragment, start, end: to, text })}\n`;
-		// Both the record encoding and its enclosing prompt's JSON encoding count.
-		const room = limit - encodedSize(frame("", source.length)) - 32;
-		if (room < 16) throw new Error("工具记录包装超过整理预算，未发送。");
-		const emit = () => { push(frame(source.slice(start, end), end)); start = end; encoded = 0; fragment++; };
-		for (const ch of source) {
-			const n = encodedSize(JSON.stringify(ch).slice(1, -1), true);
-			if (encoded + n > room) emit();
-			encoded += n; end += ch.length;
-		}
-		emit();
-	};
-	for (const [messageIndex, message] of convertToLlm(messages).entries()) {
-		if (message.role === "toolResult") {
-			tool({ role: message.role, messageIndex, toolName: message.toolName, toolCallId: message.toolCallId, isError: message.isError },
-				JSON.stringify(message.content.map(b => b.type === "text" ? b : { type: "image" })));
-		} else if (message.role === "assistant" && message.content.some(b => b.type === "toolCall")) {
-			for (const [blockIndex, block] of message.content.entries()) {
-				if (block.type === "toolCall") tool({ role: message.role, messageIndex, blockIndex, toolName: block.name, toolCallId: block.id }, JSON.stringify(block.arguments));
-				else if (block.type === "text") push(`${serializeConversation([{ ...message, content: [block] }])}\n\n`);
-			}
-		} else push(`${serializeConversation([message])}\n\n`);
-	}
-	flush();
-	return { parts, output, carry, budget, charBudget: charCap, focus };
+	const text = (previous ? `<earlier-summary>\n${previous}\n</earlier-summary>\n\n` : "") + serializeCompactionRecords(messages);
+	const parts = splitBlockText(text, limit, Number.isFinite(charCap) ? limit : Infinity, true);
+	return { parts, output, carry, budget, charBudget: charCap, focus, limit };
 }
