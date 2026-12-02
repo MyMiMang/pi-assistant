@@ -20,6 +20,7 @@ type Exec = (tool: string, args: Record<string, unknown>) => Promise<ExecResult>
 type Classify = (context: { images?: unknown[]; state: Record<string, unknown> }) => Promise<{ stopReason: string; answers: Record<string, unknown>; errorMessage?: string }>;
 interface Tool {
 	name: string;
+	parameters: { properties: Record<string, unknown> };
 	execute: (id: string, params: unknown, signal: AbortSignal | undefined, onUpdate: unknown, ctx: unknown) => Promise<{ content: { type: string; text?: string }[]; details?: unknown }>;
 }
 const ok = (text = "done"): ExecResult => ({ isError: false, result: { content: [{ type: "text", text }] } });
@@ -191,6 +192,70 @@ test("不传 target：沿用上一次的目标；第一次就不传时报错文�
 	const clicks = world.calls.filter((c) => c.tool === `${HOST}browser_click`);
 	assert.equal(clicks.length, 2);
 	assert.equal(clicks[1]!.args.tab_id, "t1", "第二次省略 target，用的是上一次的");
+});
+
+test("window target schema：host / 限定 / sandbox 均声明 number|string 的 window_id", () => {
+	type WindowSchema = { properties: { window_id?: { anyOf?: { type: string }[] } } };
+	for (const o of [{ target: "host", browser: true }, { target: "host", browser: false }, { target: "sandbox", browser: false }] as const) {
+		const { tools } = register(o);
+		const tool = tools.get(o.target === "host" ? "hostpc_quick_steps" : "computer_quick_steps")!;
+		const target = tool.parameters.properties.target as WindowSchema & { anyOf?: WindowSchema[] };
+		const window = target.anyOf?.find((t) => t.properties.window_id) ?? target;
+		assert.deepEqual(window.properties.window_id?.anyOf?.map((t) => t.type), ["number", "string"]);
+	}
+});
+
+test("window target 校验：非法 ID 在 steps / goal 的任何读取、模型调用或动作之前被拒绝", async () => {
+	const invalid = ["", "abc", "-1", "1.5", Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, -Infinity, 1.5, -1, undefined, null, true];
+	for (const o of [{ target: "host", browser: true }, { target: "host", browser: false }, { target: "sandbox", browser: false }] as const) {
+		const { tools } = register(o);
+		const tool = tools.get(o.target === "host" ? "hostpc_quick_steps" : "computer_quick_steps")!;
+		const calls: string[] = [];
+		let modelLookups = 0;
+		const ctx = fakeCtx(async (name) => (calls.push(name), ok()), pick("c1"));
+		const find = ctx.modelRegistry.findOfType;
+		ctx.modelRegistry.findOfType = () => (modelLookups++, find());
+		for (const window_id of invalid) {
+			for (const action of [{ steps: [{ do: "press", what: "回车", key: "return" }] }, { goal: "看更多", inputs: [] }]) {
+				await assert.rejects(tool.execute("id", { target: { kind: "window", pid: 7, window_id }, ...action }, undefined, undefined, ctx), /window 目标.*window_id/, `${typeof window_id}: ${String(window_id)}`);
+			}
+		}
+		assert.deepEqual(calls, []);
+		assert.equal(modelLookups, 0);
+		await assert.rejects(tool.execute("id", { steps: [{ do: "press", what: "回车", key: "return" }] }, undefined, undefined, ctx), /没有当前目标/, "非法目标不能被记住");
+	}
+});
+
+test("window target：get_window_state / click 和记住的目标均保留 ID 类型与精度", async () => {
+	for (const o of [{ target: "host", browser: true }, { target: "sandbox", browser: false }] as const) {
+		const prefix = o.target === "host" ? HOST : "mcp__computer__";
+		for (const window_id of [0, 8, Number.MAX_SAFE_INTEGER, "0", "0008", "9007199254740993"]) {
+			const { tools } = register(o);
+			const tool = tools.get(o.target === "host" ? "hostpc_quick_steps" : "computer_quick_steps")!;
+			const calls: { tool: string; args: Record<string, unknown> }[] = [];
+			let clicks = 0;
+			let snapshots = 0;
+			const exec: Exec = async (tool, args) => {
+				calls.push({ tool, args });
+				if (tool === `${prefix}get_window_state`) return { isError: false, result: { content: [], structuredContent: { elements: [{ element_token: `s${++snapshots}:1`, role: "button", label: "确定" }], tree_markdown: `- AXStaticText = "${clicks}"` } } };
+				if (tool === `${prefix}click`) clicks++;
+				return ok();
+			};
+			let asked = 0;
+			const ctx = fakeCtx(exec, async () => (asked++, await pick("c1")()));
+			const steps = [{ do: "click", what: "确定" }];
+			const first = await tool.execute("id", { target: { kind: "window", pid: 7, window_id }, steps }, undefined, undefined, ctx);
+			const next = await tool.execute("id", { steps }, undefined, undefined, ctx);
+			assert.match(textOf(first), /全部 1 步做完/);
+			assert.match(textOf(next), /全部 1 步做完/);
+			assert.deepEqual(calls.map((c) => c.tool.replace(prefix, "")), ["get_window_state", "click", "get_window_state", "get_window_state", "click", "get_window_state"]);
+			for (const c of calls) assert.equal(c.args.window_id, window_id);
+			assert.deepEqual(calls[0]!.args, { pid: 7, window_id, tree_format: "both", include_screenshot: false });
+			assert.deepEqual(calls[1]!.args, { pid: 7, window_id, element_token: "s1:1" });
+			assert.deepEqual(calls[4]!.args, { pid: 7, window_id, element_token: "s3:1" });
+			assert.equal(asked, 0);
+		}
+	}
 });
 
 test("工具声明自己不直接碰外部（openWorldHint:false），通用审批不会为它多弹一张卡；里面的动作照常单独审批", () => {

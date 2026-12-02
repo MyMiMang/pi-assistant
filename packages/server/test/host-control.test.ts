@@ -55,6 +55,8 @@ test("ext-computer 本机目标：MCP 服务名独立、逐项审批、本任务
 	assert.equal(servers[0].name, HOST_MCP_SERVER);
 	assert.deepEqual(servers[0].cfg.args, ["mcp", "--socket", "/s"]);
 	assert.equal(servers[0].cfg.env.CUA_DRIVER_TELEMETRY, "0");
+	assert.equal(servers[0].cfg.env.CUA_DRIVER_RS_TELEMETRY_ENABLED, "0");
+	assert.equal(servers[0].cfg.env.CUA_TELEMETRY_ENABLED, "0");
 	assert.ok(!tools.includes("computer_screenshot"), "本机不提供整屏截图");
 	const call = (tool: string, input: Record<string, unknown> = {}) => handler!({ toolName: `${HOST_MCP_PREFIX}${tool}`, input });
 	assert.equal(await call("list_windows"), undefined, "只读观察不审批");
@@ -472,7 +474,13 @@ test("原生驱动环境：MCP 命令用自有启动器全量替换，HOME 是 O
 		assert.ok(cmd.args.includes(`--set=HOME=${userInfo().homedir}`), "`cua-driver mcp` 是原生进程，HOME 必须来自 OS 账户信息");
 		for (const k of ["CFFIXED_USER_HOME", "TMPDIR"]) assert.ok(cmd.args.includes(`--strip=${k}`), `${k} 必须由启动器删掉（argv 里只有键名）`);
 		assert.equal(cmd.env.CUA_DRIVER_TELEMETRY, "0");
-		// 扩展侧原本另塞的两个变量必须进 argv 的 --set，否则全量替换后会丢（run_script 会被重新放开）。
+		const daemonEnv = hc.driverEnv(); // 直接核验生产环境构造路径，不启动真实驱动。
+		for (const key of ["CUA_DRIVER_RS_TELEMETRY_ENABLED", "CUA_TELEMETRY_ENABLED", "CUA_DRIVER_TELEMETRY"]) {
+			assert.equal(daemonEnv[key], "0", `driverEnv: ${key}`);
+			assert.equal(cmd.env[key], "0", `MCP env: ${key}`);
+			assert.ok(cmd.args.includes(`--set=${key}=0`), `MCP 启动器 argv: ${key}`);
+		}
+		// 扩展侧固定安全变量必须进 argv 的 --set，否则全量替换后会丢（run_script 会被重新放开）。
 		assert.equal(cmd.env.CUA_DRIVER_DISABLE_RUN_SCRIPT, "1");
 		assert.ok(cmd.args.includes("--set=CUA_DRIVER_DISABLE_RUN_SCRIPT=1"));
 		// 数据 / profile 隔离变量照旧保留（隔离靠它们，不靠改 HOME）。

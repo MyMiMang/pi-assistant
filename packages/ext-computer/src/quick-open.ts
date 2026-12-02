@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { unwrapStructured } from "./structured.ts";
 import { observe as observePage, pageSummary, sleep, textOf, type ExecContext, type Outcome } from "./quick-io.ts";
-import { asObj, type QuickTarget } from "./quick-steps.ts";
+import { asObj, parseWindowId, type QuickTarget } from "./quick-steps.ts";
 import { QUICK_ACTION_PARAMS, runQuickAction, type QuickActionContext, type QuickActionParams, type QuickStepsConfig } from "./quick-steps-tool.ts";
 
 export interface QuickOpenOptions {
@@ -87,7 +87,7 @@ export function registerQuickOpen(pi: ExtensionAPI, o: QuickOpenOptions & { conf
 			/** list_windows 最多试 10 次、每次间隔 300 毫秒，返回按优先级排好的窗口列表 */
 			const waitWindows = async (pid: number) => {
 				for (let i = 0; i < 10; i++) {
-					const list = windowsInOrder(structured(await exec("list_windows", { pid, session }))).filter((w) => num(w.window_id) !== undefined);
+					const list = windowsInOrder(structured(await exec("list_windows", { pid, session }))).filter((w) => parseWindowId(w.window_id) !== undefined);
 					if (list.length) return list;
 					if (i < 9) await sleep(300);
 				}
@@ -100,9 +100,9 @@ export function registerQuickOpen(pi: ExtensionAPI, o: QuickOpenOptions & { conf
 				let pid: number | undefined;
 				if ((p.browser ?? "isolated") === "user") {
 					const chrome = windowsInOrder(structured(await exec("list_windows", { app: "Chrome", session })))[0];
-					if (!chrome || num(chrome.pid) === undefined || num(chrome.window_id) === undefined) throw new Error("没找到正在运行的 Chrome");
+					if (!chrome || num(chrome.pid) === undefined || parseWindowId(chrome.window_id) === undefined) throw new Error("没找到正在运行的 Chrome");
 					pid = num(chrome.pid)!;
-					await exec("browser_prepare", { pid, window_id: num(chrome.window_id), session, strategy: { kind: "existing_profile" } });
+					await exec("browser_prepare", { pid, window_id: parseWindowId(chrome.window_id), session, strategy: { kind: "existing_profile" } });
 				} else {
 					pid = num(structured(await exec("browser_prepare", { allow_launch: true, profile: { mode: "isolated_new" }, session }))?.prepared_pid);
 					if (pid === undefined) throw new Error("browser_prepare 没有返回 prepared_pid");
@@ -113,7 +113,7 @@ export function registerQuickOpen(pi: ExtensionAPI, o: QuickOpenOptions & { conf
 				let state: Record<string, unknown> | null = null;
 				let bound: Record<string, unknown> | null = null;
 				for (const w of wins) {
-					const s = structured(await exec("get_browser_state", { pid, window_id: num(w.window_id)!, session }));
+					const s = structured(await exec("get_browser_state", { pid, window_id: parseWindowId(w.window_id)!, session }));
 					if (s) state = s;
 					if (s?.binding_quality === "exact" && s?.mutation_allowed === true) {
 						bound = s;
@@ -122,7 +122,7 @@ export function registerQuickOpen(pi: ExtensionAPI, o: QuickOpenOptions & { conf
 				}
 				if (!bound) {
 					const hint = asObj(state?.next_call) ?? asObj(asObj(state?.detail)?.next_call);
-					const suggested = num(asObj(hint?.arguments)?.window_id);
+					const suggested = parseWindowId(asObj(hint?.arguments)?.window_id);
 					if (suggested !== undefined) {
 						const s = structured(await exec("get_browser_state", { pid, window_id: suggested, session }));
 						if (s) state = s;
@@ -154,7 +154,7 @@ export function registerQuickOpen(pi: ExtensionAPI, o: QuickOpenOptions & { conf
 				if (pid === undefined) throw new Error(`打开「${app}」后没找到它的窗口`);
 				const win = (await waitWindows(pid))[0];
 				if (!win) throw new Error(`打开「${app}」后一直没等到窗口`);
-				target = { kind: "window", pid, window_id: num(win.window_id)! };
+				target = { kind: "window", pid, window_id: parseWindowId(win.window_id)! };
 				label = app!;
 			}
 			// 刚打开 / 刚导航时页面可能还没渲染出元素：读到空就等一下再读（最多 3 次），不让大模型为此再多一轮

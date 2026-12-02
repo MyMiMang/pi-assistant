@@ -16,8 +16,16 @@ export interface QuickStep {
 	files?: string[];
 	key?: string;
 }
+/** 窗口 ID：旧版 number 和新版纯数字 string 均原样传递，不将字符串转成数字。 */
+export type WindowId = number | string;
+/** 只接受非负安全整数或纯数字字符串（大 ID 保留字符串，避免精度丢失）。 */
+export function parseWindowId(v: unknown): WindowId | undefined {
+	if (typeof v === "number") return Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+	return typeof v === "string" && /^[0-9]+$/.test(v) ? v : undefined;
+}
+
 /** 操作目标：网页（cua 的 CDP 浏览器）或者一个窗口 */
-export type QuickTarget = { kind: "browser"; tab_id: string; target_id?: string; session?: string } | { kind: "window"; pid: number; window_id: number };
+export type QuickTarget = { kind: "browser"; tab_id: string; target_id?: string; session?: string } | { kind: "window"; pid: number; window_id: WindowId };
 /** 候选元素：`id` 是给决策模型看的编号（c1、c2…），`handle` 是网页 ref 或窗口 element_token */
 export interface Candidate {
 	id: string;

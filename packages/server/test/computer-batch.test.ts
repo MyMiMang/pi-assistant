@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 await import("./setup.ts");
-const { computerExtension, expandComputerSteps, HIDDEN_TOOLS, HOST_MCP_PREFIX, CUA_BROWSER_TOOLS, STEP_CHECK, STEP_UNKNOWN } = await import("@pi-assistant/ext-computer");
+const { computerExtension, expandComputerSteps, browserFileViolation, isSensitiveAction, hostDesktopPrompt, HIDDEN_TOOLS, INPUT_TOOLS, HOST_MCP_PREFIX, MCP_PREFIX, CUA_BROWSER_TOOLS, STEP_CHECK, STEP_UNKNOWN } = await import("@pi-assistant/ext-computer");
+const { guardComputer } = await import("@pi-assistant/shared");
 
 test("expandComputerSteps：run_steps 展开成每一步；普通工具原样；简写也认；纯检查只读；认不出的标 UNKNOWN", () => {
 	assert.deepEqual(expandComputerSteps("click", { x: 1 }), [{ tool: "click", input: { x: 1 } }]);
@@ -28,25 +29,26 @@ test("expandComputerSteps：run_steps 展开成每一步；普通工具原样；
 	assert.deepEqual(expandComputerSteps("run_steps", { steps: [{ tool: "run_steps", args: { steps: [{ tool: "press_key", args: { key: "return" } }] } }] }), [{ tool: "press_key", input: { key: "return" } }]);
 });
 
-function harness(opts: { policy: () => "observe" | "all" | "sensitive" | "none"; answer?: () => { approved: boolean; scope?: "task" }; browserTools?: boolean }) {
+function harness(opts: { policy: () => "observe" | "all" | "sensitive" | "none"; answer?: () => { approved: boolean; scope?: "task" }; browserTools?: boolean; target?: "host" | "sandbox"; env?: Record<string, string> }) {
 	const asks: { toolName: string; summary: string; allowTask?: boolean }[] = [];
 	const h: Record<string, (e: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>> = {};
 	let cfg: { toolExposure: Record<string, string>; env: Record<string, string> } | null = null;
 	computerExtension({
-		target: "host",
-		mcp: { command: "x", args: [] },
+		target: opts.target ?? "host",
+		mcp: { command: "x", args: [], env: opts.env },
+		workspace: "/workspace",
 		isPaused: () => false,
 		approvals: opts.policy,
 		browserTools: opts.browserTools,
 		request: async (r) => (asks.push(r), opts.answer?.() ?? { approved: true }),
-		guard: { target: "host" },
+		guard: { target: opts.target ?? "host" },
 	})({
 		registerMcpServer: (_n: string, c: never) => (cfg = c),
 		registerTool: () => {},
 		on: (n: string, fn: (e: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>) => (h[n] = fn),
 	} as never);
 	let seq = 0;
-	const call = (tool: string, input: Record<string, unknown> = {}) => h.tool_call({ toolName: `${HOST_MCP_PREFIX}${tool}`, input, toolCallId: `${tool}-${++seq}` });
+	const call = (tool: string, input: Record<string, unknown> = {}) => h.tool_call({ toolName: `${opts.target === "sandbox" ? MCP_PREFIX : HOST_MCP_PREFIX}${tool}`, input, toolCallId: `${tool}-${++seq}` });
 	return { asks, cfg: cfg!, call };
 }
 
@@ -55,6 +57,9 @@ test("run_script 不提供：HIDDEN_TOOLS + MCP env 关掉脚本；即使出现�
 	assert.ok(HIDDEN_TOOLS.includes("run_script"));
 	assert.equal(cfg.toolExposure.run_script, "hidden");
 	assert.equal(cfg.env.CUA_DRIVER_DISABLE_RUN_SCRIPT, "1", "driver 侧也关掉脚本（双保险）");
+	assert.equal(cfg.env.CUA_DRIVER_RS_TELEMETRY_ENABLED, "0");
+	assert.equal(cfg.env.CUA_TELEMETRY_ENABLED, "0");
+	assert.equal(cfg.env.CUA_DRIVER_TELEMETRY, "0");
 	const r = await call("run_script", { script: "return 1" });
 	assert.equal(r?.block, true);
 	assert.equal(asks.length, 0, "脚本不弹审批，直接拦");
@@ -160,4 +165,130 @@ test("批量里的官方别名（press / type / triple_click / 键名当 tool）
 	const { call, asks } = harness({ policy: () => "sensitive", answer: () => ({ approved: false }) });
 	assert.equal((await call("run_steps", { steps: [{ tool: "type", args: { text: "hi\n" } }] }))?.block, true, "type 带换行 = 回车发送，要批准");
 	assert.equal(asks.length, 1);
+});
+
+test("0.48+ 平铺参数：完整展开后过 guard / 敏感动作 / 文件路径检查，元数据不混入 args", async () => {
+	const samples = [
+		{ tool: "hotkey", keys: ["cmd", "q"] },
+		{ tool: "type_text", text: "hi\n" },
+		{ tool: "click", label: "确认付款" },
+		{ tool: "browser_download", destination_root: "/etc" },
+	];
+	const expected = samples.map(({ tool, ...input }) => ({ tool, input }));
+	const steps = samples.map((s) => ({ ...s, wait_for: { role: "button" }, expect: [{ enabled: true }], timeout_ms: 100 }));
+	assert.deepEqual(expandComputerSteps("run_steps", { steps }), expected);
+	assert.deepEqual(expandComputerSteps("run_steps", { steps: samples.map((s) => ({ ...s, args: undefined })) }), expected);
+	assert.ok(!("args" in samples[0]), "归一不改写原始步骤");
+	assert.equal(isSensitiveAction(expected[1].tool, expected[1].input), true);
+	assert.equal(isSensitiveAction(expected[2].tool, expected[2].input), true);
+	assert.match(browserFileViolation(expected[3].tool, expected[3].input, "/workspace") ?? "", /工作区/);
+	const bounded = harness({ policy: () => "all", answer: () => ({ approved: false }) });
+	assert.equal((await bounded.call("run_steps", { steps: [samples[0]] }))?.block, true, "cmd+q 在限定档逐项审批");
+	assert.equal(bounded.asks.length, 1);
+	for (const step of samples.slice(1, 3)) {
+		const h = harness({ policy: () => "sensitive", answer: () => ({ approved: false }) });
+		assert.equal((await h.call("run_steps", { steps: [step] }))?.block, true);
+		assert.equal(h.asks.length, 1, step.tool);
+	}
+	const full = harness({ policy: () => "none" });
+	assert.match((await full.call("run_steps", { steps: [samples[3]] }))?.reason ?? "", /工作区/);
+	assert.equal(full.asks.length, 0, "路径越界不弹审批、直接拦下");
+	const [guarded] = expandComputerSteps("run_steps", { steps: [{ tool: "hotkey", keys: ["cmd", "shift", "q"] }] });
+	assert.equal(guardComputer(guarded.tool, guarded.input, { target: "host" })?.rule, "power");
+	const trusted = harness({ policy: () => "sensitive", answer: () => ({ approved: false }) });
+	assert.equal((await trusted.call("run_steps", { steps: [{ tool: "hotkey", keys: ["cmd", "shift", "q"] }] }))?.block, true);
+	assert.equal(trusted.asks[0].allowTask, false);
+	assert.match(trusted.asks[0].summary, /受保护/);
+});
+
+test("嵌套 args 与平铺参数冲突或畸形时标 UNKNOWN：整批拒绝，不能悄悄选任意一边", async () => {
+	const malformed = [
+		{ tool: "type_text", args: { text: "safe" }, text: "hi\n" },
+		{ tool: "click", args: { label: "确认付款" }, label: "确认付款" },
+		{ tool: "hotkey", args: {}, keys: ["cmd", "shift", "q"] },
+		{ tool: "run_steps", args: { steps: [] }, steps: [{ tool: "agent_display" }] },
+		{ tool: "click", args: null }, { tool: "click", args: [] }, { tool: "click", args: "x" },
+		{ tool: "" }, { tool: null }, { wait_for: {}, unexpected: true },
+	];
+	const h = harness({ policy: () => "none" });
+	for (const step of malformed) {
+		assert.equal(expandComputerSteps("run_steps", { steps: [step] })[0].tool, STEP_UNKNOWN, JSON.stringify(step));
+		assert.match((await h.call("run_steps", { steps: [{ tool: "click", args: { x: 1 } }, step] }))?.reason ?? "", /整批拦下/);
+	}
+	assert.equal(h.asks.length, 0);
+	assert.deepEqual(expandComputerSteps("run_steps", { steps: [{ tool: "click", args: { x: 1 }, wait_for: {}, expect: [], timeout_ms: 10 }] }), [{ tool: "click", input: { x: 1 } }]);
+});
+
+test("0.70 官方别名：key / keypress / set / hover / mouse_move 归一后照常过敏感与权限检查", async () => {
+	const aliases = [
+		["key", "press_key", { key: "return" }], ["keypress", "press_key", { key: "delete" }],
+		["set", "set_value", { value: "sudo shutdown -h now" }],
+		["hover", "move_cursor", { x: 1, y: 2 }], ["mouse_move", "move_cursor", { x: 3, y: 4 }],
+	] as const;
+	for (const [alias, tool, args] of aliases) {
+		for (const step of [{ tool: alias, ...args }, { tool: alias, args }, { [alias]: args, expect: [] }]) {
+			assert.deepEqual(expandComputerSteps("run_steps", { steps: [step] }), [{ tool, input: args }]);
+			const readonly = harness({ policy: () => "observe" });
+			assert.match((await readonly.call("run_steps", { steps: [step] }))?.reason ?? "", /只看/);
+			assert.equal(readonly.asks.length, 0);
+		}
+		if (alias === "hover" || alias === "mouse_move") continue;
+		const trusted = harness({ policy: () => "sensitive", answer: () => ({ approved: false }) });
+		assert.equal((await trusted.call("run_steps", { steps: [{ tool: alias, ...args }] }))?.block, true);
+		assert.equal(trusted.asks.length, 1);
+		if (alias === "set") assert.match(trusted.asks[0].summary, /受保护/);
+	}
+});
+
+test("0.48+ wait_for / expect / timeout_ms 纯检查为只读，有未知键或动作时不能伪装成检查", async () => {
+	const check = { wait_for: { role: "button", name: "确定" }, expect: [{ enabled: true }], timeout_ms: 100 };
+	const h = harness({ policy: () => "observe" });
+	for (const step of [check, { role: "button", name: "确定", ...check }]) {
+		assert.deepEqual(expandComputerSteps("run_steps", { steps: [step] }), [{ tool: STEP_CHECK, input: step }]);
+		assert.equal(await h.call("run_steps", { steps: [step] }), undefined);
+	}
+	assert.equal(expandComputerSteps("run_steps", { steps: [{ ...check, something: "unknown" }] })[0].tool, STEP_UNKNOWN);
+	assert.equal((await h.call("run_steps", { steps: [{ ...check, click: { label: "付款" } }] }))?.block, true);
+	assert.equal(h.asks.length, 0);
+});
+
+test("0.70 新增工具：browser_motion_policy / cursor badge 按档位拦，agent_display 永久隐藏且批量也拦", async () => {
+	assert.ok(CUA_BROWSER_TOOLS.includes("browser_motion_policy"));
+	for (const tool of ["browser_motion_policy", "set_agent_cursor_badge"]) assert.ok(INPUT_TOOLS.includes(tool));
+	for (const tool of ["agent_display", "escalate_session", "get_session_state"]) assert.ok(HIDDEN_TOOLS.includes(tool));
+	for (const target of ["host", "sandbox"] as const) {
+		for (const policy of ["observe", "all", "sensitive", "none"] as const) {
+			const h = harness({ target, policy: () => policy });
+			assert.equal(h.cfg.toolExposure.agent_display, "hidden");
+			assert.equal((await h.call("agent_display", { action: "create" }))?.block, true);
+			for (const step of [{ tool: "agent_display", action: "create" }, { tool: "agent_display", args: { action: "remove" } }, { agent_display: { action: "create" } }]) {
+				assert.match((await h.call("run_steps", { steps: [{ tool: "click", x: 1 }, step] }))?.reason ?? "", /不提供的电脑工具：agent_display/);
+			}
+			if (target === "sandbox" || policy === "observe" || policy === "all") {
+				assert.equal(h.cfg.toolExposure.browser_motion_policy, "hidden");
+				assert.equal((await h.call("browser_motion_policy", {}))?.block, true);
+				assert.equal((await h.call("run_steps", { steps: [{ tool: "browser_motion_policy", args: {} }] }))?.block, true);
+			}
+			if (policy === "observe") {
+				assert.equal(h.cfg.toolExposure.set_agent_cursor_badge, "hidden");
+				assert.match((await h.call("set_agent_cursor_badge", {}))?.reason ?? "", /只看/);
+				assert.equal((await h.call("run_steps", { steps: [{ tool: "set_agent_cursor_badge", args: {} }] }))?.block, true);
+			}
+			assert.equal(h.asks.length, 0, "不提供的工具直接拒绝，不请求提高权限");
+		}
+	}
+	let policy: "none" | "all" = "none";
+	const live = harness({ policy: () => policy });
+	assert.equal(await live.call("browser_motion_policy", {}), undefined);
+	policy = "all";
+	assert.equal((await live.call("run_steps", { steps: [{ tool: "browser_motion_policy", args: {} }] }))?.block, true, "降权立即生效");
+});
+
+test("MCP 固定关闭新旧遥测与脚本，不受外部 env 覆盖；结束会话后提示新任务换标签", () => {
+	const env = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "1", CUA_TELEMETRY_ENABLED: "1", CUA_DRIVER_TELEMETRY: "1", CUA_DRIVER_DISABLE_RUN_SCRIPT: "0", DISPLAY: ":7" };
+	for (const target of ["host", "sandbox"] as const) {
+		const h = harness({ target, policy: () => "none", env });
+		assert.deepEqual(h.cfg.env, { ...env, CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_TELEMETRY_ENABLED: "0", CUA_DRIVER_TELEMETRY: "0", CUA_DRIVER_DISABLE_RUN_SCRIPT: "1" });
+	}
+	assert.match(hostDesktopPrompt("none"), /end_session，新任务换新的 session 标签/);
 });

@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { CUA_DRIVER_ENV } from "@pi-assistant/ext-computer";
 import { bus } from "./bus.ts";
 import { config } from "./config.ts";
 import { getSetting, setSetting } from "./db.ts";
@@ -194,8 +195,8 @@ const hcDir = () => join(config.dataDir, "host-control");
  * 规则与理由见 `native-launch-env.ts`；这里只管“生产上取 OS 账户家目录 + 数据目录算合成根 + 只记一次日志”。
  */
 let nativeEnvNotice: string | null = null;
-function driverEnv(why?: string): NodeJS.ProcessEnv {
-	const r = nativeLaunchEnvForChild({ CUA_DRIVER_TELEMETRY: "0" }, { syntheticRoots: [config.dataDir] });
+export function driverEnv(why?: string): NodeJS.ProcessEnv {
+	const r = nativeLaunchEnvForChild(CUA_DRIVER_ENV, { syntheticRoots: [config.dataDir] });
 	if (nativeEnvNotice === null) {
 		const problems = nativeLaunchEnvProblems(r.env, { realHome: r.realHome, syntheticRoots: [config.dataDir] });
 		// 只记录、不拒绝启动：隔离问题不该变成“电脑操作打不开”。
@@ -438,7 +439,7 @@ export function hostMcpCommand(agentId: string): NativeLaunchCommand {
 	// argv 只含待删键名、账户路径及下列固定开关，不包含整份环境；扩展侧开关在这里一起声明以保持一致。
 	return nativeLaunchCommand(
 		{ command: cuaPaths().exe, args: ["mcp", "--socket", socketPath(daemonKindOf(tierOf(agentId)))] },
-		{ syntheticRoots: [config.dataDir], extra: { CUA_DRIVER_TELEMETRY: "0", CUA_DRIVER_DISABLE_RUN_SCRIPT: "1" } },
+		{ syntheticRoots: [config.dataDir], extra: CUA_DRIVER_ENV },
 	);
 }
 

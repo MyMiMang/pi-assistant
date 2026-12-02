@@ -21,6 +21,10 @@ import { pruneOldScreens } from "./screen-window.ts";
 import { structuredNote } from "./structured.ts";
 import { SENSITIVE_WORDS } from "./words.ts";
 import { registerQuickSteps, type QuickStepsConfig } from "./quick-steps-tool.ts";
+import { CUA_BROWSER_TOOLS, HIDDEN_TOOLS, INPUT_TOOLS, READ_ONLY, STEP_UNKNOWN, expandComputerSteps, isObserveTool } from "./batch-steps.ts";
+import { CUA_DRIVER_ENV } from "./driver-env.ts";
+export { CUA_BROWSER_TOOLS, HIDDEN_TOOLS, INPUT_TOOLS, STEP_CHECK, STEP_UNKNOWN, expandComputerSteps } from "./batch-steps.ts";
+export { CUA_DRIVER_ENV } from "./driver-env.ts";
 export * from "./quick-steps-tool.ts"; // 快速执行者的全部对外接口由它汇总导出
 export { structuredNote, unwrapStructured, STRUCTURED_MAX_CHARS } from "./structured.ts";
 export { pruneOldScreens, PRUNED_NOTE, KEEP_SCREENS, PRUNE_BATCH } from "./screen-window.ts";
@@ -32,30 +36,8 @@ export const MCP_PREFIX = "mcp__computer__";
 export const HOST_MCP_SERVER = "hostpc";
 export const HOST_MCP_PREFIX = "mcp__hostpc__";
 
-/** 不暴露给模型的 cua-driver 工具：许可证风险、自我更新、改配置、重放、脚本。 */
-export const HIDDEN_TOOLS = [
-	"install_extension",
-	"install_ffmpeg",
-	"parse_visual_regions",
-	"check_for_update",
-	"set_config",
-	"replay_trajectory",
-	"escalate_session",
-	"get_session_state",
-	"page",
-	// 0.35 起 driver 默认提供 run_script（沙箱 JavaScript，一次调用里跑循环/分支）。它的权限与直接调用相同，
-	// 但我们的 tool_call 闸门看不到脚本内部要做什么，无法逐层套 guard / 敏感动作 / 文件限制，所以先不提供；
-	// 另外在 MCP 服务 env 里设 CUA_DRIVER_DISABLE_RUN_SCRIPT=1，让 driver 自己也不列入 tools/list（双保险）。
-	"run_script",
-	"run_actions",
-	// 0.38 文档里的 history_status / history_query：读 Cua 过去的活动元数据，我们有自己的操作记录（computer_action_history），不再开第二份
-	"history_status",
-	"history_query",
-];
 /** “限定”档位的 cua 守护进程按能力清单只放行 ALLOWED_TOOLS（host-control.ts），清单里没有的 get_guide（0.37 起的官方使用说明，只读）在这个档位调了也会被拒，不给模型 */
 export const BOUNDED_HIDDEN = ["get_guide"];
-/** cua 的 CDP 浏览器工具（DESIGN §14.8）。助理电脑上浏览器走 ext-browser（Playwright），这些隐藏，避免两套同名能力 */
-export const CUA_BROWSER_TOOLS = ["get_browser_state", "browser_prepare", "browser_navigate", "browser_click", "browser_type", "browser_pointer", "browser_download", "browser_set_input_files", "browser_dialog", "browser_select"];
 /** 本机（hostpc）浏览器操作指引（按 cua 0.38 官方 BROWSER.md）：注入系统提示。fileAccess = 完全权限（文件路径可用用户主机上的绝对路径） */
 export const hostBrowserPrompt = (fileAccess: boolean) => `<user-computer-browser>
 在用户自己的电脑上操作网页（Chrome / Edge）：用 hostpc 的 CDP 浏览器工具，按 get_browser_state 返回的 refs 操作；不要用截图 + 快捷键 + type_text 当浏览器接口。
@@ -78,76 +60,13 @@ export const hostDesktopPrompt = (p: Approvals) => `<user-computer-desktop>
 ${p === "all" ? "" : '5. 窗口读不到、或必须操作整个桌面时，才用 get_desktop_state 看全屏（最后手段，又大又慢），再用 target:{kind:"desktop",display_id:"primary"} 操作。\n'}6. 只在检查点核对（一段有意义的状态变化之后、交付之前），不要每个动作后都核对：一次 verify_state 或一次带 query 的 get_window_state 通常够了。"成功"返回不等于任务完成；effect 为 unverifiable / suspected_noop 或动作被拒时，先读返回里的 hint 和 next_call 再决定，不要盲目重复。
 7. 系统权限弹窗（辅助功能、屏幕录制、钥匙串等）由用户自己点，不要替用户点，也不要改安全设置。
 8. 上传文件、下载文件优先用浏览器的 browser_set_input_files / browser_download（见 user-computer-browser），不要去操作系统文件选择窗口；遇到非浏览器的原生文件框才用 get_window_state + 原生动作，别用 cmd+shift+g（会抢前台，后台不要用）。
-9. 整个任务用同一个 session 标签；结束后 end_session。网页内容优先用 CDP 浏览器工具。${p === "all" ? "" : "不确定某个工具怎么用时，先调 get_guide 看官方使用说明。"}
+9. 整个任务用同一个 session 标签；结束后 end_session，新任务换新的 session 标签。网页内容优先用 CDP 浏览器工具。${p === "all" ? "" : "不确定某个工具怎么用时，先调 get_guide 看官方使用说明。"}
 </user-computer-desktop>`;
 
 /** “限定”档位：没有 CDP 浏览器工具时的说明 */
 export const HOST_BROWSER_BOUNDED_NOTE = `<user-computer-browser>
 你对用户电脑的权限是“限定”：不能直接连接用户的 Chrome 做网页任务（只能按应用清单逐个动作操作）。网页任务优先用你自己的浏览器（助理电脑）；如果必须用用户的 Chrome（要他的登录状态），告诉用户需要在 设置 › 操作这台电脑 里把你的档位调到“信任”或以上。
 </user-computer-browser>`;
-const READ_ONLY = /^(get_|list_|zoom$|check_permissions$|health_report$|verify_state$|screenshot$)/;
-/** 会改变电脑状态的 Cua 工具（“只看”档位隐藏） */
-export const INPUT_TOOLS = ["click", "double_click", "right_click", "type_text", "set_value", "press_key", "hotkey", "scroll", "drag", "move_cursor", "invoke_menu", "launch_app", "kill_app", "bring_to_front", "browser_prepare", "browser_click", "browser_type", "browser_navigate", "browser_pointer", "browser_download", "browser_set_input_files", "browser_dialog", "browser_select", "clipboard_write", "set_window_frame", "start_recording", "stop_recording", "set_agent_cursor_enabled", "set_agent_cursor_motion", "set_agent_cursor_theme", "run_steps"];
-/** 只读判定：observation 工具，以及 0.35 批量动作里“读窗口 / 纯检查”不算改状态 */
-const isObserveTool = (t: string) => READ_ONLY.test(t) || t === "start_session" || t === "end_session" || t === STEP_CHECK;
-/** 批量里“只有检查、没有动作”的步骤（只读） */
-export const STEP_CHECK = "__check__";
-/** 认不出的批量步骤：不能证明安全，整批拦下 */
-export const STEP_UNKNOWN = "__unknown__";
-/** 批量里可以直接当 tool 写的键名（官方写法）：回车、换行、方向键、功能键等 */
-const STEP_KEY_NAMES = /^(return|enter|tab|escape|esc|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown|f([1-9]|1[0-2]))$/i;
-/** 批量步骤里允许当作“动作”的工具名（含批量自身，用于识别简写 `{click:{…}}`） */
-const BATCH_TOOLS = new Set([...INPUT_TOOLS, "run_steps", "run_script", "run_actions"]);
-/** 纯检查步骤允许的字段（0.35 run_steps 的 check） */
-const CHECK_KEYS = new Set(["role", "name", "text", "gone", "value", "value_contains", "enabled", "selected", "app", "window", "timeout_ms"]);
-/**
- * 0.35 起 cua-driver 有批量动作 `run_steps({steps:[…],…})`：一次调用里顺序跑多步。
- * 我们的 tool_call 闸门只看得到外层工具名，看不到里面的步骤，嵌套的动作会绕过 guard / 敏感动作 / 文件限制，
- * 所以先展开成每一步的 (tool, args)，再逐层过同一套检查。步骤支持两种写法：`{tool, args}` 和简写 `{click:{…}}`；
- * 纯检查步骤（只有 role/name/text…）标成 STEP_CHECK（只读）；认不出的步骤标成 STEP_UNKNOWN，由调用方整批拦下。
- * 嵌套的批量（driver 不允许，但以防万一）也递归展开。
- */
-export function expandComputerSteps(tool: string, input: Record<string, unknown>): { tool: string; input: Record<string, unknown> }[] {
-	if (tool !== "run_steps" && tool !== "run_actions") return [{ tool, input }];
-	const out: { tool: string; input: Record<string, unknown> }[] = [];
-	const steps = Array.isArray(input.steps) ? input.steps : [];
-	for (const raw of steps) {
-		const s = (raw ?? {}) as Record<string, unknown>;
-		let name = String(s.tool ?? "");
-		let args = (s.args ?? {}) as Record<string, unknown>;
-		// 官方允许的别名：press / type、triple_click（count:3 的 click）、直接拿键名当 tool（等于 press_key）。不归一会让回车 / 换行绕过敏感动作判断。
-		// 只认已知键名：别的认不出的名字不能被当成普通按键放过（下面按认不出的步骤整批拦下）
-		if (name === "press") name = "press_key";
-		else if (name === "type") name = "type_text";
-		else if (name === "triple_click") name = "click";
-		else if (STEP_KEY_NAMES.test(name)) {
-			args = { ...args, key: name };
-			name = "press_key";
-		}
-		if (!name) {
-			const keys = Object.keys(s);
-			const toolKeys = keys.filter((k) => BATCH_TOOLS.has(k));
-			if (toolKeys.length === 1) {
-				name = toolKeys[0];
-				args = (s[name] ?? {}) as Record<string, unknown>;
-			} else if (!toolKeys.length && keys.length > 0 && keys.every((k) => CHECK_KEYS.has(k))) {
-				out.push({ tool: STEP_CHECK, input: s });
-				continue;
-			} else {
-				out.push({ tool: STEP_UNKNOWN, input: s });
-				continue;
-			}
-		}
-		// 认不出的工具名（不在已知动作 / 只读工具里）：不能确认安全，标成 STEP_UNKNOWN 整批拦下
-		if (!BATCH_TOOLS.has(name) && !isObserveTool(name) && !HIDDEN_TOOLS.includes(name)) {
-			out.push({ tool: STEP_UNKNOWN, input: s });
-			continue;
-		}
-		out.push(...expandComputerSteps(name, args));
-	}
-	return out;
-}
-
 export interface ComputerHost {
 	target: "sandbox" | "host";
 	mcp: { command: string; args: string[]; env?: Record<string, string> };
@@ -302,7 +221,7 @@ export function computerExtension(host: ComputerHost) {
 		const recent: string[] = [];
 		const pending = new Map<string, { tool: string; input: Record<string, unknown>; summary: string; approval?: ActionLogEntry["approval"] }>();
 		const policy = (): Approvals => host.approvals?.() ?? (host_ ? "all" : "none");
-		const browserOn = host_ && host.browserTools !== false && policy() !== "observe";
+		const browserOn = () => host_ && host.browserTools !== false && policy() !== "observe" && policy() !== "all";
 		const log = (e: Omit<ActionLogEntry, "target">) => {
 			try {
 				host.log?.({ ...e, target: host.target });
@@ -311,10 +230,10 @@ export function computerExtension(host: ComputerHost) {
 		pi.registerMcpServer(host_ ? HOST_MCP_SERVER : MCP_SERVER, {
 			command: host.mcp.command,
 			args: host.mcp.args,
-			env: { CUA_DRIVER_TELEMETRY: "0", CUA_DRIVER_DISABLE_RUN_SCRIPT: "1", ...(host.mcp.env ?? {}) },
+			env: { ...(host.mcp.env ?? {}), ...CUA_DRIVER_ENV },
 			exposure: "direct",
 			// “只看”档位：输入类工具直接不给模型（调用时也会被拦下）
-			toolExposure: Object.fromEntries([...HIDDEN_TOOLS, ...(host_ && browserOn ? [] : CUA_BROWSER_TOOLS), ...(policy() === "observe" ? INPUT_TOOLS : []), ...(host_ && policy() === "all" ? BOUNDED_HIDDEN : [])].map((t) => [t, "hidden" as const])),
+			toolExposure: Object.fromEntries([...HIDDEN_TOOLS, ...(browserOn() ? [] : CUA_BROWSER_TOOLS), ...(policy() === "observe" ? INPUT_TOOLS : []), ...(host_ && policy() === "all" ? BOUNDED_HIDDEN : [])].map((t) => [t, "hidden" as const])),
 			description: host_
 				? policy() === "observe"
 					? "用户本人的电脑（用户说“我的电脑 / 我电脑上的浏览器”时用这组工具；只看：可以截图、读取窗口内容，不能点击或输入）"
@@ -409,7 +328,7 @@ export function computerExtension(host: ComputerHost) {
 				},
 			});
 		}
-		if (host.quickSteps && policy() !== "observe") registerQuickSteps(pi, { prefix, target: host.target, browser: host_ && browserOn, config: host.quickSteps });
+		if (host.quickSteps && policy() !== "observe") registerQuickSteps(pi, { prefix, target: host.target, browser: browserOn(), config: host.quickSteps });
 		pi.on("tool_call", async (event) => {
 			if (!isComputerTool(event.toolName)) return;
 			const own = event.toolName.startsWith(prefix);
@@ -435,7 +354,7 @@ export function computerExtension(host: ComputerHost) {
 				log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: why });
 				return { block: true, reason: why };
 			}
-			if (steps.some((s) => CUA_BROWSER_TOOLS.includes(s.tool)) && !browserOn) {
+			if (steps.some((s) => CUA_BROWSER_TOOLS.includes(s.tool)) && !browserOn()) {
 				const why = host_ ? "“限定”档位不能连接用户的浏览器；需要用户把档位调到“信任”或以上。" : "助理电脑上的网页请用浏览器工具（browser_*，Playwright），不用 cua 的浏览器工具。";
 				log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: why });
 				return { block: true, reason: why };

@@ -10,6 +10,8 @@ type QuickStepsConfig = import("@pi-assistant/ext-computer").QuickStepsConfig;
 
 const CFG: QuickStepsConfig = { provider: "typesafe", id: "jev-latest", images: false };
 const HOST = "mcp__hostpc__";
+const LARGE_WINDOW_ID = "9007199254740993";
+const INVALID_WINDOW_IDS = ["", "abc", "-1", "1.5", Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, -Infinity, 1.5, -1];
 
 interface ExecResult {
 	isError: boolean;
@@ -35,7 +37,7 @@ function register(o: { config?: QuickStepsConfig | null; target?: "sandbox" | "h
 const ctxOf = (exec: Exec) => ({ executeTool: (name: string, args: unknown) => exec(name, args as Record<string, unknown>), modelRegistry: {} });
 const short = (tool: string) => tool.replace(HOST, "");
 
-function webWorld(o: { binding?: Record<string, unknown> } = {}) {
+function webWorld(o: { binding?: Record<string, unknown>; window_id?: number | string } = {}) {
 	const calls: { tool: string; args: Record<string, unknown> }[] = [];
 	let snapshots = 0;
 	let clicked = 0;
@@ -43,7 +45,7 @@ function webWorld(o: { binding?: Record<string, unknown> } = {}) {
 		calls.push({ tool, args });
 		const n = short(tool);
 		if (n === "browser_prepare") return out({ prepared_pid: 42 });
-		if (n === "list_windows") return out({ windows: [{ window_id: 7, pid: 42, z_index: 3, app_name: "Chrome", title: "Chrome", is_on_screen: true }] });
+		if (n === "list_windows") return out({ windows: [{ window_id: o.window_id ?? 7, pid: 42, z_index: 3, app_name: "Chrome", title: "Chrome", is_on_screen: true }] });
 		if (n === "browser_click") clicked++;
 		if (n === "get_browser_state") {
 			if (args.snapshot_format === "semantic_v2") {
@@ -81,6 +83,30 @@ test("网页 user：先找 Chrome 窗口再按现有资料绑定", async () => {
 	assert.equal(short(world.calls[0]!.tool), "list_windows");
 	assert.equal(world.calls[0]!.args.app, "Chrome");
 	assert.deepEqual(world.calls[1]!.args.strategy, { kind: "existing_profile" });
+});
+
+test("网页：list_windows 的大字符串 / 前导零 / 旧 number ID 原样传给 browser_prepare 和 get_browser_state", async () => {
+	for (const browser of ["isolated", "user"] as const) {
+		for (const window_id of [0, 7, Number.MAX_SAFE_INTEGER, "0", "0007", LARGE_WINDOW_ID]) {
+			const tools = register();
+			const world = webWorld({ window_id });
+			const session = "window-id-test";
+			const r = await tools.get("hostpc_quick_open")!.execute("id", { url: "https://example.com", browser, session }, undefined, undefined, ctxOf(world.exec));
+			assert.match(textOf(r), /已打开：https:\/\/example.com/);
+			assert.deepEqual(world.calls.filter((c) => c.args.window_id !== undefined).map((c) => ({ tool: short(c.tool), args: c.args })), [
+				...(browser === "user" ? [{ tool: "browser_prepare", args: { pid: 42, window_id, session, strategy: { kind: "existing_profile" } } }] : []),
+				{ tool: "get_browser_state", args: { pid: 42, window_id, session } },
+			]);
+		}
+	}
+});
+
+test("网页 user：非法 list_windows ID 不传给 browser_prepare / get_browser_state", async () => {
+	for (const window_id of INVALID_WINDOW_IDS) {
+		const world = webWorld({ window_id });
+		await assert.rejects(register().get("hostpc_quick_open")!.execute("id", { url: "https://example.com", browser: "user" }, undefined, undefined, ctxOf(world.exec)), /没找到正在运行的 Chrome/);
+		assert.deepEqual(world.calls.map((c) => short(c.tool)), ["list_windows"]);
+	}
 });
 
 test("窗口排序：第一个绑定是 heuristic、第二个 exact → 用第二个", async () => {
@@ -123,6 +149,37 @@ test("所有窗口都绑定不了，但有 next_call 建议窗口 → 再试一�
 	assert.match(textOf(r), /"tab_id":"t9"/);
 });
 
+test("window hint：顶层和 detail.next_call 中的大字符串 / 前导零 / 零 ID 原样用于绑定", async () => {
+	for (const nested of [false, true]) {
+		for (const window_id of [0, "0009", LARGE_WINDOW_ID]) {
+			const next_call = { arguments: { window_id } };
+			const world = webWorld({ binding: { binding_quality: "heuristic", mutation_allowed: false, ...(nested ? { detail: { next_call } } : { next_call }) } });
+			const exec: Exec = async (tool, args) => {
+				const result = await world.exec(tool, args);
+				return short(tool) === "get_browser_state" && args.window_id === window_id
+					? out({ target_id: "g9", tabs: [{ tab_id: "t9", active: true, url: "about:blank" }], binding_quality: "exact", mutation_allowed: true })
+					: result;
+			};
+			const r = await register().get("hostpc_quick_open")!.execute("id", { url: "https://example.com", session: "hint-test" }, undefined, undefined, ctxOf(exec));
+			assert.deepEqual(world.calls.filter((c) => short(c.tool) === "get_browser_state" && c.args.snapshot_format !== "semantic_v2").map((c) => c.args), [
+				{ pid: 42, window_id: 7, session: "hint-test" }, { pid: 42, window_id, session: "hint-test" },
+			]);
+			assert.match(textOf(r), /"tab_id":"t9"/);
+		}
+	}
+});
+
+test("window hint：非法字符串和数字不触发额外绑定或导航", async () => {
+	for (const nested of [false, true]) {
+		for (const window_id of INVALID_WINDOW_IDS) {
+			const next_call = { arguments: { window_id } };
+			const world = webWorld({ binding: { binding_quality: "heuristic", mutation_allowed: false, ...(nested ? { detail: { next_call } } : { next_call }) } });
+			await assert.rejects(register().get("hostpc_quick_open")!.execute("id", { url: "https://example.com" }, undefined, undefined, ctxOf(world.exec)), /浏览器绑定不可用/);
+			assert.deepEqual(world.calls.map((c) => short(c.tool)), ["browser_prepare", "list_windows", "get_browser_state"]);
+		}
+	}
+});
+
 test("绑定不是 exact → 报错并带上 hint", async () => {
 	const tools = register();
 	const world = webWorld({ binding: { target_id: "g1", tabs: [], binding_quality: "heuristic", mutation_allowed: false, hint: "先检查浏览器权限" } });
@@ -153,6 +210,40 @@ test("应用：launch_app 用 name / bundle_id；list_windows → get_window_sta
 	await tools.get("hostpc_quick_open")!.execute("id", { app: "com.apple.calculator" }, undefined, undefined, ctxOf(byBundle.exec));
 	assert.equal(byBundle.calls[0]!.args.bundle_id, "com.apple.calculator");
 	assert.equal(byBundle.calls[0]!.args.name, undefined);
+});
+
+test("应用：过滤非法 list_windows ID，大字符串经读取、steps、记住目标后仍不丢精度", async () => {
+	const tools = new Map<string, Tool>();
+	const pi = { registerTool: (t: Tool) => tools.set(t.name, t), on: () => {}, registerMcpServer: () => {} };
+	registerQuickSteps(pi as never, { prefix: HOST, target: "host", browser: true, config: () => CFG });
+	const calls: { tool: string; args: Record<string, unknown> }[] = [];
+	let clicks = 0;
+	let snapshots = 0;
+	const exec: Exec = async (tool, args) => {
+		calls.push({ tool, args });
+		const n = short(tool);
+		if (n === "launch_app") return out({ pid: 99 });
+		if (n === "list_windows") return out({ windows: [
+			...INVALID_WINDOW_IDS.map((window_id) => ({ window_id, pid: 99, z_index: 9, title: "非法窗口" })),
+			{ window_id: LARGE_WINDOW_ID, pid: 99, z_index: 1, title: "计算器" },
+		] });
+		if (n === "get_window_state") return out({ elements: [{ element_token: `s${++snapshots}:1`, role: "button", label: "确定" }], tree_markdown: `- AXStaticText = "${clicks}"` });
+		if (n === "click") clicks++;
+		return ok();
+	};
+	const ctx = { executeTool: exec, modelRegistry: { findOfType: () => ({ input: ["text"] }), classify: async () => assert.fail("名字完全命中，不应调用模型") } };
+	const steps = [{ do: "click", what: "确定" }];
+	const r = await tools.get("hostpc_quick_open")!.execute("id", { app: "计算器", steps }, undefined, undefined, ctx);
+	const target = { kind: "window", pid: 99, window_id: LARGE_WINDOW_ID };
+	assert.deepEqual((r.details as { target: unknown }).target, target);
+	assert.ok(textOf(r).includes(JSON.stringify(target)));
+	assert.match(textOf(r), /全部 1 步做完/);
+	const next = await tools.get("hostpc_quick_steps")!.execute("id", { steps }, undefined, undefined, ctx);
+	assert.match(textOf(next), /全部 1 步做完/);
+	assert.deepEqual(calls.map((c) => short(c.tool)), ["launch_app", "list_windows", "get_window_state", "get_window_state", "click", "get_window_state", "get_window_state", "click", "get_window_state"]);
+	for (const c of calls.filter((c) => ["get_window_state", "click"].includes(short(c.tool)))) assert.equal(c.args.window_id, LARGE_WINDOW_ID);
+	assert.deepEqual(calls[4]!.args, { pid: 99, window_id: LARGE_WINDOW_ID, element_token: "s2:1" });
+	assert.deepEqual(calls[7]!.args, { pid: 99, window_id: LARGE_WINDOW_ID, element_token: "s4:1" });
 });
 
 test("应用：launch_app 没返回进程号时用 list_windows {app} 找", async () => {

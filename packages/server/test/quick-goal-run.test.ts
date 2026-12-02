@@ -229,6 +229,30 @@ test("reobserve 概率低于门槛也照常等待重读，之后 finish → 做�
 	assert.ok(world.calls.filter((c) => c.tool === `${HOST}get_browser_state`).length >= 2, "reobserve 重读了页面");
 });
 
+test("窗口目标模式：大字符串 / 前导零 / 旧 number ID 原样传给读取、click 和 scroll", async () => {
+	for (const window_id of [0, 8, Number.MAX_SAFE_INTEGER, "0", "0008", "9007199254740993"]) {
+		const calls: { tool: string; args: Record<string, unknown> }[] = [];
+		let clicked = false;
+		let snapshots = 0;
+		const exec: Exec = async (tool, args) => {
+			calls.push({ tool, args });
+			if (tool === `${HOST}get_window_state`) return out({ elements: [{ element_token: `s${++snapshots}:1`, role: "button", label: "确定" }], tree_markdown: `- AXStaticText = "${clicked ? "已点击" : "等待点击"}"` });
+			if (tool === `${HOST}click`) clicked = true;
+			return ok();
+		};
+		const r = await register().get("hostpc_quick_steps")!.execute(
+			"id", { target: { kind: "window", pid: 7, window_id }, goal: "点击确定并往下看", inputs: [] }, undefined, undefined,
+			fakeCtx(exec, chooser(["点击button「确定」", "往下滚动", "目标已经完成"])),
+		);
+		assert.match(textOf(r), /成功：决策模型认为目标已完成/);
+		assert.deepEqual(calls.map((c) => c.tool.replace(HOST, "")), ["get_window_state", "click", "get_window_state", "scroll", "get_window_state"]);
+		for (const c of calls) assert.equal(c.args.window_id, window_id);
+		assert.deepEqual(calls[0]!.args, { pid: 7, window_id, tree_format: "both", include_screenshot: false });
+		assert.deepEqual(calls[1]!.args, { pid: 7, window_id, element_token: "s1:1" });
+		assert.deepEqual(calls[3]!.args, { pid: 7, window_id, direction: "down", by: "page" });
+	}
+});
+
 test("scroll：网页调 browser_pointer，窗口调 scroll", async () => {
 	const web = formWorld();
 	await register().get("hostpc_quick_steps")!.execute("id", { target: { kind: "browser", tab_id: "t1" }, goal: "看更多", inputs: [], max_steps: 1 }, undefined, undefined, fakeCtx(web.exec, chooser(["往下滚动"])));

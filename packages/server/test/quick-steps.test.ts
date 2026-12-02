@@ -6,15 +6,26 @@ await import("./setup.ts");
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { buildCall, buildClassifierContext, changedText, decide, emptyObservation, exactMatch, filterByKind, parseObservation, rankCandidates, summarize, verifyStep, windowTextRows } = await import("@pi-assistant/ext-computer");
+const { buildCall, buildClassifierContext, changedText, decide, emptyObservation, exactMatch, filterByKind, parseObservation, parseWindowId, rankCandidates, summarize, verifyStep, windowTextRows } = await import("@pi-assistant/ext-computer");
 type Candidate = import("@pi-assistant/ext-computer").Candidate;
 type Observation = import("@pi-assistant/ext-computer").Observation;
+type WindowId = import("@pi-assistant/ext-computer").WindowId;
 
 const WIN = { kind: "window" as const, pid: 1, window_id: 2 };
 const BROWSER = { kind: "browser" as const, tab_id: "t1" };
 
 /** 用窗口结构造一份观察，省得每处都写全 */
 const obsOf = (elements: Record<string, unknown>[]): Observation => parseObservation(WIN, { elements }, "", []);
+
+test("parseWindowId：安全整数和纯数字字符串原样保留，大字符串不丢精度", () => {
+	const ids: WindowId[] = [0, 7, Number.MAX_SAFE_INTEGER, "0", "0007", "9007199254740993"];
+	for (const id of ids) assert.equal(parseWindowId(id), id, `${typeof id}: ${id}`);
+});
+
+test("parseWindowId：拒绝非法字符串、unsafe / 非有限 / 小数 / 负数和其他类型", () => {
+	const invalid: unknown[] = ["", "abc", "-1", "1.5", " 1", "1 ", "+1", "1e3", "0x10", "１", "1\n", Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, -Infinity, 1.5, -1, undefined, null, true, {}, [], 1n];
+	for (const id of invalid) assert.equal(parseWindowId(id), undefined, `${typeof id}: ${String(id)}`);
+});
 
 test("窗口 elements 解析：token / role / label / value；没有 element_token 的跳过", () => {
 	const obs = parseObservation(
@@ -174,6 +185,22 @@ test("buildCall：每种 do × 两种 target；值只来自 step；缺 value / f
 	const call = buildCall({ do: "type", what: "名称", value: "我写的" }, withValue, browser, P);
 	assert.ok("args" in call);
 	assert.equal(call.args.text, "我写的");
+});
+
+test("buildCall：窗口动作保留大字符串、前导零和旧 number ID", () => {
+	const ids: WindowId[] = [0, 8, Number.MAX_SAFE_INTEGER, "0", "0008", "9007199254740993"];
+	const c: Candidate = { id: "c1", handle: "s1:2", role: "button", name: "确定" };
+	for (const window_id of ids) {
+		const target = { kind: "window" as const, pid: 7, window_id };
+		const base = { pid: 7, window_id };
+		for (const do_ of ["click", "check"] as const) {
+			assert.deepEqual(buildCall({ do: do_, what: "确定" }, c, target, "mcp__hostpc__"), { tool: "mcp__hostpc__click", args: { ...base, element_token: "s1:2" } });
+		}
+		for (const do_ of ["type", "select"] as const) {
+			assert.deepEqual(buildCall({ do: do_, what: "确定", value: "值" }, c, target, "mcp__hostpc__"), { tool: "mcp__hostpc__set_value", args: { ...base, element_token: "s1:2", value: "值" } });
+		}
+		assert.deepEqual(buildCall({ do: "press", what: "回车", key: "return" }, null, target, "mcp__hostpc__"), { tool: "mcp__hostpc__press_key", args: { ...base, key: "return" } });
+	}
 });
 
 test("verifyStep：值对上 ok、值不对 fail、找不到 ok、点击有变化 ok、没变化 fail", () => {

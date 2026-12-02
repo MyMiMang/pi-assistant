@@ -9,7 +9,7 @@
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { observe as observePage, sleep, textOf, type ExecContext } from "./quick-io.ts";
-import { buildCall, buildClassifierContext, decide, describeStep, emptyObservation, exactMatch, filterByKind, MAX_STEPS, rankCandidates, summarize, verifyStep, type Candidate, type Observation, type QuickStep, type QuickTarget, type StepResult, type StopInfo } from "./quick-steps.ts";
+import { buildCall, buildClassifierContext, decide, describeStep, emptyObservation, exactMatch, filterByKind, MAX_STEPS, parseWindowId, rankCandidates, summarize, verifyStep, type Candidate, type Observation, type QuickStep, type QuickTarget, type StepResult, type StopInfo } from "./quick-steps.ts";
 import { registerQuickOpen } from "./quick-open.ts";
 import { runGoal, type GoalContext } from "./quick-goal-run.ts";
 import { DEFAULT_GOAL_STEPS, MAX_GOAL_STEPS, type GoalInput } from "./quick-goal.ts";
@@ -64,7 +64,7 @@ function targetError(t: QuickTarget | undefined, o: QuickStepsOptions): string |
 		if (!o.browser) return "这个目标不能直接操作网页：请用 get_window_state + {kind:\"window\"}，或者用普通浏览器工具";
 		return t.tab_id ? null : "browser 目标要带 tab_id（先用 get_browser_state 拿到）";
 	}
-	if (t.kind === "window") return typeof t.pid === "number" && typeof t.window_id === "number" ? null : "window 目标要带 pid 和 window_id";
+	if (t.kind === "window") return typeof t.pid === "number" && parseWindowId(t.window_id) !== undefined ? null : "window 目标要带 pid 和合法 window_id（非负安全整数或纯数字字符串）";
 	return "target.kind 只能是 browser 或 window";
 }
 
@@ -284,9 +284,9 @@ export function registerQuickSteps(pi: ExtensionAPI, o: QuickStepsOptions): void
 				o.target === "host" && o.browser
 					? Type.Union([
 							Type.Object({ kind: Type.Literal("browser"), tab_id: Type.String({ description: "get_browser_state 返回的 tab_id" }), target_id: Type.Optional(Type.String()), session: Type.Optional(Type.String()) }),
-							Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Number() }),
+							Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Union([Type.Number(), Type.String()]) }),
 						])
-					: Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Number() }),
+					: Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Union([Type.Number(), Type.String()]) }),
 			),
 			...QUICK_ACTION_PARAMS,
 			stop_if: Type.Optional(Type.String({ description: "遇到什么情况就停下（写在返回说明里提醒自己）" })),
