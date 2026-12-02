@@ -1,4 +1,5 @@
 import { estimateMessageTokens } from "./budget-meter.ts";
+import { archiveAttachmentExcerpt, archiveLargeResult } from "./working-context-artifacts.ts";
 /** Model working view; originals remain in Pi's append-only branch (decision 0036). */
 import { type ContextEditEntryDraft, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { LATEST_COMPACTION } from "./compaction-files.ts";
@@ -36,14 +37,36 @@ export function workingContextPlan(entries: readonly ProjectedSessionEntry[], co
 	let tokens = groups.reduce((n, g) => n + g.tokens, 0), count = groups.length;
 	const triggered = mode === "compact" || tokens > low * 2 || (count > 24 && tokens > low);
 	const archived: Group[] = [];
-	if (triggered) for (const [i, g] of groups.entries()) {
-		if (mode === "watermark") {
-			if (tokens <= low && count <= 24) break;
-			if (positions.get(g.entry)! >= boundary && boundary >= 0 || positions.get(g.entry) === anchor || i >= groups.length - 4 || g.results.some(r => boundary >= 0 && positions.get(r.entry)! >= boundary)) continue;
+	const protectedGroup = (g: Group, i: number) => positions.get(g.entry) === anchor || i >= groups.length - 4;
+	if (mode === "compact") archived.push(...groups);
+	else if (triggered) {
+		// A: prefer settled older turns. B: only under remaining pressure, complete earlier groups in this turn.
+		for (const phase of ["old", "current"] as const) {
+			if (phase === "current" && !(tokens > low * 2 || (count > 24 && tokens > low))) break;
+			for (const [i, g] of groups.entries()) {
+				if (tokens <= low && count <= 24) break;
+				if (protectedGroup(g, i) || archived.includes(g)) continue;
+				if (phase === "old" && boundary >= 0 && (positions.get(g.entry)! >= boundary || g.results.some(r => positions.get(r.entry)! >= boundary))) continue;
+				archived.push(g); tokens -= g.tokens; count--;
+			}
 		}
-		archived.push(g); tokens -= g.tokens; count--;
 	}
 	const edits: ContextEditEntryDraft[] = [];
+	const messageReplacements = new Map<Message, Message>();
+	const replaceMessage = (entry: ProjectedSessionEntry, message: Message, replacement: Message | undefined) => {
+		if (!replacement || !("content" in replacement) || entry.sourceEntry.type !== "message") return;
+		messageReplacements.set(message, replacement);
+		edits.push({ type: "context_edit", targetId: entry.sourceEntry.id, replacement: { content: replacement.content } });
+	};
+	const attachmentPressure = entries.reduce((n, e) => n + e.messages.reduce((s, m) => s + estimateMessageTokens(m), 0), 0) > low * 2;
+	if (triggered || attachmentPressure) for (const [i, entry] of entries.entries()) {
+		if ((mode !== "compact" && i >= boundary) || entry.messages.length !== 1 || entry.sourceEntry.type !== "message") continue;
+		replaceMessage(entry, entry.messages[0], archiveAttachmentExcerpt(entry.messages[0], entry.sourceEntry.id));
+	}
+	if (mode === "watermark" && tokens > low * 2) for (const [i, group] of groups.entries()) {
+		if (i < groups.length - 4 || i >= groups.length - 1 || positions.get(group.entry) === anchor) continue;
+		for (const r of group.results) replaceMessage(r.entry, r.message, archiveLargeResult(r.message, r.entry.sourceEntry.id));
+	}
 	const replacements = new Map<string, Assistant>();
 	const omitted = new Set<string>();
 	for (const group of archived) {
@@ -64,7 +87,7 @@ export function workingContextPlan(entries: readonly ProjectedSessionEntry[], co
 		for (const id of ids) { replacements.set(id, replacement); omitted.add(id); }
 		for (const r of group.results) edits.push({ type: "context_edit", targetId: r.entry.sourceEntry.id, replacement: null });
 	}
-	return { triggered: edits.length > 0, edits, replacements, omitted };
+	return { triggered: edits.length > 0, edits, replacements, omitted, messageReplacements };
 }
 
 /** Also used before the first request/explicit compaction of a legacy session, before a boundary can persist edits. */
@@ -99,7 +122,7 @@ export function workingMessages(messages: readonly Message[], entries: readonly 
 				if (replacement) return [replacement];
 			}
 		}
-		return [message];
+		return [plan.messageReplacements.get(message) ?? message];
 	});
 }
 

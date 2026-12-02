@@ -193,7 +193,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 					l.keyOf.set(item.id, item.key);
 					return [...first, ...closeThinking(), { type: "content", ev: { type: "tool_call_start", id: item.id, name: item.name } }, { type: "content", ev: { type: "tool_call_end", id: item.id, name: item.name, args: item.args } }];
 				case "tools_ready":
-					return b.toolCallIds.length ? [...first, { type: "tool_use" }] : first;
+					return b.hasToolCalls ? [...first, { type: "tool_use" }] : first;
 				case "result": {
 					const resumeFailed = !native && item.isError && cfg.resumeFailed.test(item.text);
 					if (item.isError) return [{ type: "fail", reason: "error", message: describeCliError(cfg.errorStyle, item.text), resumeFailed }];

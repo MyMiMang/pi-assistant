@@ -127,7 +127,7 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 			if (item.type === "message_end") {
 				lr.lastStop = item.stopReason;
 				// 这条助理消息里 claude 调了工具：交给 Pi，进程留着等结果
-				if (item.stopReason === "tool_use" && b.toolCallIds.length) steps.push({ type: "tool_use" });
+				if (item.stopReason === "tool_use" && b.hasToolCalls) steps.push({ type: "tool_use" });
 			}
 			return steps;
 		},

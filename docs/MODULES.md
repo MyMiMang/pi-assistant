@@ -142,7 +142,11 @@
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生执行能力、字符容量和已观察的线路 token 限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算边界批量归档、超大旧历史临时投影、当前分支按 ID 回查原文 |
-| `pi-adapter/tool-packs.ts` | 按组延迟声明宿主工具、复用 SDK 搜索、沿用注册权限并在激活后提示使用守则 |
+| `pi-adapter/tool-packs.ts` | 按组延迟声明、SDK 搜索、已完成回合闲置回收；CLI 目录提示沿用原审批 |
+| `pi-adapter/cli-models/tool-gateway.ts` | CLI 稳定工具投影与协议解包纯逻辑；目标调用交 Pi 原生审批执行 |
+| `pi-adapter/working-context-artifacts.ts` | 历史附件摘录和超巨结果的可回查预览，原文不变 |
+| `test/cli-tool-gateway.test.ts`、`test/fixtures/gateway-flow.mjs` | 三家假 CLI 的透明网关、原生审批与闲置后同线程回归 |
+| `test/working-context-phase1-session.test.ts`、`test/tool-packs-lifecycle.test.ts` | 单轮归档原文回查、包闲置回收与稳定目录提示 |
 | `pi-adapter/turn-context.ts` | 将动态提供者的回合快照附到起始消息的发送视图，不改系统提示和原始记录 |
 | `pi-adapter/compaction-tail.ts` | 整理前后按持久化尾部核验，AGY 按实际文字和图片占位核验；保护最终用户入口和完整工具组，只从原始分支附加已成功配对的文件事实 |
 | `pi-adapter/compaction-files.ts`、`test/compaction-files.test.ts` | 文件清单保存在整理元数据，模型只携带有界索引；迁移旧中文 / SDK 附录，复用 history_read 按分支分页回查 |

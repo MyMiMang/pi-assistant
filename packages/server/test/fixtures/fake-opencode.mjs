@@ -182,6 +182,13 @@ async function prompt(sessionId, blocks) {
 		return finish(sessionId, cancelled ? "cancelled" : "end_turn");
 	}
 	const client = s.mcp;
+	if (scenario === "stage2-pack") {
+		announce(sessionId, "activate_tools", 0);
+		await client.call("activate_tools", { packs: ["browser"] });
+		announce(sessionId, "run_pack_tool", 1);
+		const r = await client.call("run_pack_tool", { tool: "browser_fixture" });
+		await say(sessionId, `got:${textOfResult(r)}`); return finish(sessionId);
+	}
 	if (["one-tool", "bash-approval", "stage2-pack"].includes(scenario)) {
 		update(sessionId, { sessionUpdate: "agent_thought_chunk", messageId: "m0", content: { type: "text", text: "需要调用工具" } });
 		await say(sessionId, "我来查一下。");

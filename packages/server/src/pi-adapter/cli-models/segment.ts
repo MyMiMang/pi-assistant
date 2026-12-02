@@ -8,6 +8,7 @@
 import { parseStreamingJson, type AssistantMessage, type AssistantMessageEventStream, type Api, type Model, type ToolCall, type Usage } from "@earendil-works/pi-ai";
 import type { CodexEvent } from "../../cli-agents/codex-events.ts";
 import type { ClaudeEvent, TokenUsage } from "../../cli-agents/events.ts";
+import { GATEWAY_TOOL, type GatewayResolver } from "./tool-gateway.ts";
 
 /** `SegmentBuilder.handle` 认得的事件：claude 和 codex 的文字 / 思考 / 工具调用事件同形 */
 export type SegmentEvent = ClaudeEvent | CodexEvent;
@@ -26,15 +27,20 @@ export class SegmentBuilder {
 	private readonly toolJson = new Map<string, string>();
 	private readonly emittedToolIds: string[] = [];
 	private readonly skipped = new Set<string>();
+	private readonly gatewayIds = new Set<string>();
+	readonly rejectedGatewayCalls: { id: string; error: string }[] = [];
 
 	constructor(
 		model: Model<Api>,
 		private readonly stream: AssistantMessageEventStream,
 		/** Pi 里有的工具名；claude 自带的别的工具（如服务端搜索）不交给 Pi */
 		private readonly toolNames: ReadonlySet<string>,
+		private readonly gateway?: GatewayResolver,
 	) {
 		this.message = { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, usage: emptyUsage(), stopReason: "pending", timestamp: Date.now() };
 	}
+
+	get hasToolCalls(): boolean { return this.emittedToolIds.length > 0 || this.rejectedGatewayCalls.length > 0; }
 
 	get isEnded(): boolean {
 		return this.ended;
@@ -130,6 +136,7 @@ export class SegmentBuilder {
 				this.closeThinking();
 				return;
 			case "tool_call_start": {
+				if (this.gateway && ev.name === GATEWAY_TOOL) { this.gatewayIds.add(ev.id); return; }
 				if (!this.toolNames.has(ev.name)) {
 					this.skipped.add(ev.id);
 					return;
@@ -152,6 +159,13 @@ export class SegmentBuilder {
 				return;
 			}
 			case "tool_call_end": {
+				if (this.gatewayIds.delete(ev.id)) {
+					const result = this.gateway!(ev.argsRaw === undefined ? ev.args : undefined, this.toolNames);
+					if ("error" in result) { this.rejectedGatewayCalls.push({ id: ev.id, error: result.error }); return; }
+					this.handle({ type: "tool_call_start", id: ev.id, name: result.name });
+					this.handle({ type: "tool_call_end", id: ev.id, name: result.name, args: result.arguments });
+					return;
+				}
 				const idx = this.toolIndex.get(ev.id);
 				if (idx === undefined) return;
 				const call = m.content[idx];

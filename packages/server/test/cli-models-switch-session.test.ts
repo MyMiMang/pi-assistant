@@ -174,7 +174,7 @@ test("四个编程工具来回切换：各自分段停止续跑、传递摘要�
 			assert.equal(channel.liveCount(),0);
 		} finally { clearTimeout(deadline); if (name !== "codex") channel.disposeAll(); }
 	});
-	for (const target of targets) await t.test(`${target.label}：同轮激活 browser，重开承接原文并执行原审批`, async () => {
+	for (const target of targets) await t.test(`${target.label}：同轮激活 browser，稳定网关续接并执行原审批`, async () => {
 		selectScenario("stage2-pack");
 		const attempted: string[] = [];
 		const packed = await createPiSession({ models, cwd:dataDir, agentDir:join(dataDir,"agent"), sessionDir:join(dataDir,"packed"),
@@ -221,6 +221,7 @@ test("四个编程工具来回切换：各自分段停止续跑、传递摘要�
 			const recovered=JSON.parse(lastAssistantText(hot)) as {ref:string;record:string};
 			const saved=branch.find(e=>e.id===recovered.ref);
 			assert.ok(saved?.type==="message" && saved.message.role==="toolResult");
+			assert.equal(saved.message.content.filter(b=>b.type==="text").map(b=>b.text).join(""),reply,"回查原始三万字，不是投影预览");
 			assert.deepEqual(Buffer.from(recovered.record),Buffer.from(JSON.stringify(saved.message)));
 			assert.equal(writes,7);
 			console.log(`STAGE2_AGY ${JSON.stringify({bytes:Buffer.byteLength(recovered.record),writes,hot:true})}`);

@@ -128,7 +128,7 @@ async function turn(text, seq) {
 		return resultOk("summary");
 	}
 	if (scenario === "stage2-history") {
-		const ref = text.match(/-> ok \(30000字\) #([a-z0-9]+)/)?.[1];
+		const ref = text.match(/-> ok \(\d+字\) #([a-z0-9]+)/)?.[1];
 		if (!ref) return resultErr("missing archive index");
 		let offset = 0, record = "";
 		while (offset !== null) {
@@ -203,6 +203,13 @@ async function turn(text, seq) {
 		out(receipt);
 		if (scenario === "usage-result-repeat") out(receipt); // 仅在该用例的最后一轮重放最终回执
 		return;
+	}
+	if (scenario === "gateway" || scenario === "stage2-pack") {
+		const call = async (name, args) => { const t = startTool(name, args); const r = await t.promise; finishTool(t, r); return r; };
+		let final;
+		if (scenario === "gateway") final = await (await import("./gateway-flow.mjs")).gatewayFlow(text, call);
+		else { await call("activate_tools", { packs: ["browser"] }); final = "got:" + textOfResult(await call("run_pack_tool", { tool: "browser_fixture" })); }
+		respond(final); return resultOk(final);
 	}
 	if (["one-tool", "bash-approval", "recovery-tool", "stage2-pack"].includes(scenario)) {
 		respond("我来查一下。");

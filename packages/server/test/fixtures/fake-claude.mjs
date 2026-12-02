@@ -203,6 +203,22 @@ if (scenario === "summary") {
 	const info = JSON.stringify({ resume: resumeId, first, model: flag("--model"), effort: flag("--effort"), noPersist: argv.includes("--no-session-persistence"), systemPrompt: sp ? readFileSync(sp, "utf8") : null, tools });
 	streamText(info);
 	result(info);
+} else if (scenario === "gateway" || scenario === "stage2-pack") {
+ let index = 0, queued = [], scheduled = false;
+ const call = (name, args) => new Promise((resolve, reject) => {
+  queued.push({ id: `gateway_${++index}`, name, args, resolve, reject });
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+   const batch = queued; queued = []; scheduled = false;
+   streamToolUses(batch);
+   for (const c of batch) callTool(c.id, c.name, c.args).then(r => { toolResultLine(c.id, textOfResult(r)); c.resolve(r); }, c.reject);
+  });
+ });
+ let final;
+ if (scenario === "gateway") final = await (await import("./gateway-flow.mjs")).gatewayFlow(first, call);
+ else { await call("activate_tools", { packs: ["browser"] }); final = "got:" + textOfResult(await call("run_pack_tool", { tool: "browser_fixture" })); }
+ streamText(final); result(final);
 } else if (scenario === "think") {
 	se({ type: "message_start", message: { id: "msg_k", usage: { input_tokens: 10, output_tokens: 0 } } });
 	se({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } });

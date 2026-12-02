@@ -114,6 +114,14 @@ async function runTurn(threadId, turnId, input) {
 		tokenUsage(threadId, turnId);
 		return end(threadId, turnId);
 	}
+	if (sc === "gateway" || sc === "stage2-pack") {
+		let callIndex = 0;
+		const call = (name, args) => callTool(threadId, turnId, name, args, `gateway_${turnId}_${++callIndex}`);
+		let final;
+		if (sc === "gateway") final = await (await import("./gateway-flow.mjs")).gatewayFlow(user, call);
+		else { await call("activate_tools", { packs: ["browser"] }); final = "got:" + resultText(await call("run_pack_tool", { tool: "browser_fixture" })); }
+		await say(threadId, turnId, "gateway", final); tokenUsage(threadId, turnId); return end(threadId, turnId);
+	}
 	if (["one-tool", "hang", "steer", "image-tool", "e2e-bash", "recovery-tool", "recovery-pending", "stage2-pack", "stage2-archive"].includes(sc)) {
 		await say(threadId, turnId, "msg_0", "我来调工具。");
 		const name = ["e2e-bash", "recovery-tool", "recovery-pending"].includes(sc) ? "bash" : (tools.find((x) => x.name === "echo") ? "echo" : tools[0]?.name ?? "echo");

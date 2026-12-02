@@ -174,7 +174,7 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 					l.keyOf.set(item.id, item.key);
 					return [...first, { type: "content", ev: { type: "tool_call_start", id: item.id, name: item.name } }, { type: "content", ev: { type: "tool_call_end", id: item.id, name: item.name, args: item.args } }];
 				case "tools_ready":
-					if (!b.toolCallIds.length) return first;
+					if (!b.hasToolCalls) return first;
 					l.reported = {};
 					return [...first, { type: "tool_use" }];
 				case "result": {

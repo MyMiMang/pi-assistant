@@ -1,4 +1,5 @@
 import { channelCapabilities } from "../channel-capabilities.ts";
+import { gatewayErrorResult, projectCliTools, resolveGatewayCall } from "./tool-gateway.ts";
 /**
  * 本机命令行工具（claude / codex / 以后的 agy）当 Pi 模型渠道的**共用骨架**（方案 docs/design/cli-models.md §3、§5.3）。
  *
@@ -156,7 +157,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 	}
 
 	async function pump(l: L, b: SegmentBuilder, model: Model<Api>, options: SimpleStreamOptions | undefined, ctx: { messages: Message[]; canRetryFresh: boolean }): Promise<"retry-fresh" | undefined> {
-		let responded = false;
+		let responded = false, rejectedBatches = 0;
 		for (;;) {
 			const item = await l.queue.next();
 			if (l.modelSelection?.aborted) {
@@ -187,11 +188,28 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 							await options?.onResponse?.({ status: 200, headers: {} }, model);
 						}
 						break;
-					case "tool_use":
-						// 工具交回 Pi：这一段到此结束，运行留在表里等结果
-						l.pendingIds = new Set(s.ids ?? b.toolCallIds);
+					case "tool_use": {
+						// Reject in protocol space only; legitimate tools still return to Pi for approval/execution.
+						const rejected = b.rejectedGatewayCalls.splice(0);
+						const ids = (s.ids ?? b.toolCallIds).filter(id => b.toolCallIds.includes(id));
+						if (rejected.length) {
+							if (!ids.length && ++rejectedBatches >= 6) {
+								backend.abort(l); finish(l); b.fail("error", "能力包工具连续六次调用无效，已停止，请先启用能力并检查参数。"); return;
+							}
+							const results = new Map(rejected.map(r => [r.id, gatewayErrorResult(r.id, r.error)]));
+							try {
+								await backend.resume(l, { results, extras: [] }, [...results.keys()], (_input, frame) => {
+									options?.signal?.throwIfAborted(); l.modelSelection?.throwIfAborted();
+									if (estimatedPayloadTokens(frame) > inputBudget(model, options?.maxTokens)) throw new Error("网关错误回填超过模型容量，已停止。");
+								});
+							} catch (error) { backend.abort(l); finish(l); b.fail("error", String(error)); return; }
+						}
+						if (!ids.length) break;
+						rejectedBatches = 0;
+						l.pendingIds = new Set(ids);
 						b.finish("toolUse");
 						return;
+					}
 					case "finish":
 						finish(l);
 						if (s.fallbackUsage) b.useFallbackUsage(s.fallbackUsage);
@@ -225,7 +243,8 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const key = oneShot ? undefined : (options?.sessionId ?? `h:${messages[0] ? messageHash(messages[0]) : "empty"}`);
 		const capabilities = channelCapabilities(model);
 		const effort = capabilities.rawEffort ? options && "agyEffort" in options ? (options as SimpleStreamOptions & { agyEffort?: string }).agyEffort : options?.reasoning : thinkingToEffort(options?.reasoning);
-		const tools = piTools.map(toolDefOf);
+		const gateway = capabilities.ownsContext && !capabilities.nativeExecution && piTools.some(t => t.name === "activate_tools");
+		const tools = gateway ? projectCliTools(piTools.map(toolDefOf)) : piTools.map(toolDefOf);
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
 		const intent = options;
 		const recovery = intent?.piaContextRecovery;
@@ -237,7 +256,8 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const matched = existing && !existing.dead ? matchContinuation(messages, existing.pendingIds) : null;
 		const baseComposite = account === null || options?.signal?.aborted || intent?.piaModelSelection?.aborted ? undefined : backend.composite(model.id, tools, systemPrompt, key, options?.piaSandbox);
 		const composite = account && account !== "legacy" ? JSON.stringify([account, baseComposite]) : baseComposite;
-		const toolPackHandoff = !!existing && existing.composite !== composite && [...(matched?.results.values() ?? [])].some(result => result.toolName === "activate_tools" && !result.isError);
+		// Legacy non-gateway channels retain the tool-pack handoff boundary.
+		const toolPackHandoff = !gateway && !!existing && existing.composite !== composite && [...(matched?.results.values() ?? [])].some(result => result.toolName === "activate_tools" && !result.isError);
 		const cont = existing && existing.composite === composite && (existing.summary ?? "") === summaryOf(messages) && existing.summaryHash === summaryHash ? matched : null;
 		const protectedSend = () => recovery || summaryChanged || toolPackHandoff || intent?.piaContextSummary === true;
 		const trimLimit = () => protectedSend() || hasSummary ? undefined : backend.freshInputMaxChars;
@@ -263,7 +283,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				if (inputChars(input) > backend.freshInputMaxChars) return input;
 			}
 		};
-		return { piTools, account, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
+		return { gateway, piTools, account, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
 	}
 
 	function predictFrame(model: Model<Api>, context: TranscriptContext, options?: CliFrameOptions): CliFramePrediction | undefined {
@@ -286,7 +306,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 	async function drive(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined, stream: AssistantMessageEventStream): Promise<void> {
 		const p = prepare(model, context, options);
 		const { piTools, account, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading } = p;
-		const b = new SegmentBuilder(model, stream, new Set(piTools.map(t => t.name)));
+		const b = new SegmentBuilder(model, stream, new Set(piTools.map(t => t.name)), p.gateway ? resolveGatewayCall : undefined);
 		if (account === null) return b.fail("error", "Antigravity 当前账号尚未核对，暂不能启动任务。");
 		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
 		if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，未向旧模型发送请求。");

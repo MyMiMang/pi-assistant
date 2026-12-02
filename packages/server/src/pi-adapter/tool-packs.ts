@@ -1,6 +1,7 @@
 import { createToolSearchExtension, type ExtensionAPI, type ExtensionFactory, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { setTimeout as delay } from "node:timers/promises";
+import { channelCapabilities } from "./channel-capabilities.ts";
 
 const packNames = ["browser", "hostpc", "computer", "automation", "skills", "email", "wechat", "image_gen", "themes"] as const;
 type Pack = typeof packNames[number];
@@ -57,7 +58,43 @@ export function toolPacksExtension(packs: readonly Pack[] = [], needs: readonly 
    pi.setActiveTools([...active]);
   };
   const initial = packs.filter(p => needs.includes(p));
-  if (initial.length) pi.on("before_agent_start", () => select(initial));
+  let turn = 0;
+  const lastActiveTurn = new Map<Pack, number>();
+  const touched = new Set<Pack>();
+  const touch = (pack: Pack) => { lastActiveTurn.set(pack, turn); touched.add(pack); };
+  const gateway = (model: Parameters<typeof channelCapabilities>[0]) => {
+   const c = channelCapabilities(model); return c.ownsContext && !c.nativeExecution;
+  };
+  const directory = (names: string[]) => pi.getAllTools().filter(t => names.includes(t.name)).map(t => {
+   const schema = t.parameters as { properties?: Record<string, unknown>; required?: string[] };
+   const args = Object.keys(schema.properties ?? {}).map(k => k + (schema.required?.includes(k) ? "*" : "")).join(", ");
+   return `${t.name}(${args}): ${t.description.split(/[。\n]/)[0]}`;
+  }).join("\n");
+  const instruction = "请通过 run_pack_tool({ tool, arguments }) 调用上述能力包工具；核心工具直接调用，审批规则不变。";
+  let initialHint: string | undefined;
+  pi.on("before_agent_start", (event, ctx) => {
+   touched.clear();
+   select(initial);
+   if (!initial.length || !gateway(ctx.model)) return;
+   const hint = initialHint ?? directory(pi.getActiveTools().filter(name => name !== "computer_open" && initial.includes(toolPackOf(name)!)));
+   if (!hint) return;
+   initialHint = hint;
+   return { systemPrompt: event.systemPrompt + "\n\n预置能力包：\n" + initialHint + "\n" + instruction };
+  });
+  const onTool = (e: { toolName: string }) => { const pack = toolPackOf(e.toolName); if (pack) touch(pack); };
+  pi.on("tool_call", onTool);
+  pi.on("tool_result", onTool);
+  pi.on("agent_before_settle", event => {
+   if (event.outcome !== "completed") return;
+   turn++;
+   const expired = new Set([...lastActiveTurn].filter(([p, last]) => !initial.includes(p) && !touched.has(p) && turn - last >= 3).map(([p]) => p));
+   const deferred = new Set(pi.getAllTools().filter(t => t.exposure === "deferred" && expired.has(toolPackOf(t.name)!)).map(t => t.name));
+   if (deferred.size) pi.setActiveTools(pi.getActiveTools().filter(name => !deferred.has(name)));
+   for (const p of expired) lastActiveTurn.delete(p);
+   // Activity in this completed turn starts a full three-turn idle window.
+   for (const p of touched) lastActiveTurn.set(p, turn);
+   touched.clear();
+  });
   pi.registerTool({
    name:"activate_tools", label:"启用能力", exposure:"model-only", reachesTools:()=>"all",
    description:`按需启用能力。可用能力包：${packs.length ? packs.map(p=>`${p}（${guides[p].split("。")[0]}）`).join("；") : "无"}。用 query 搜索其他已配置的延迟工具；启用不代表操作已获批准。`,
@@ -71,13 +108,20 @@ export function toolPacksExtension(packs: readonly Pack[] = [], needs: readonly 
      await delay(100, undefined, {signal});
      available = pi.getAllTools();
     }
-    if (requested.length) select(requested, available);
+    if (requested.length) { select(requested, available); for (const p of requested) touch(p); }
+    const beforeSearch = new Set(pi.getActiveTools());
     const found = params.query?.trim() && search ? await search.execute(id,{query:params.query},signal,update,ctx) : undefined;
     const text = requested.map(p => {
      const enabled = pi.getActiveTools().filter(name=>toolPackOf(name)===p);
      return enabled.length ? `${p}：${enabled.join("、")}\n${guides[p]}` : `${p} 暂不可用或未连接。`;
     });
     if (found) for (const item of found.content) if (item.type === "text") text.push(item.text);
+    const active = pi.getActiveTools();
+    if (found) for (const name of active) { const pack = toolPackOf(name); if (pack && !beforeSearch.has(name)) touch(pack); }
+    if (gateway(ctx.model)) {
+     const names = active.filter(name => name !== "computer_open" && (requested.includes(toolPackOf(name)!) || !!found && !beforeSearch.has(name) && !!toolPackOf(name)));
+     if (names.length) text.push(directory(names), instruction);
+    }
     return {content:[{type:"text",text:text.join("\n\n") || "未找到已配置的能力。"}], details:undefined};
    },
   });
