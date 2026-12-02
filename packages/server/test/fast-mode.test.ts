@@ -20,21 +20,25 @@ import { createServer } from "node:http";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fauxAssistantMessage, fauxText, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { zstdDecompressSync } from "node:zlib";
+import { streamSimple } from "@earendil-works/pi-ai/compat";
+import type { Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { config } from "../src/config.ts";
 import { db, now, uid } from "../src/db.ts";
 import { customProviders, initModels, models } from "../src/models.ts";
 import { attachFastMode, classifyObservedTier, fastCapability, fastMetaOf, observedFastTier, planFastRequest, reportedFastTier } from "../src/pi-adapter/index.ts";
-import { applyModelSettings, createPiSession, disposeSession, promptSession } from "../src/pi-adapter/index.ts";
+import { createPiSession, disposeSession, lastAssistantText, PiModels, promptSession } from "../src/pi-adapter/index.ts";
 import { agentFast, resolveSubagentFast, setSubagentFastOverride } from "../src/subagents.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { codexFixtureCredentials, codexFixtureToken, responsesEventStream } from "./fixtures/mock-codex-responses.ts";
 
 // ---------------------------------------------------------------- 纯函数
 test("能力口径：OpenAI Responses / Chat Completions / Codex 都只到 requestable-unverified（官方 OpenAI 也不冒充 supported），其它协议 unsupported", () => {
 	// 不按 provider 名字冒充「真支持」：官方 OpenAI 也只到 requestable-unverified（模型/账号仍可能拒绝或降级）
-	for (const [api, provider] of [["openai-responses", "openai"], ["openai-completions", "openai"], ["openai-codex-responses", "openai"], ["openai-completions", "my-relay"]]) {
+	for (const [api, provider] of [["openai-responses", "openai"], ["openai-completions", "openai"], ["openai-codex-responses", "openai"], ["codex-app-server", "codex"], ["openai-completions", "my-relay"]]) {
 		assert.equal(fastCapability(api, provider).capability, "requestable-unverified", `${provider}:${api}`);
 	}
+	assert.equal(fastCapability("claude-code", "claude-code").capability, "unsupported");
 	for (const api of ["anthropic-messages", "azure-openai-responses", "google-generative-ai", "llama-cpp", undefined]) {
 		const c = fastCapability(api, "x");
 		assert.equal(c.capability, "unsupported");
@@ -140,12 +144,17 @@ test("消息 meta：关着且什么都没发生不写；开着但协议不支持
 
 // ---------------------------------------------------------------- 真实 SDK 路径
 /** loopback「中转」：记录最终请求体；可配置回显 tier / 400 / 是否走流式。 */
-async function startRelay() {
+async function startRelay(codex = false) {
 	const seen: Record<string, unknown>[] = [];
 	const state: { tier: string | null; reject: number | false } = { tier: "priority", reject: false };
 	const server = createServer(async (req, res) => {
-		let body = "";
-		for await (const c of req) body += c;
+		if (codex && (req.method !== "POST" || req.url !== "/v1/codex/responses" || req.headers.authorization !== `Bearer ${codexFixtureToken()}`)) {
+			res.writeHead(400); res.end("unexpected fixture request"); return;
+		}
+		const chunks: Buffer[] = [];
+		for await (const c of req) chunks.push(c);
+		const raw = Buffer.concat(chunks);
+		const body = (req.headers["content-encoding"] === "zstd" ? zstdDecompressSync(raw) : raw).toString();
 		const json = JSON.parse(body || "{}") as Record<string, unknown>;
 		seen.push(json);
 		if (state.reject && "service_tier" in json) {
@@ -154,6 +163,16 @@ async function startRelay() {
 			return;
 		}
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+		if (codex) {
+			// 复用登录整理夹具的真实 Responses SSE 格式，仅补终止事件的服务档位。
+			res.end(responsesEventStream("好", String(json.model)).replace(/^data: (.+)$/gm, (line, data: string) => {
+				const event = JSON.parse(data);
+				if (event.type !== "response.completed" || !state.tier) return line;
+				event.response.service_tier = state.tier;
+				return `data: ${JSON.stringify(event)}`;
+			}));
+			return;
+		}
 		const chunk = (delta: unknown, extra: Record<string, unknown> = {}) =>
 			`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", model: json.model, choices: [{ index: 0, delta, finish_reason: null }], ...extra })}\n\n`;
 		res.write(chunk({ role: "assistant", content: "" }, state.tier ? { service_tier: state.tier } : {}));
@@ -233,6 +252,53 @@ test("真实 SDK：关→开→关，最终请求体证明只多 service_tier=pr
 		assert.equal(third.reasoning_effort, first.reasoning_effort);
 	} finally {
 		await disposeSession(session);
+	}
+});
+
+test("真实 Codex 登录编码器：关→开→关，priority 不改 effort；completed default 不标 Fast", async (t) => {
+	const codex = await startRelay(true);
+	t.after(codex.close);
+	codex.state.tier = "default";
+	const localModels = await PiModels.create({ credentials: memoryCredentialStore(codexFixtureCredentials()), modelsPath: null, allowNetwork: false });
+	localModels.registerProvider("openai-codex", {
+		api: "openai-codex-responses", baseUrl: codex.url,
+		models: [{ id: "gpt-6-astra", name: "Codex Fast 离线测试", reasoning: true, input: ["text"], contextWindow: 150_000, maxTokens: 32_000,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+		streamSimple: (model: Model<string>, context: TranscriptContext, options?: SimpleStreamOptions) => streamSimple(model, context, {
+			...options, transport: "sse", fetch: (input, init) => {
+				if (new URL(String(input)).origin !== new URL(codex.url).origin) throw new Error("Fixture forbids upstream I/O");
+				return fetch(input, init);
+			},
+		}),
+	});
+	await localModels.runtime.refresh({ allowNetwork: false });
+	const cwd = join(config.workspaceRoot, "fast-codex-login");
+	mkdirSync(cwd, { recursive: true });
+	const session = await createPiSession({ models: localModels, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
+		model: { provider: "openai-codex", id: "gpt-6-astra" }, thinking: "medium", systemPromptAppend: [], tools: [], minimalExtensions: true, extensions: [] });
+	t.after(() => disposeSession(session));
+	let enabled = false;
+	const tracker = attachFastMode(session, () => enabled);
+	for (const [index, fast] of [false, true, false].entries()) {
+		enabled = fast;
+		await promptSession(session, `离线 Fast 回归 ${index}`);
+		await settle(session);
+		assert.equal(session.isStreaming, false);
+		assert.equal(codex.seen.length, index + 1, "每轮恰好一个本地请求");
+		assert.equal(lastAssistantText(session), "好", "真实 SSE 编码器完成回复");
+		const body = codex.seen[index];
+		assert.equal(body.model, "gpt-6-astra");
+		assert.equal(Object.hasOwn(body, "service_tier"), fast, "关闭不补 auto/default");
+		if (fast) assert.equal(body.service_tier, "priority");
+		assert.equal((body.reasoning as { effort: string }).effort, "medium", "开关均保留具体思考档位");
+		const snapshot = tracker.snapshot();
+		assert.equal(snapshot.api, "openai-codex-responses");
+		assert.equal(snapshot.capability, "requestable-unverified");
+		assert.equal(snapshot.status, fast ? "injected" : "off");
+		assert.equal(snapshot.requested, fast);
+		assert.equal(snapshot.observed, "default");
+		assert.equal(snapshot.observedKind, "standard", "终止回显 default 不能标为 Fast 或推断计费");
+		assert.equal(fastMetaOf(snapshot)?.observedKind, "standard");
 	}
 });
 

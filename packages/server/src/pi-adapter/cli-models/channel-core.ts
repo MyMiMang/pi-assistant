@@ -26,6 +26,8 @@ export interface LaunchRequest {
 	key?: string;
 	model: string;
 	effort?: string;
+	/** 请求级服务档位；由支持的后端消费，不参与线程指纹。 */
+	serviceTier?: string;
 	systemPrompt?: string;
 	/** 续用的会话 / 线程 id；没有 = 新开 */
 	resumeSessionId?: string;
@@ -345,11 +347,11 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			if (plan.mode === "fresh" && oversizedFresh()) return b.fail("error", `重开会话的历史超过 ${backend.freshInputMaxChars} 字，先整理上下文再继续（context window exceeded）`);
 			const projection = project(plan);
 			const base = payloadFor(plan, projection.input);
-			const expectedWire = options?.onPayload ? JSON.stringify(base) : undefined;
+			const expectedWire = options?.onPayload ? projectionWire(base) : undefined;
 			const protectProjection = toolPackHandoff || (hasSummary && (plan.mode === "fresh" || backend.checkContinuationComposite));
 			const originalInput = protectProjection && plan.mode === "fresh" ? JSON.stringify(base.input) : undefined;
 			const payload = applyPayload(base, await options?.onPayload?.(base, model));
-			const unchangedWire = expectedWire === undefined || JSON.stringify(payload) === expectedWire;
+			const unchangedWire = expectedWire === undefined || projectionWire(payload) === expectedWire;
 			let l: L;
 			let freshHashes: TurnStateBaseline | undefined;
 			try {
@@ -375,7 +377,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						memory: before.memory === after.memory ? before.memory : null,
 					} : unknownTurnState);
 				}
-				l = await backend.launch({ key, model: payload.model, effort: payload.effort, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
+				l = await backend.launch({ key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);
@@ -433,19 +435,26 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 interface Payload {
 	model: string;
 	effort: string | undefined;
+	serviceTier?: string;
 	systemPrompt: string | undefined;
 	resumeSessionId: string | undefined;
 	input: CliInput;
 	tools: string[];
 }
 
+/** 只核对上下文投影字段；Fast 等请求选项不使已确认的热线程状态失效。 */
+function projectionWire({ model, effort, systemPrompt, resumeSessionId, input }: Payload): string {
+	return JSON.stringify({ model, effort, systemPrompt, resumeSessionId, input });
+}
+
 /** 取 onPayload 可能返回的替换内容里我们认得的字段 */
 function applyPayload(payload: Payload, replaced: unknown): Payload {
 	if (!replaced || typeof replaced !== "object") return payload;
-	const r = replaced as Partial<Payload>;
+	const r = replaced as Partial<Payload> & { service_tier?: unknown };
 	return {
 		model: typeof r.model === "string" ? r.model : payload.model,
 		effort: r.effort === undefined ? payload.effort : r.effort,
+		serviceTier: typeof r.service_tier === "string" && r.service_tier.trim() ? r.service_tier : payload.serviceTier,
 		systemPrompt: typeof r.systemPrompt === "string" ? r.systemPrompt : payload.systemPrompt,
 		resumeSessionId: r.resumeSessionId === undefined ? payload.resumeSessionId : r.resumeSessionId,
 		input: typeof r.input === "string" || Array.isArray(r.input) ? r.input : payload.input,

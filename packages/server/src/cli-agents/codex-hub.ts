@@ -25,6 +25,8 @@ export interface CodexModelInfo {
 	isDefault: boolean;
 	/** 这个模型支持的思考强度（Codex 的原值：low / medium / high / xhigh / max / ultra …） */
 	efforts: string[];
+	/** model/list 声明的服务档位，仅供读取；不代表实际请求获准加速。 */
+	readonly serviceTiers?: string[];
 	image: boolean;
 }
 
@@ -252,8 +254,10 @@ export class CodexHub {
 			for (const m of r.data ?? []) {
 				if (!isObj(m) || m.hidden === true || typeof m.id !== "string") continue;
 				const efforts = (Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : []).map((e) => (isObj(e) ? e.reasoningEffort : e)).filter((e): e is string => typeof e === "string");
+				const tiers = Array.isArray(m.serviceTiers) ? m.serviceTiers : Array.isArray(m.additionalSpeedTiers) ? m.additionalSpeedTiers : undefined;
+				const serviceTiers = tiers?.map(t => isObj(t) ? t.id : t).filter((t): t is string => typeof t === "string" && t.trim().length > 0);
 				const modalities = Array.isArray(m.inputModalities) ? m.inputModalities : [];
-				out.push({ id: m.id, name: typeof m.displayName === "string" && m.displayName ? m.displayName : m.id, isDefault: m.isDefault === true, efforts, image: modalities.includes("image") });
+				out.push({ id: m.id, name: typeof m.displayName === "string" && m.displayName ? m.displayName : m.id, isDefault: m.isDefault === true, efforts, ...(serviceTiers ? { serviceTiers } : {}), image: modalities.includes("image") });
 			}
 			cursor = r.nextCursor ?? null;
 			if (!cursor) break;

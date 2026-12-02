@@ -79,7 +79,8 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 			const common = { cwd, approvalPolicy: "never", sandbox: req.oneShot ? 'read-only' : req.sandbox ?? 'read-only', baseInstructions: req.systemPrompt ?? null, model: req.model };
 			const input = blocksToCodexInput(typeof req.input === "string" ? [{ type: "text", text: req.input }] : req.input);
 			const dynamicTools = req.resumeSessionId ? [] : req.tools.map(t => ({ type: "function", name: toCodexToolName(t.name), description: t.description, inputSchema: t.inputSchema }));
-			const turn = { input, model: req.model, summary: "auto", ...(req.effort ? { effort: req.effort } : {}) };
+			// 只覆盖本轮；关闭时省略，保留用户配置的默认档位，摘要请求不附加。
+			const turn = { input, model: req.model, summary: "auto", ...(req.effort ? { effort: req.effort } : {}), ...(!req.oneShot && req.serviceTier?.trim() ? { serviceTierForTurn: req.serviceTier } : {}) };
 			const checkTurn = () => req.checkFramed?.(req.input, { thread: { ...common, dynamicTools }, turn: { threadId, ...turn } });
 			let threadId = req.resumeSessionId;
 			const wasLoaded = !!threadId && hub.isLoaded(threadId);

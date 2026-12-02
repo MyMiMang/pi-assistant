@@ -21,7 +21,7 @@
 /** 固定发送的档位值：兼容性最好（Codex 的 `fast` 也映射到 `priority`）。 */
 export const FAST_SERVICE_TIER = "priority" as const;
 /** 能带 `service_tier` 的 Pi 协议（按公开 API 字段，不按服务商宣传）。 */
-export const FAST_APIS = ["openai-responses", "openai-completions", "openai-codex-responses"] as const;
+export const FAST_APIS = ["openai-responses", "openai-completions", "openai-codex-responses", "codex-app-server"] as const;
 export type FastApi = (typeof FAST_APIS)[number];
 
 /**

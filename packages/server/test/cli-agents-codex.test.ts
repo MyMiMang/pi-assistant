@@ -129,6 +129,28 @@ test("hub：模型列表（隐藏的不要、思考档位、能否看图）；�
 	}
 });
 
+for (const [scenario, expected] of [
+	["models-service-tiers", ["priority", "default"]],
+	["models-speed-tiers", ["priority", "default"]],
+	["models-no-tiers", undefined],
+] as const) test(`hub：model/list 服务档位兼容 ${scenario}（目录声明不等于实际加速）`, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pia-cx-tiers-"));
+	const hub = new CodexHub({ command: () => FAKE, cwd: () => dir, extraEnv: () => ({ FAKE_CODEX_SCENARIO: scenario }) });
+	try {
+		const list = await hub.listModels();
+		assert.deepEqual(list.map((m) => m.id), ["gpt-6.1-sol", "gpt-6-luna"], "场景不改变目录或隐藏规则");
+		assert.deepEqual(list.map((m) => m.image), [true, false]);
+		assert.deepEqual(list[1].efforts, ["low", "medium", "high"]);
+		assert.equal(list[0].isDefault, true);
+		for (const model of list) {
+			assert.deepEqual(model.serviceTiers, expected, "新版对象 id / 旧版字符串归一化，优先新版且过滤无效值");
+			if (expected === undefined) assert.equal(Object.hasOwn(model, "serviceTiers"), false, "缺字段不虚构空目录");
+		}
+	} finally {
+		hub.dispose();
+	}
+});
+
 test("hub：没有 codex 命令时给中文说明；dispose 之后不再启动", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pia-cx-hub2-"));
 	const none = new CodexHub({ command: () => null, cwd: () => dir });

@@ -74,7 +74,8 @@ test("还没装 → 装好后重新检测就地注册；模型来自 model/list�
 	const list = ((await api("/api/models")) as unknown as Json[]).filter((m) => m.provider === "codex");
 	assert.ok(list.find((m) => m.id === "gpt-6.1-sol")!.thinking.includes("max"));
 	assert.ok(!list.find((m) => m.id === "gpt-6-luna")!.thinking.includes("max"), "luna 不支持 max");
-	assert.ok(list.every((m) => m.fast.capability === "unsupported"));
+	assert.ok(list.every((m) => m.fast.capability === "requestable-unverified"), "GET /api/models：本机 Codex 可请求 Fast，不冒充已确认支持");
+	assert.ok(list.every((m) => typeof m.fast.reason === "string" && m.fast.reason.includes("不一定支持")), "保留服务可能不支持或降级的提示");
 });
 
 test("未登录：如实返回、不注册", async () => {

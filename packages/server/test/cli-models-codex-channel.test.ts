@@ -4,17 +4,20 @@
  */
 import "./setup.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Message, type Model, type SimpleStreamOptions, type ToolResultMessage, type UserMessage } from "@earendil-works/pi-ai";
-import { Type } from "../src/pi-adapter/index.ts";
+import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import { attachFastMode, createPiSession, disposeSession, fastMetaOf, PiModels, promptSession, Type } from "../src/pi-adapter/index.ts";
+import { turnContextExtension } from "../src/pi-adapter/turn-context.ts";
+import { memoryCredentialStore } from "./in-memory-credentials.ts";
 import { attachContextSendBudget, sessionCodexSandbox } from "../src/pi-adapter/context-send-budget.ts";
 import { admitTurn } from "../src/pi-adapter/preflight-admission.ts";
 import { inputBudget } from "../src/pi-adapter/compaction-budget.ts";
 import { predictCliFrame, registerCliFramePredictor, type CliFrameOptions, type CliFramePrediction } from "../src/pi-adapter/cli-models/context-input.ts";
-import { CODEX_API, CODEX_PROVIDER, createCodexChannel } from "../src/pi-adapter/cli-models/codex.ts";
+import { CODEX_API, CODEX_PROVIDER, createCodexChannel, registerCodexModels } from "../src/pi-adapter/cli-models/codex.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-codex.mjs");
 const dataDir = mkdtempSync(join(tmpdir(), "pia-codex-channel-"));
@@ -65,6 +68,9 @@ async function until(cond: () => boolean, what: string, ms = 8000) {
 const logLines = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, any>) : []);
 const argLines = () => (existsSync(argsFile) ? readFileSync(argsFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : []);
 const noLeftovers = () => assert.equal(channel.liveCount(), 0);
+const noTier = (params: Record<string, unknown>) => {
+	for (const key of ["serviceTierForTurn", "serviceTier", "service_tier"]) assert.equal(key in params, false, `不应发送 ${key}`);
+};
 
 test("纯文字一轮：start 在前、文字事件成对、恰好一个 done；用量取 last、cost 为 0", async () => {
 	setScenario("text");
@@ -294,6 +300,41 @@ test("Codex 发来审批 / 提问请求：审批一律拒绝，提问回不可�
 	assert.match(textOf(r.message), /input:\{"error":\{"code":-32000/);
 });
 
+for (const value of [undefined, null, "", "  ", 42, "priority"]) {
+	test(`请求档位只认非空字符串：${JSON.stringify(value)}`, async () => {
+		setScenario("text");
+		const n = logLines().length;
+		const r = await run(ctx([user("档位边界")]), { sessionId: `tier-${JSON.stringify(value)}`, onPayload: p => ({ ...(p as object), service_tier: value }) });
+		assert.equal(r.message.stopReason, "stop", r.message.errorMessage ?? "");
+		const logs = logLines().slice(n);
+		noTier(logs.find(l => l.method === "thread/start")!.params);
+		const turn = logs.find(l => l.method === "turn/start")!.params;
+		if (value === "priority") {
+			assert.equal(turn.serviceTierForTurn, "priority");
+			assert.equal("serviceTier" in turn, false);
+		} else noTier(turn);
+	});
+}
+
+test("整理后受保护请求可注入 Fast，但篡改历史或模型仍在 RPC 前拒绝", async () => {
+	setScenario("text");
+	const summary = convertToLlm([{ role: "compactionSummary", summary: "已完成旧步骤", tokensBefore: 1000, timestamp: 0 }])[0];
+	for (const change of [{}, { input: "篡改摘要" }, { model: "other-model" }]) {
+		const n = logLines().length;
+		const r = await run(ctx([summary, user("继续")]), { sessionId: `fast-protected-${JSON.stringify(change)}`, piaContextRecovery: {},
+			onPayload: p => ({ ...(p as object), service_tier: "priority", ...change }),
+		});
+		if (Object.keys(change).length) {
+			assert.equal(r.message.stopReason, "error");
+			assert.match(r.message.errorMessage ?? "", /请求改动了整理后的历史|请求目标已变化/);
+			assert.equal(logLines().length, n, "被保护的请求不进入 RPC");
+		} else {
+			assert.equal(r.message.stopReason, "stop", r.message.errorMessage ?? "");
+			assert.equal(logLines().slice(n).find(l => l.method === "turn/start")?.params.serviceTierForTurn, "priority");
+		}
+	}
+});
+
 test("用户配置里有 MCP：先探测名字，再带 enabled=false 重启；名字只探测一次", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pia-codex-mcp-"));
 	const args = join(dir, "args.jsonl");
@@ -403,3 +444,89 @@ for (const continuation of [false, true]) {
 		noLeftovers();
 	});
 }
+
+for (const initiallyEnabled of [false, true]) {
+	test(`真实 Pi + 假 Codex：Fast 初始${initiallyEnabled ? "开" : "关"}，切换只影响本轮且保留热线程投影缓存`, async () => {
+		setScenario("text");
+		const models = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
+		await registerCodexModels(models, channel);
+		const cwd = join(dataDir, `fast-session-${initiallyEnabled}`);
+		mkdirSync(cwd, { recursive: true });
+		const state = "<active_projects>固定项目</active_projects>\n<runtime_handles>固定任务</runtime_handles>\n<memory>固定记忆</memory>";
+		const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
+			model: { provider: CODEX_PROVIDER, id: "gpt-6.1-sol" }, thinking: "high", systemPromptAppend: ["Fast 离线回归"],
+			tools: ["read"], minimalExtensions: true, inMemorySession: true,
+			extensions: [{ name: "fixture-state", factory: turnContextExtension([() => state]) }],
+		});
+		let enabled = initiallyEnabled;
+		const tracker = attachFastMode(session, () => enabled);
+		const n = logLines().length;
+		try {
+			const switches = [initiallyEnabled, !initiallyEnabled, initiallyEnabled];
+			for (const [i, fast] of switches.entries()) {
+				enabled = fast;
+				await promptSession(session, `第${i + 1}轮`);
+				const last = session.messages.at(-1);
+				assert.ok(last?.role === "assistant" && last.stopReason === "stop", last?.role === "assistant" ? last.errorMessage ?? "回复未完成" : "没有回复");
+				const snapshot = tracker.snapshot();
+				assert.equal(snapshot.enabled, fast);
+				assert.equal(snapshot.requested, fast);
+				assert.equal(snapshot.status, fast ? "injected" : "off");
+				assert.equal(snapshot.capability, "requestable-unverified");
+				assert.equal(snapshot.observedKind, "unknown", "假 CLI 没回显实际档位，不能冒充已加速");
+				assert.deepEqual(fastMetaOf(snapshot), fast ? snapshot : null);
+			}
+			const logs = logLines().slice(n);
+			const starts = logs.filter(l => l.method === "thread/start");
+			const turns = logs.filter(l => l.method === "turn/start");
+			assert.equal(starts.length, 1, "切换 Fast 不重开线程");
+			noTier(starts[0].params);
+			assert.equal(starts[0].params.ephemeral, false);
+			assert.equal(logs.filter(l => l.method === "thread/resume").length, 0, "热线程不重复 resume");
+			assert.equal(turns.length, switches.length);
+			for (const [i, turn] of turns.entries()) {
+				assert.equal(turn.params.threadId, turns[0].params.threadId);
+				assert.equal(turn.params.effort, "high", "思考强度独立，不跟 Fast 变化");
+				assert.equal("serviceTier" in turn.params, false);
+				assert.equal("service_tier" in turn.params, false);
+				if (switches[i]) assert.equal(turn.params.serviceTierForTurn, "priority");
+				else noTier(turn.params);
+				const input = turn.params.input.map((b: { text: string }) => b.text).join("");
+				if (i === 0) assert.match(input, /<turn_context>[\s\S]*固定项目[\s\S]*固定任务[\s\S]*固定记忆/);
+				else assert.equal(input, `第${i + 1}轮`, "Fast 注入不能清空已确认投影缓存或重发状态");
+			}
+			assert.equal(channel.store.get(session.sessionId)?.claudeSessionId, turns[0].params.threadId);
+		} finally { await disposeSession(session); }
+	});
+}
+
+test("真实 Pi oneShot：Fast 开启或显式传入档位，摘要/无工具 turn 都不附加", async () => {
+	setScenario("text");
+	const models = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
+	await registerCodexModels(models, channel);
+	const cwd = join(dataDir, "fast-one-shot");
+	mkdirSync(cwd, { recursive: true });
+	const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
+		model: { provider: CODEX_PROVIDER, id: "gpt-6.1-sol" }, thinking: "high", systemPromptAppend: [], tools: [],
+		minimalExtensions: true, inMemorySession: true, extensions: [],
+	});
+	attachFastMode(session, () => true);
+	const n = logLines().length;
+	try {
+		await promptSession(session, "单次总结");
+		const last = session.messages.at(-1);
+		assert.ok(last?.role === "assistant" && last.stopReason === "stop");
+		const direct = await run(ctx([user("请总结")], []), { sessionId: "fast-summary-direct", piaContextSummary: true,
+			onPayload: p => ({ ...(p as object), service_tier: "priority" }),
+		});
+		assert.equal(direct.message.stopReason, "stop", direct.message.errorMessage ?? "");
+		const requests = logLines().slice(n).filter(l => l.method === "thread/start" || l.method === "turn/start");
+		assert.equal(requests.length, 4);
+		for (const r of requests) {
+			noTier(r.params);
+			if (r.method === "thread/start") assert.equal(r.params.ephemeral, true);
+		}
+		assert.equal(channel.store.get(session.sessionId), undefined);
+		assert.equal(channel.store.get("fast-summary-direct"), undefined);
+	} finally { await disposeSession(session); }
+});

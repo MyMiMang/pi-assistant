@@ -5,6 +5,7 @@
 // FAKE_CODEX_ARGS_FILE（每次 app-server 启动把 argv 追加一行 JSON）、FAKE_CODEX_STATE（线程表存放的 JSON 文件，跨进程续用）、
 // FAKE_CODEX_LOG（每个请求追加一行 JSON，单测看收到了什么）。
 // 场景：text | ack | one-tool | meta | hang | steer | not-logged-in | crash | server-requests | image-tool | think | e2e-bash | summary
+// model/list 独立场景：models-service-tiers（新版）| models-speed-tiers（旧版）| models-no-tiers（缺字段）；不改变模型目录。
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -141,7 +142,12 @@ const handlers = {
 			{ id: "gpt-6.1-sol", model: "gpt-6.1-sol", displayName: "GPT-6.1-Sol", hidden: false, isDefault: true, supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"].map((reasoningEffort) => ({ reasoningEffort, description: "" })), inputModalities: ["text", "image"] },
 			{ id: "gpt-6-luna", model: "gpt-6-luna", displayName: "GPT-6-Luna", hidden: false, isDefault: false, supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort, description: "" })), inputModalities: ["text"] },
 			{ id: "hidden-one", model: "hidden-one", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], inputModalities: ["text"] },
-		],
+		].map((model) => {
+			const sc = scenario();
+			if (sc === "models-service-tiers") return { ...model, serviceTiers: [{ id: "priority" }, "default", { id: "" }, { id: 7 }, {}, null], additionalSpeedTiers: ["legacy-ignored"] };
+			if (sc === "models-speed-tiers") return { ...model, additionalSpeedTiers: ["priority", { id: "default" }, "", 7, null] };
+			return model; // models-no-tiers 和原有场景均保留旧目录语义。
+		}),
 		nextCursor: null,
 	}),
 	"thread/start": (p) => {
