@@ -1,8 +1,11 @@
-import { RefreshCw } from "lucide-react";
-import { ModelOptions, modelLabel } from "./ModelOptions";
+import { Check, RefreshCw } from "lucide-react";
+import { modelLabel } from "./ModelOptions";
+import { ModelPickerButton, useConfiguredModels, useModelPicks, type ModelEntry } from "./ModelPicker";
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { pickKey } from "../modelMenu";
 import { useStore } from "../store";
+import type { Provider } from "../types";
 import { Badge, Button, cx, Help, Input, ErrorBox } from "./ui";
 import { Downloads } from "./Downloads";
 
@@ -30,16 +33,82 @@ type Health = {
 type Step = { name: string; ok: boolean; ms: number; detail: string; skipped?: boolean };
 const OP_LABEL = { recall: "召回", reflect: "反思", boot: "读取整理好的记忆", model: "记忆模型", sidecar: "附属进程" } as const;
 const SCOPE_LABEL: Record<string, string> = { reflect: "反思", extract: "整理事实", text: "其他" };
+export interface MemoryModelSource {
+	provider: string;
+	id: string;
+	name: string;
+	providerName?: string;
+	type?: string;
+	capabilities?: string[];
+	input?: string[];
+	reasoning?: boolean;
+	thinking?: string[];
+}
 interface Data {
 	settings: S;
 	status: { state: string; detail: string; pending: number; lastError: string | null; restarts: number; mirror?: string; port?: number; health?: Health; version?: string | null };
 	inUse: boolean;
-	models: { provider: string; id: string; name: string }[];
+	models: MemoryModelSource[];
 	autoModel: { provider: string; id: string } | null;
 	effectiveModel: { provider: string; id: string } | null;
 	localEmbeddings: { id: string; name: string }[];
 	localRerankers: { id: string; name: string }[];
 	usage: { requests: number; errors: number; input: number; output: number; scopes?: Record<string, { requests: number; errors: number; lastError?: string }> };
+}
+const PURE_IMAGE_ID_RE = /(?:^|[-_])(gpt-image|dall-?e|imagen|flux|stable-?diffusion|sdxl|sd3|midjourney|ideogram|recraft|kolors|seedream|seededit|wanx|wan\d+(?:\.\d+)?-(?:t2i|i2i)|qwen-image|hunyuan-image|cogview|nano-banana)(?:[-_.\d]|$)|^gemini-[^/]*-image(?:-preview|-generation)?$|^grok-[^-]*-image(?:-|$)|-image-generation$/i;
+
+/** 过滤明确属于纯生图（无对话能力）的模型；带有 chat 能力或常规对话模型绝不误伤。 */
+export function isPureImageModel(model: { id: string; type?: string; capabilities?: readonly string[] }): boolean {
+	if (model.type === "image") return true;
+	if (Array.isArray(model.capabilities) && model.capabilities.length > 0) {
+		if (model.capabilities.includes("chat")) return false;
+		if (model.capabilities.includes("image")) return true;
+	}
+	const shortId = model.id.trim().toLowerCase().split("/").pop() ?? "";
+	return PURE_IMAGE_ID_RE.test(shortId);
+}
+
+/** 合并后端 /api/memory/hindsight 与 /api/models/providers 的渠道列表，补全显示名。 */
+export function mergeMemoryProviders(rawModels: readonly MemoryModelSource[], configuredProviders: readonly Provider[]): Provider[] {
+	const map = new Map<string, Provider>();
+	for (const p of configuredProviders) map.set(p.id, p);
+	for (const m of rawModels) {
+		if (!map.has(m.provider)) {
+			map.set(m.provider, { id: m.provider, name: m.providerName || m.provider, configured: true, modelCount: 0 });
+		}
+	}
+	return [...map.values()];
+}
+
+/** 以 d.models 为基准合并已配置模型元数据、补全 providerName 并过滤纯生图模型（保留当前已选中项）。 */
+export function buildMemoryPickerModels(
+	rawModels: readonly MemoryModelSource[],
+	configuredModels: readonly ModelEntry[],
+	providers: readonly Provider[],
+	selectedRefs: readonly ({ provider: string; id: string } | null | undefined)[] = [],
+): ModelEntry[] {
+	const cfgMap = new Map(configuredModels.map((m) => [pickKey(m), m]));
+	const pNames = new Map(providers.map((p) => [p.id, p.name]));
+	const selectedKeys = new Set(selectedRefs.filter((r): r is { provider: string; id: string } => !!r).map((r) => pickKey(r)));
+	const out: ModelEntry[] = [];
+	for (const m of rawModels) {
+		const k = pickKey(m);
+		const cfg = cfgMap.get(k);
+		const merged = { ...(cfg ?? {}), ...m, name: m.name || cfg?.name || m.id, providerName: m.providerName ?? cfg?.providerName ?? pNames.get(m.provider) ?? m.provider };
+		if (!selectedKeys.has(k) && isPureImageModel(merged)) continue;
+		out.push(merged);
+	}
+	return out;
+}
+
+export function formatMemoryModelText(
+	ref: { provider: string; id: string },
+	models: readonly { provider: string; id: string; name?: string; providerName?: string }[],
+	providers: readonly { id: string; name: string }[],
+): string {
+	const entry = models.find((m) => m.provider === ref.provider && m.id === ref.id);
+	const providerName = entry?.providerName ?? providers.find((p) => p.id === ref.provider)?.name ?? ref.provider;
+	return modelLabel({ provider: ref.provider, providerName, id: ref.id, name: entry?.name });
 }
 const EMB_PRESETS = [
 	{ name: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1", model: "BAAI/bge-m3" },
@@ -54,11 +123,12 @@ const STATE: Record<string, { label: string; tone: "green" | "amber" | "red" | "
 	error: { label: "出错", tone: "red" },
 	off: { label: "未启用", tone: "zinc" },
 };
-const key = (m: { provider: string; id: string } | null) => (m ? `${m.provider}/${m.id}` : "");
 
 /** 设置 › 记忆 › 高级记忆（Hindsight）：运行方式、三个模型（记忆用 LLM / 向量 / 重排序）、下载源 */
 export function HindsightSettings() {
 	const version = useStore((s) => s.hindsightVersion);
+	const configured = useConfiguredModels();
+	const { picks, record } = useModelPicks();
 	const [d, setD] = useState<Data | null>(null);
 	const [s, setS] = useState<S | null>(null);
 	const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -80,6 +150,10 @@ export function HindsightSettings() {
 	const h = d.inUse && d.status.state === "ready" ? d.status.health : undefined;
 	const badge = h?.level === "failing" ? { label: "有问题", tone: "red" as const } : h?.level === "slow" ? { label: "变慢", tone: "amber" as const } : st;
 	const fallbacks = s.llmFallbacks ?? [];
+	const pickerProviders = mergeMemoryProviders(d.models, configured.providers);
+	const pickerModels = buildMemoryPickerModels(d.models, configured.models, pickerProviders, [s.llm, ...fallbacks]);
+	const autoText = `自动（当前：${d.autoModel ? formatMemoryModelText(d.autoModel, pickerModels.length ? pickerModels : d.models, pickerProviders) : "无可用模型"}）`;
+	const llmText = s.llm ? formatMemoryModelText(s.llm, pickerModels, pickerProviders) : autoText;
 	// 备用模型和主模型走同一个渠道（同一中转站 / 同一个 Key）：额度用完或限流时会一起失败，换了等于没换
 	const primaryProvider = (s.llm ?? d.autoModel)?.provider;
 	const sameChannel = !!primaryProvider && fallbacks.some((f) => f.provider === primaryProvider);
@@ -191,11 +265,44 @@ export function HindsightSettings() {
 					<div className="flex items-center gap-1 text-xs font-medium text-mut">
 						① 记忆用模型 <Help>整理、反思记忆时调用。建议选便宜快速的，与聊天模型分开。</Help>
 					</div>
-					<div className="flex gap-2">
-						<select className="pa-input" aria-label="记忆用模型" value={key(s.llm)} onChange={(e) => setS({ ...s, llm: e.target.value ? d.models.find((m) => key(m) === e.target.value) ?? null : null })}>
-							<option value="">自动（当前：{d.autoModel ? modelLabel(d.autoModel) : "无可用模型"}）</option>
-							<ModelOptions models={d.models} />
-						</select>
+					<div className="flex min-w-0 flex-wrap items-center gap-2">
+						<div className="min-w-0 flex-1">
+							<ModelPickerButton
+								testid="hs-llm-picker"
+								ariaLabel="记忆用模型"
+								models={pickerModels}
+								providers={pickerProviders}
+								value={s.llm}
+								thinking={null}
+								picks={picks}
+								groupByProvider
+								defaultCollapsedGroups
+								placement="down"
+								buttonClass="max-w-full text-fg"
+								text={llmText}
+								title="选择记忆用模型"
+								loading={configured.loading && !pickerModels.length}
+								onOpen={configured.reload}
+								onPick={(m) => {
+									record(m);
+									setS({ ...s, llm: { provider: m.provider, id: m.id } });
+								}}
+								header={(close) => (
+									<button
+										type="button"
+										className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-fg hover:bg-hover"
+										data-testid="hs-llm-auto"
+										onClick={() => {
+											setS({ ...s, llm: null });
+											close();
+										}}
+									>
+										<span className="min-w-0 flex-1 truncate">{autoText}</span>
+										{!s.llm && <Check size={14} className="shrink-0 text-accent" />}
+									</button>
+								)}
+							/>
+						</div>
 						<Button variant="outline" disabled={testing} onClick={() => void test()}>
 							{testing ? "测试中…" : "测试"}
 						</Button>
@@ -210,28 +317,54 @@ export function HindsightSettings() {
 							))}
 						</ul>
 					)}
-					<div className="space-y-1" data-testid="hs-fallbacks">
+					<div className="space-y-1.5" data-testid="hs-fallbacks">
 						<div className="flex items-center gap-1 text-xs text-mut">
 							备用模型 <Help>主模型连续失败时自动按顺序换用，并通知你；主模型恢复后自动换回。建议选不同渠道的模型。</Help>
 						</div>
-						{[...fallbacks, null].slice(0, 3).map((f, i) => (
-							<select
-								key={i}
-								className="pa-input"
-								aria-label={`备用模型 ${i + 1}`}
-								value={key(f)}
-								onChange={(e) => {
-									const m = d.models.find((x) => key(x) === e.target.value);
-									const next = [...fallbacks];
-									if (m) next[i] = { provider: m.provider, id: m.id };
-									else next.splice(i, 1);
-									setS({ ...s, llmFallbacks: next });
-								}}
-							>
-								<option value="">{f ? "不用这个备用模型" : "添加备用模型…"}</option>
-								<ModelOptions models={d.models} />
-							</select>
-						))}
+						<div className="flex flex-col gap-2">
+							{[...fallbacks, null].slice(0, 3).map((f, i) => (
+								<div key={i} className="min-w-0 max-w-full">
+									<ModelPickerButton
+										testid={`hs-fallback-picker-${i + 1}`}
+										ariaLabel={`备用模型 ${i + 1}`}
+										models={pickerModels}
+										providers={pickerProviders}
+										value={f}
+										thinking={null}
+										picks={picks}
+										groupByProvider
+										defaultCollapsedGroups
+										placement="down"
+										buttonClass={cx("max-w-full", f ? "text-fg" : "text-mut")}
+										text={f ? formatMemoryModelText(f, pickerModels, pickerProviders) : "添加备用模型…"}
+										title={`选择备用模型 ${i + 1}`}
+										loading={configured.loading && !pickerModels.length}
+										onOpen={configured.reload}
+										onPick={(m) => {
+											record(m);
+											const next = [...fallbacks];
+											next[i] = { provider: m.provider, id: m.id };
+											setS({ ...s, llmFallbacks: next });
+										}}
+										header={f ? (close) => (
+											<button
+												type="button"
+												className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-fg hover:bg-hover"
+												data-testid={`hs-fallback-clear-${i + 1}`}
+												onClick={() => {
+													const next = [...fallbacks];
+													next.splice(i, 1);
+													setS({ ...s, llmFallbacks: next });
+													close();
+												}}
+											>
+												<span className="min-w-0 flex-1 truncate">不用这个备用模型</span>
+											</button>
+										) : undefined}
+									/>
+								</div>
+							))}
+						</div>
 						{sameChannel && (
 							<p className="text-xs text-amber-600" data-testid="hs-fallback-same-channel">备用模型和主模型在同一个渠道（{primaryProvider}）：额度用完、限流或冷却时会一起失败，起不到备用作用。建议选另一个渠道的模型。</p>
 						)}

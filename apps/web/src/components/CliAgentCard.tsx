@@ -38,15 +38,7 @@ const BRAIN_CARDS: Record<BrainKind, CardCopy> = {
 		tone: "bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
 		summary: "用 Claude Code 当模型，工具由 Pi 执行；Pi 单独装一份，和你电脑上的设置、登录完全分开。",
 		models: "模型：/model 里的别名 + 内置的更多版本（Opus 4.8、Sonnet 5.5 等）+ 你自定义的",
-		help: (
-			<>
-				设置、规则与历史存放在 Pi 专用目录，不读取你自己的 Claude Code 配置。Mac 钥匙串是否共用尚未实测；公司强制设置不在隔离范围内。
-				<br />
-				Claude Code 的会话记录保存在 Pi 专用目录。
-				<br />
-				用量只显示 token 数，不显示钱（费用走你的 Claude 订阅或账户）。
-			</>
-		),
+		help: <>设置、规则与历史存放在 Pi 专用目录，不读取你自己的 Claude Code 配置。Mac 钥匙串是否共用尚未实测；公司强制设置不在隔离范围内。<br />Claude Code 的会话记录保存在 Pi 专用目录。<br />用量只显示 token 数，不显示钱（费用走你的 Claude 订阅或账户）。</>,
 	},
 	codex: {
 		title: "Codex",
@@ -55,15 +47,7 @@ const BRAIN_CARDS: Record<BrainKind, CardCopy> = {
 		tone: "bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
 		summary: "用 Codex（ChatGPT 账号）当模型，工具由 Pi 执行；Pi 单独装一份，和你电脑上的设置、登录完全分开。",
 		models: "模型：Codex · GPT 系列（以 Codex 自己的列表为准）",
-		help: (
-			<>
-				只当「大脑」用：Codex 自带的执行命令、改文件、联网搜索、插件和你配置的 MCP 都会被关掉，工具全部由 Pi 助理执行并走审批。
-				<br />
-				Codex 的配置、规则、登录与历史使用 Pi 专用目录；Mac 钥匙串是否共用尚未实测，公司强制设置不在隔离范围内。
-				<br />
-				用量只显示 token 数，不显示钱（费用走你的 ChatGPT 订阅或账户）。
-			</>
-		),
+		help: <>只当「大脑」用：Codex 自带的执行命令、改文件、联网搜索、插件和你配置的 MCP 都会被关掉，工具全部由 Pi 助理执行并走审批。<br />Codex 的配置、规则、登录与历史使用 Pi 专用目录；Mac 钥匙串是否共用尚未实测，公司强制设置不在隔离范围内。<br />用量只显示 token 数，不显示钱（费用走你的 ChatGPT 订阅或账户）。</>,
 	},
 	antigravity: {
 		title: "Antigravity",
@@ -72,17 +56,7 @@ const BRAIN_CARDS: Record<BrainKind, CardCopy> = {
 		tone: "bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300",
 		summary: "用 Antigravity 当模型，工具由 Pi 助理执行；Pi 单独装一份，配置、登录和历史使用专用目录。",
 		models: "模型：Antigravity · 以 agy 自己的列表为准（Gemini 在部分地区不可用）",
-		help: (
-			<>
-				只当「大脑」用：Antigravity 自带的工具都会被关掉，工具全部由 Pi 助理执行并走审批。安装时从 Google 下载专有软件，不随 App 分发；由你手动更新。
-				<br />
-				启动比较慢（每个对话首次约半分钟），看不到思考过程；你在它干活时插的话，会等它用完下一个工具后才看到。
-				<br />
-				Gemini 模型在部分地区不可用，可选 Claude 或 GPT-OSS。配置和会话在 Pi 专用 HOME 下；系统钥匙串可能共用，尚未实测。常规登录由 Antigravity 完成。
-				<br />
-				用量只显示 token 数，不显示钱。
-			</>
-		),
+		help: <>只当「大脑」用：Antigravity 自带的工具都会被关掉，工具全部由 Pi 助理执行并走审批。安装时从 Google 下载专有软件，不随 App 分发；由你手动更新。<br />启动比较慢（每个对话首次约半分钟），看不到思考过程；你在它干活时插的话，会等它用完下一个工具后才看到。<br />Gemini 模型在部分地区不可用，可选 Claude 或 GPT-OSS。配置和会话在 Pi 专用 HOME 下；系统钥匙串可能共用，尚未实测。常规登录由 Antigravity 完成。<br />用量只显示 token 数，不显示钱。</>,
 	},
 	"opencode-cli": {
 		title: "OpenCode",
@@ -92,17 +66,7 @@ const BRAIN_CARDS: Record<BrainKind, CardCopy> = {
 		summary: "用 OpenCode 当模型，带免费模型，工具由 Pi 执行；Pi 单独装一份，和你电脑上的设置、登录完全分开。",
 		models: "模型：以 OpenCode 自己的列表为准，名字里标明来源",
 		loginOptional: "没登录也能用它的免费模型。",
-		help: (
-			<>
-				只当「大脑」用：OpenCode 自带的读写文件、执行命令、联网等工具都会被关掉，工具全部由 Pi 助理执行并走审批。
-				<br />
-				名字里的「OpenCode Zen 按量」会扣你的 Zen 余额，「OpenCode Go」用你的 Go 套餐，「免费」不花钱；你自己用 opencode auth login 登录的模型服务显示它自己的名字。
-				<br />
-				配置、规则、登录和对话历史使用 Pi 专用目录。Mac 钥匙串是否共用尚未实测，公司强制设置不在隔离范围内。
-				<br />
-				你在它干活时插的话，会等它用完下一个工具后才看到。用量只显示 token 数（最后一次调用的），不显示钱。
-			</>
-		),
+		help: <>只当「大脑」用：OpenCode 自带的读写文件、执行命令、联网等工具都会被关掉，工具全部由 Pi 助理执行并走审批。<br />名字里的「OpenCode Zen 按量」会扣你的 Zen 余额，「OpenCode Go」用你的 Go 套餐，「免费」不花钱；你自己用 opencode auth login 登录的模型服务显示它自己的名字。<br />配置、规则、登录和对话历史使用 Pi 专用目录。Mac 钥匙串是否共用尚未实测，公司强制设置不在隔离范围内。<br />你在它干活时插的话，会等它用完下一个工具后才看到。用量只显示 token 数（最后一次调用的），不显示钱。</>,
 	},
 };
 
@@ -243,11 +207,7 @@ const AGY_GOOGLE_ADD_LABEL = "用 Google 登录添加";
 const AGY_ACCOUNTS_LABEL = "管理账号";
 const AGY_ACCOUNT_STATES = { ready: "可用", invalid: "凭据失效", unknown: "状态未知" } as const;
 type AgyIdentity = { subject: string; email: string };
-type AgyGoogleLoginStatus =
-	| { state: "running" }
-	| { state: "succeeded"; email?: string }
-	| { state: "failed"; code?: string }
-	| { state: "cancelled" };
+type AgyGoogleLoginStatus = { state: "running" } | { state: "succeeded"; email?: string } | { state: "failed"; code?: string } | { state: "cancelled" };
 type AgyAccountStatus = {
 	available: boolean;
 	canAdd?: boolean;
@@ -559,25 +519,75 @@ function ClaudeCustomModels({ onChanged }: { onChanged?: () => void }) {
 
 export const cliTitle = (kind: CliKind) => KINDS[kind]?.title ?? kind;
 
-/** 轻量读取本机编程工具安装/登录状态，供左侧渠道栏分组排序（已安装/已登录置顶，未安装折叠）。 */
-export function useCliStatuses() {
-	const [statuses, setStatuses] = useState<Partial<Record<CliKind, CliInfo>>>({});
+export const CLI_PROBE_CONCURRENCY = 2;
+
+export function orderedCliKinds(): CliKind[] {
+	const seen = new Set<CliKind>();
+	return [...BRAIN_KINDS, ...CLI_KINDS].filter((k) => (seen.has(k) ? false : (seen.add(k), true)));
+}
+
+export async function runCliProbeQueue<T extends string>(items: readonly T[], concurrency: number, probe: (item: T, signal: AbortSignal) => Promise<void>, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted || items.length === 0) return;
+	const activeSignal = signal ?? new AbortController().signal;
+	let cursor = 0;
+	const workers = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
+		while (!activeSignal.aborted) {
+			const idx = cursor++;
+			if (idx >= items.length) return;
+			try { await probe(items[idx], activeSignal); } catch {}
+		}
+	});
+	await Promise.all(workers);
+}
+
+let cliStatusSnapshot: { scope: string | null; data: Partial<Record<CliKind, CliInfo>> } | null = null;
+export const readCliStatusSnapshot = (scope: string | null = null): Partial<Record<CliKind, CliInfo>> => (cliStatusSnapshot?.scope === scope ? cliStatusSnapshot.data : {});
+export const writeCliStatusSnapshot = (scope: string | null, data: Partial<Record<CliKind, CliInfo>>) => { cliStatusSnapshot = { scope, data }; };
+export const clearCliStatusSnapshot = () => { cliStatusSnapshot = null; };
+
+/** 轻量读取本机编程工具安装/登录状态，供左侧渠道栏分组排序（门控启动 + 并发限流 + 优先核心工具 + 快照缓存）。 */
+export function useCliStatuses(enabled = true, cacheScope: string | null = null) {
+	const [statuses, setStatuses] = useState<Partial<Record<CliKind, CliInfo>>>(() => readCliStatusSnapshot(cacheScope));
+	const scopeRef = useRef(cacheScope);
+	const reportGenRef = useRef<Partial<Record<CliKind, number>>>({});
 	useEffect(() => {
-		let live = true;
-		void Promise.all(
-			CLI_KINDS.map((kind) =>
-				api<CliInfo>(`/api/models/${kind}`)
-					.then((info) => live && setStatuses((prev) => ({ ...prev, [kind]: info })))
-					.catch(() => {}),
-			),
+		if (scopeRef.current === cacheScope) return;
+		const prevScope = scopeRef.current;
+		scopeRef.current = cacheScope;
+		if (prevScope !== null || Object.keys(readCliStatusSnapshot(cacheScope)).length > 0) {
+			reportGenRef.current = {};
+			setStatuses(readCliStatusSnapshot(cacheScope));
+		}
+	}, [cacheScope]);
+	useEffect(() => {
+		if (!enabled) return;
+		const controller = new AbortController();
+		const activeScope = cacheScope;
+		void runCliProbeQueue(
+			orderedCliKinds(),
+			CLI_PROBE_CONCURRENCY,
+			async (kind, signal) => {
+				const gen = reportGenRef.current[kind] ?? 0;
+				const info = await api<CliInfo>(`/api/models/${kind}`, { signal });
+				if (signal.aborted || scopeRef.current !== activeScope || (reportGenRef.current[kind] ?? 0) !== gen) return;
+				setStatuses((prev) => {
+					const next = { ...prev, [kind]: info };
+					writeCliStatusSnapshot(activeScope, next);
+					return next;
+				});
+			},
+			controller.signal,
 		);
-		return () => { live = false; };
-	}, []);
+		return () => controller.abort();
+	}, [enabled, cacheScope]);
 	const reportStatus = useCallback<StatusReport>((kind, info) => {
+		reportGenRef.current[kind] = (reportGenRef.current[kind] ?? 0) + 1;
 		setStatuses((prev) => {
 			const old = prev[kind];
 			if (old?.installed === info.installed && old?.loggedIn === info.loggedIn && old?.registered === info.registered && old?.platformSupported === info.platformSupported) return prev;
-			return { ...prev, [kind]: info };
+			const next = { ...prev, [kind]: info };
+			writeCliStatusSnapshot(scopeRef.current, next);
+			return next;
 		});
 	}, []);
 	return { statuses, reportStatus };

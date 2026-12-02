@@ -396,6 +396,8 @@ export interface ModelMenuProps {
 	onPick: (m: ModelEntry) => void;
 	/** false 时按传入顺序平铺（组队排序用），不按服务分组 */
 	groupByProvider?: boolean;
+	/** true 时打开菜单默认折叠所有渠道分组（仅显示渠道名和数量，搜索时自动展开匹配分组） */
+	defaultCollapsedGroups?: boolean;
 	/** 菜单顶部固定内容（子代理的「跟随 / 自动挑」等） */
 	header?: ReactNode;
 	/** 弹层定位由 ModelPickerButton 的 usePopover 提供（portal 到 body + fixed 锚定触发器） */
@@ -413,9 +415,9 @@ export interface ModelMenuProps {
 	searchRef?: RefObject<HTMLInputElement | null>;
 }
 
-export function ModelMenu({ id, models, providers, value, thinking, fast, picks, onPick, groupByProvider = true, header, panelRef, panelStyle, loading, error, onRetry, onBack, inline = false, searchRef }: ModelMenuProps) {
+export function ModelMenu({ id, models, providers, value, thinking, fast, picks, onPick, groupByProvider = true, defaultCollapsedGroups = false, header, panelRef, panelStyle, loading, error, onRetry, onBack, inline = false, searchRef }: ModelMenuProps) {
 	const [q, setQ] = useState("");
-	const [openGroups, setOpenGroups] = useState<string[]>(() => (value?.provider ? [value.provider] : models[0] ? [models[0].provider] : []));
+	const [openGroups, setOpenGroups] = useState<string[]>(() => (defaultCollapsedGroups ? [] : value?.provider ? [value.provider] : models[0] ? [models[0].provider] : []));
 	const nameOf = (p: string) => providers.find((x) => x.id === p)?.name ?? models.find((m) => m.provider === p)?.providerName ?? p;
 	// 来自实际选中值（不是候选池 / 搜索词）：只有真实单模型才把名字写进滑块头部，没有值就不伪一个模型名
 	const picked = value ? models.find((m) => m.provider === value.provider && m.id === value.id) : undefined;
@@ -455,9 +457,7 @@ export function ModelMenu({ id, models, providers, value, thinking, fast, picks,
 				{frequent.length > 0 && (
 					<div className="py-1" data-testid={`${id}-frequent`}>
 						<div className="px-2.5 pb-0.5 text-[11px] font-semibold tracking-wide text-mut uppercase">常用</div>
-						{frequent.map((m) => (
-							<Option key={pickKey(m)} m={m} sel={pickKey(m) === (value ? pickKey(value) : "")} id={id} onPick={onPick} />
-						))}
+						{frequent.map((m) => <Option key={pickKey(m)} m={m} sel={pickKey(m) === (value ? pickKey(value) : "")} id={id} onPick={onPick} />)}
 					</div>
 				)}
 				{groups.map((g) => (
@@ -469,8 +469,7 @@ export function ModelMenu({ id, models, providers, value, thinking, fast, picks,
 								<span className="shrink-0 text-[11px] text-mut2">{g.models.length}</span>
 							</button>
 						) : null}
-						{isOpen(g.provider) &&
-							g.models.map((m) => <Option key={pickKey(m)} m={m} sel={pickKey(m) === (value ? pickKey(value) : "")} id={id} onPick={onPick} />)}
+						{isOpen(g.provider) && g.models.map((m) => <Option key={pickKey(m)} m={m} sel={pickKey(m) === (value ? pickKey(value) : "")} id={id} onPick={onPick} />)}
 					</div>
 				))}
 			</div>
@@ -500,6 +499,7 @@ export interface ModelPickerButtonProps {
 	/** true：聊天输入栏那种窄容器里只留图标 */
 	hideTextInNarrow?: boolean;
 	groupByProvider?: boolean;
+	defaultCollapsedGroups?: boolean;
 	placement?: "up" | "down";
 	/** 菜单顶部固定内容（子代理的「跟随 / 自动挑」、群聊的「默认模型」）；回调里可 close() 关掉菜单 */
 	header?: (close: () => void) => ReactNode;
@@ -519,7 +519,7 @@ export interface ModelPickerButtonProps {
 }
 
 /** 共用的「模型按钮 + 菜单」；聊天 / 群聊成员 / 子代理都用它，避免各写一套 */
-export function ModelPickerButton({ testid, id = testid, models, providers, value, thinking, fast, picks, onPick, text, icon, title, ariaLabel, buttonClass, hideTextInNarrow, groupByProvider, placement, header, disabled, onOpen, loading, error = false, onRetry, compact = false, inline = false }: ModelPickerButtonProps) {
+export function ModelPickerButton({ testid, id = testid, models, providers, value, thinking, fast, picks, onPick, text, icon, title, ariaLabel, buttonClass, hideTextInNarrow, groupByProvider, defaultCollapsedGroups, placement, header, disabled, onOpen, loading, error = false, onRetry, compact = false, inline = false }: ModelPickerButtonProps) {
 	const btnRef = useRef<HTMLButtonElement>(null);
 	// 键盘（Enter / Space）打开时把焦点落进紧凑层的模型名，鼠标打开不抢焦点
 	const openedByKeyboard = useRef(false);
@@ -582,7 +582,7 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 				{/* 读屏 / 测试用的当前值（与按钮文字同一份），视觉上滑块头部已经写了 */}
 				<span className="sr-only" role="status" data-testid={`${testid}-summary`}>{text}</span>
 				<div className="pa-model-inline-head">{slider(true)}</div>
-				<ModelMenu id={id} models={models} providers={providers} value={value} picks={picks} groupByProvider={groupByProvider} header={header?.(() => {})} loading={loading} error={error} onRetry={onRetry} inline searchRef={searchRef} onPick={(m) => { if (!disabled) onPick(m); }} />
+				<ModelMenu id={id} models={models} providers={providers} value={value} picks={picks} groupByProvider={groupByProvider} defaultCollapsedGroups={defaultCollapsedGroups} header={header?.(() => {})} loading={loading} error={error} onRetry={onRetry} inline searchRef={searchRef} onPick={(m) => { if (!disabled) onPick(m); }} />
 			</div>
 		);
 	}
@@ -598,6 +598,7 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 			fast={twoLevel ? undefined : fast}
 			picks={picks}
 			groupByProvider={groupByProvider}
+			defaultCollapsedGroups={defaultCollapsedGroups}
 			panelRef={menuRef}
 			panelStyle={style}
 			header={!twoLevel ? header?.(() => applyPanel("close")) : undefined}
@@ -635,17 +636,11 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 				{text ? <span className={cx("truncate", hideTextInNarrow && COMPOSER_LABEL)}>{text}</span> : null}
 				<ChevronDown size={12} />
 			</button>
-			{open &&
-				createPortal(
-					twoLevel && layer === "compact" ? (
-						<div ref={menuRef} style={style} className="pa-pop pa-compact-pop rounded-xl border border-line bg-card shadow-lg" data-testid={`${testid}-compact`}>
-							{slider(false)}{header && <div className="flex justify-end px-3 pb-3">{header(() => applyPanel("close"))}</div>}
-						</div>
-					) : (
-						list
-					),
-					document.body,
-				)}
+			{open && createPortal(twoLevel && layer === "compact" ? (
+				<div ref={menuRef} style={style} className="pa-pop pa-compact-pop rounded-xl border border-line bg-card shadow-lg" data-testid={`${testid}-compact`}>
+					{slider(false)}{header && <div className="flex justify-end px-3 pb-3">{header(() => applyPanel("close"))}</div>}
+				</div>
+			) : list, document.body)}
 		</div>
 	);
 }

@@ -50,9 +50,44 @@ try {
 	assert.equal(await steps.locator('li[data-ok="true"]').count(), 3, await steps.innerText());
 	assert.match(await steps.innerText(), /多轮工具调用[\s\S]*JSON 输出[\s\S]*真实召回/);
 	await panel.getByTestId("hs-msg").getByText(/三项检查都通过/).waitFor();
-	// 备用模型：复用模型下拉，选一个就多出下一个空位
-	await panel.getByLabel("备用模型 1").selectOption("mock/echo-think");
+	// 主模型选择器：按渠道默认折叠 + 可搜索 + 自动项
+	const llmBtn = panel.getByLabel("记忆用模型");
+	await llmBtn.click();
+	const llmMenu = page.getByTestId("hs-llm-picker-menu");
+	await llmMenu.waitFor();
+	await llmMenu.getByTestId("hs-llm-auto").waitFor();
+	const llmMockGroup = llmMenu.getByTestId("hs-llm-picker-group-mock");
+	await llmMockGroup.waitFor();
+	assert.equal(await llmMockGroup.getAttribute("aria-expanded"), "false", "主模型菜单打开时渠道分组默认折叠");
+	assert.equal(await llmMenu.getByTestId("hs-llm-picker-option").count(), 0, "默认折叠时不直接展开模型行");
+	await llmMenu.getByTestId("hs-llm-picker-search").fill("echo-think");
+	assert.equal(await llmMockGroup.getAttribute("aria-expanded"), "true", "输入搜索关键词后匹配分组自动展开");
+	assert.equal(await llmMenu.getByTestId("hs-llm-picker-option").count(), 1);
+	await llmMenu.getByTestId("hs-llm-picker-search").fill("");
+	assert.equal(await llmMockGroup.getAttribute("aria-expanded"), "false", "清空搜索后恢复折叠状态");
+	await llmMockGroup.click();
+	assert.equal(await llmMockGroup.getAttribute("aria-expanded"), "true", "点击渠道分组可手动展开");
+	await page.waitForTimeout(200);
+	await page.screenshot({ path: join(SHOTS, "memory-health-llm-picker.png"), fullPage: true });
+	await page.keyboard.press("Escape");
+	await llmMenu.waitFor({ state: "detached" });
+
+	// 备用模型：点击折叠分组后选择，选一个就多出下一个空位
+	await panel.getByLabel("备用模型 1").click();
+	const fb1Menu = page.getByTestId("hs-fallback-picker-1-menu");
+	await fb1Menu.waitFor();
+	const fb1MockGroup = fb1Menu.getByTestId("hs-fallback-picker-1-group-mock");
+	assert.equal(await fb1MockGroup.getAttribute("aria-expanded"), "false", "备用模型菜单打开时渠道分组默认折叠");
+	await fb1MockGroup.click();
+	await fb1Menu.locator('[data-testid="hs-fallback-picker-1-option"][data-model="mock/echo-think"]').click();
+	await fb1Menu.waitFor({ state: "detached" });
 	await panel.getByLabel("备用模型 2").waitFor();
+	// 验证已选槽位顶部出现「不用这个备用模型」清除项，按 Esc 关闭不改选
+	await panel.getByLabel("备用模型 1").click();
+	await fb1Menu.waitFor();
+	await fb1Menu.getByTestId("hs-fallback-clear-1").waitFor();
+	await page.keyboard.press("Escape");
+	await fb1Menu.waitFor({ state: "detached" });
 	// 备用和主模型同一渠道（这里都是 mock）：提醒额度/限流时会一起失败
 	assert.match(await panel.getByTestId("hs-fallback-same-channel").innerText(), /同一个渠道/);
 	await panel.getByTestId("hs-fallbacks").scrollIntoViewIfNeeded();

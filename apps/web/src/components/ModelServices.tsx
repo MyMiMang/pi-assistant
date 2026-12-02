@@ -8,7 +8,7 @@ import { ArrowLeft, Plus, RefreshCw, Search, Server, Sparkles, Terminal } from "
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
-import type { CustomProviderMeta, CustomProviderPreset, RegistryProvider } from "../types";
+import type { CustomProviderMeta, CustomProviderPreset, Provider, RegistryProvider } from "../types";
 import { AddChannelModal } from "./ChannelAddWizard";
 import { CLI_KINDS, CliAgentCard, cliTitle, type CliKind, useCliStatuses } from "./CliAgentCard";
 import { CustomChannelDetail } from "./CustomChannelDetail";
@@ -21,10 +21,26 @@ import { Button, cx, Fold, Input, Select, useConfirm } from "./ui";
 
 type Selection = { kind: "provider"; id: string } | { kind: "cli"; id: CliKind };
 
+interface PanelSnapshot {
+	serverId: string | null;
+	registry: RegistryProvider[];
+	official?: Provider[];
+	custom?: CustomProviderMeta[];
+}
+let panelSnapshot: PanelSnapshot | null = null;
+export function clearModelServicesSnapshot(): void {
+	panelSnapshot = null;
+}
+
 export function ModelServicesPanel() {
-	const [registry, setRegistry] = useState<RegistryProvider[]>([]);
-	const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+	const serverId = useStore((s) => s.system?.serverId ?? null);
+	const cachedSnapshot = panelSnapshot && panelSnapshot.serverId === serverId ? panelSnapshot : null;
+	const [registry, setRegistry] = useState<RegistryProvider[]>(() => cachedSnapshot?.registry ?? []);
+	const [phase, setPhase] = useState<"loading" | "ready" | "error">(() => (cachedSnapshot ? "ready" : "loading"));
+	const [registrySynced, setRegistrySynced] = useState(false);
 	const [err, setErr] = useState("");
+	const hasSnapshotRef = useRef(Boolean(cachedSnapshot));
+	const prevServerIdRef = useRef(serverId);
 	const [q, setQ] = useState("");
 	const [selected, setSelected] = useState<Selection | null>(null);
 	const pendingSelectRef = useRef<string | null>(null);
@@ -32,29 +48,65 @@ export function ModelServicesPanel() {
 	const [moreCliOpen, setMoreCliOpen] = useState(false);
 	const [addModal, setAddModal] = useState<{ open: boolean; preset: CustomProviderPreset | null }>({ open: false, preset: null });
 
-	const { providers: official, reload: reloadOfficial } = useProviders();
+	const { providers: officialRaw, loaded: officialLoaded, reload: reloadOfficial } = useProviders();
 	const custom = useCustomProviders();
 	const { data: images, reload: reloadImages } = useImageModels();
 	const strengths = useModelStrengths();
 	const presets = useChannelPresets();
-	const { statuses: cliStatuses, reportStatus } = useCliStatuses();
+	const { statuses: cliStatuses, reportStatus } = useCliStatuses(phase === "ready" && registrySynced, serverId);
 	const [confirmUi, askConfirm] = useConfirm();
+
+	const customLoaded = custom.apis.length > 0 || custom.classifierProtocols.length > 0;
+	const official = officialLoaded ? officialRaw : (cachedSnapshot?.official ?? officialRaw);
+	const customProviders = customLoaded ? custom.providers : (cachedSnapshot?.custom ?? custom.providers);
+
+	useEffect(() => {
+		if (prevServerIdRef.current === serverId) return;
+		const prev = prevServerIdRef.current;
+		prevServerIdRef.current = serverId;
+		if (prev !== null) {
+			const nextCached = panelSnapshot && panelSnapshot.serverId === serverId ? panelSnapshot : null;
+			hasSnapshotRef.current = Boolean(nextCached);
+			setRegistry(nextCached?.registry ?? []);
+			setPhase(nextCached ? "ready" : "loading");
+			setRegistrySynced(false);
+			setErr("");
+		}
+	}, [serverId]);
 
 	const loadRegistry = useCallback(async () => {
 		setErr("");
 		try {
 			const r = await api<{ providers: RegistryProvider[] }>("/api/models/registry");
-			setRegistry(Array.isArray(r?.providers) ? r.providers : []);
+			const nextProviders = Array.isArray(r?.providers) ? r.providers : [];
+			hasSnapshotRef.current = true;
+			setRegistry(nextProviders);
 			setPhase("ready");
+			setRegistrySynced(true);
+			panelSnapshot = {
+				...(panelSnapshot?.serverId === serverId ? panelSnapshot : { serverId, registry: nextProviders }),
+				serverId,
+				registry: nextProviders,
+			};
 		} catch (e) {
 			setErr(e instanceof Error ? e.message : String(e));
-			setPhase("error");
+			if (!hasSnapshotRef.current) setPhase("error");
 		}
-	}, []);
+	}, [serverId]);
 
 	useEffect(() => {
 		void loadRegistry();
 	}, [loadRegistry]);
+
+	useEffect(() => {
+		if (!hasSnapshotRef.current) return;
+		panelSnapshot = {
+			serverId,
+			registry,
+			official: officialLoaded ? officialRaw : panelSnapshot?.official,
+			custom: customLoaded ? custom.providers : panelSnapshot?.custom,
+		};
+	}, [serverId, registry, officialLoaded, officialRaw, customLoaded, custom.providers]);
 
 	const reloadAll = useCallback(async () => {
 		await Promise.allSettled([
@@ -116,7 +168,7 @@ export function ModelServicesPanel() {
 	};
 
 	const deleteCustom = async (p: RegistryProvider) => {
-		const current = await api<{ providers: CustomProviderMeta[] }>("/api/models/custom").catch(() => custom);
+		const current = await api<{ providers: CustomProviderMeta[] }>("/api/models/custom").catch(() => ({ providers: customProviders }));
 		const ok = await askConfirm({
 			title: `删除「${p.name}」？`,
 			body: <div className="whitespace-pre-wrap">{`删除后不能恢复。${deleteImpact(current.providers.find((c) => c.id === p.id)?.references)}`}</div>,
@@ -127,11 +179,11 @@ export function ModelServicesPanel() {
 		await api(`/api/models/custom/${p.id}`, { method: "DELETE" });
 		setSelected(null);
 		setMobileDetail(false);
-		reloadAll();
+		void reloadAll();
 	};
 
 	const selectedProvider = selected?.kind === "provider" ? configuredChannels.find((c) => c.id === selected.id) : undefined;
-	const selectedCustomMeta = selectedProvider?.kind === "custom" ? custom.providers.find((c) => c.id === selectedProvider.id) : undefined;
+	const selectedCustomMeta = selectedProvider?.kind === "custom" ? customProviders.find((c) => c.id === selectedProvider.id) : undefined;
 	const imageKey = (m: { provider: string; model?: string; id?: string }) => `${m.provider}::${m.model ?? m.id}`;
 	const curImageKey = images?.default ? imageKey(images.default) : "";
 
@@ -142,7 +194,7 @@ export function ModelServicesPanel() {
 		return (
 			<div className="space-y-2 rounded-xl border border-line p-6 text-center text-xs" data-testid="model-services-error">
 				<div className="text-red-500">模型与渠道载入失败：{err}</div>
-				<Button size="sm" variant="outline" onClick={() => void loadRegistry()} data-testid="model-services-retry">
+				<Button size="sm" variant="outline" onClick={() => { setPhase("loading"); void loadRegistry(); }} data-testid="model-services-retry">
 					<RefreshCw size={13} /> 重试
 				</Button>
 			</div>
@@ -152,6 +204,14 @@ export function ModelServicesPanel() {
 	return (
 		<div className="space-y-4" data-testid="model-services">
 			{confirmUi}
+			{err && (
+				<div className="flex flex-wrap items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400" role="alert" data-testid="model-services-refresh-error">
+					<span className="min-w-0 flex-1 [overflow-wrap:anywhere]">刷新渠道列表失败：{err}</span>
+					<Button size="sm" variant="outline" onClick={() => void loadRegistry()}>
+						<RefreshCw size={12} /> 重试
+					</Button>
+				</div>
+			)}
 
 			{/* 1. 顶部精简默认模型条 */}
 			<div className="grid gap-3 rounded-2xl border border-line bg-card p-3.5 sm:grid-cols-2" data-testid="model-defaults-bar">

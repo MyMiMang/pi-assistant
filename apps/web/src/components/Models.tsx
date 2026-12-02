@@ -19,11 +19,18 @@ const EMPTY: any[] = [];
 
 export function useProviders() {
 	const [providers, setProviders] = useState<Provider[]>([]);
-	const reload = () => api<Provider[]>("/api/models/providers").then(setProviders);
+	const [loaded, setLoaded] = useState(false);
+	const reload = useCallback(
+		() => api<Provider[]>("/api/models/providers").then((list) => {
+			setProviders(list);
+			setLoaded(true);
+		}),
+		[],
+	);
 	useEffect(() => {
-		void reload();
-	}, []);
-	return { providers, reload };
+		void reload().catch(() => {});
+	}, [reload]);
+	return { providers, loaded, reload };
 }
 
 export function ProviderList({ providers, onPick, selected }: { providers: Provider[]; onPick: (p: Provider) => void; selected?: string }) {
@@ -356,9 +363,32 @@ function ProviderModelRow({ provider, m, labels, strength, onPut }: { provider: 
 	);
 }
 
-export function ProviderSetup({ provider, onConfigured }: { provider: Provider; onConfigured: () => void }) {
+export function ProviderSetup({ provider, onConfigured }: { provider: Provider; onConfigured: () => void | Promise<unknown> }) {
 	const [method, setMethod] = useState<"api_key" | "oauth" | null>(null);
 	const [nonce, setNonce] = useState(0);
+	const [loggingOut, setLoggingOut] = useState(false);
+	const [logoutErr, setLogoutErr] = useState("");
+	const scopeRef = useRef(0);
+	useEffect(() => {
+		scopeRef.current += 1;
+		setLoggingOut(false);
+		setLogoutErr("");
+		return () => { scopeRef.current += 1; };
+	}, [provider.id]);
+	const handleLogout = async () => {
+		if (loggingOut) return;
+		const token = scopeRef.current;
+		setLoggingOut(true);
+		setLogoutErr("");
+		try {
+			await api("/api/models/logout", { method: "POST", json: { provider: provider.id } });
+			await Promise.resolve(onConfigured());
+		} catch (e) {
+			if (scopeRef.current === token) setLogoutErr(`退出登录失败：${e instanceof Error ? e.message : String(e)}`);
+		} finally {
+			if (scopeRef.current === token) setLoggingOut(false);
+		}
+	};
 	if (provider.id === "mock")
 		return (
 			<div className="flex items-center gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
@@ -368,11 +398,16 @@ export function ProviderSetup({ provider, onConfigured }: { provider: Provider; 
 	return (
 		<div className="space-y-3">
 			{provider.configured && (
-				<div className="flex items-center gap-2 text-sm text-emerald-600">
+				<div className="flex flex-wrap items-center gap-2 text-sm text-emerald-600">
 					<CheckCircle2 size={16} /> 已配置（{provider.source === "stored" ? "已保存的凭据" : (provider.source ?? "环境")}）
-					<Button size="sm" variant="ghost" className="ml-auto" onClick={async () => (await api("/api/models/logout", { method: "POST", json: { provider: provider.id } }), onConfigured())}>
-						<LogOut size={14} /> 退出登录
+					<Button size="sm" variant="ghost" className="ml-auto" disabled={loggingOut} data-testid={`provider-logout-${provider.id}`} onClick={() => void handleLogout()}>
+						{loggingOut ? <Loader2 size={14} className="animate-spin" /> : <LogOut size={14} />} {loggingOut ? "退出中…" : "退出登录"}
 					</Button>
+				</div>
+			)}
+			{logoutErr && (
+				<div className="text-xs text-red-600 dark:text-red-400 [overflow-wrap:anywhere]" role="alert" data-testid={`provider-logout-error-${provider.id}`}>
+					{logoutErr}
 				</div>
 			)}
 			<div className="flex flex-wrap gap-2">
