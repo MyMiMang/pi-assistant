@@ -2,15 +2,19 @@
  * Hindsight 后端（离线）：用一个假的 Hindsight HTTP 服务（远程模式，跳过安装）测
  * 同步队列、断线回退 basic、恢复后补写、遗忘/编辑、导出导入、向量模型变更后重建、自动挑选记忆模型、附属进程环境隔离。
  */
-process.env.PIA_MOCK = "1";
-await import("./setup.ts");
+import { isTempDataDir } from "./setup.ts";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+process.env.PIA_MOCK = "1";
 const { db, setSetting } = await import("../src/db.ts");
 const { memoryCredentialStore } = await import("./in-memory-credentials.ts");
 const modelsMod = await import("../src/models.ts");
 await modelsMod.initModels(memoryCredentialStore());
-const { sidecar, sidecarEnv, paths } = await import("../src/memory/hindsight/sidecar.ts");
+const { sidecar, sidecarEnv, paths, hindsightEnvHash, hindsightEnvInstalled } = await import("../src/memory/hindsight/sidecar.ts");
+const { downloadInfo } = await import("../src/downloads.ts");
 const { flush, mergeLedgerHits, stripRecallEcho, pendingCount, resyncAll } = await import("../src/memory/hindsight/provider.ts");
 const settings = await import("../src/memory/hindsight/settings.ts");
 const { memory } = await import("../src/memory/index.ts");
@@ -161,6 +165,36 @@ test("先用 basic 记、后切到 Hindsight（切换时它还没就绪）：就
 	} finally {
 		await sidecar.stop();
 		await fake.stop();
+	}
+});
+
+test("运行环境：当前包哈希、完成标记与 .venv 一致才已安装，下载登记复用同一判断", (t) => {
+	assert.ok(isTempDataDir(config.dataDir));
+	const project = paths().project;
+	assert.equal(existsSync(project), false, "只创建本测试的临时环境");
+	mkdirSync(project, { recursive: true });
+	t.after(() => rmSync(project, { recursive: true, force: true }));
+	const marker = join(project, ".pia-installed");
+	const venv = join(project, ".venv");
+	const contents = ["pyproject.toml", ".python-version"].map((f) => readFileSync(join(import.meta.dirname, "..", "hindsight", f), "utf8"));
+	const hash = createHash("sha256").update(contents.join("\0")).digest("hex").slice(0, 16);
+	assert.equal(hindsightEnvHash(), hash, "沿用当前安装包两文件的原哈希算法");
+	writeFileSync(join(project, "pyproject.toml"), "旧安装副本");
+	writeFileSync(join(project, ".python-version"), "0.0");
+	assert.equal(hindsightEnvHash(), hash, "不能根据数据目录里的旧副本算哈希");
+	for (const c of [
+		{ name: "缺少完成标记", marker: null, venv: true, installed: false },
+		{ name: "旧包哈希", marker: "old-package-hash", venv: true, installed: false },
+		{ name: "哈希后多了换行", marker: `${hash}\n`, venv: true, installed: false },
+		{ name: "缺少虚拟环境", marker: hash, venv: false, installed: false },
+		{ name: "全部匹配", marker: hash, venv: true, installed: true },
+	]) {
+		rmSync(marker, { force: true });
+		rmSync(venv, { recursive: true, force: true });
+		if (c.marker !== null) writeFileSync(marker, c.marker);
+		if (c.venv) mkdirSync(venv);
+		assert.equal(hindsightEnvInstalled(), c.installed, c.name);
+		assert.equal(downloadInfo("hindsight-env")!.state, c.installed ? "ready" : "missing", `下载登记：${c.name}`);
 	}
 });
 

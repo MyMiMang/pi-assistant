@@ -116,7 +116,7 @@ export function downloadInfo(id: string): DownloadInfo | null {
 		: l
 			? { state: l.state, received: l.received, total: l.total, detail: l.detail, error: l.error }
 			: null;
-	const state: DownloadState = installed ? "ready" : (src?.state ?? "missing");
+	const state: DownloadState = src?.state === "downloading" ? "downloading" : installed ? "ready" : (src?.state ?? "missing");
 	const total = src?.total ?? null;
 	const received = src?.received ?? 0;
 	return {

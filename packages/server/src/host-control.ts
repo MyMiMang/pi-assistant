@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import { CUA_DRIVER_ENV } from "@pi-assistant/ext-computer";
 import { bus } from "./bus.ts";
 import { config } from "./config.ts";
+import { DAEMON_SUBCOMMAND, reapStaleDaemons } from "./host-control-reap.ts";
 import { getSetting, setSetting } from "./db.ts";
 import { readZip } from "./memory/hindsight/zip.ts";
 import { fetchWithProgress, registerDownload, trackDownload } from "./downloads.ts";
@@ -352,8 +353,14 @@ export function currentManifest(workspaceOf: (agentId: string) => string, agentI
 
 export const serveArgs = (kind: DaemonKind) =>
 	kind === "open"
-		? ["serve", "--socket", socketPath("open"), "--permission-mode", "unrestricted", "--dangerously-bypass-approvals", "--no-permissions-gate"]
-		: ["serve", "--socket", socketPath("bounded"), "--permission-mode", "bounded", "--capability-manifest", manifestPath(), "--approve-capability-manifest", "--no-permissions-gate"];
+		? [DAEMON_SUBCOMMAND, "--socket", socketPath("open"), "--permission-mode", "unrestricted", "--dangerously-bypass-approvals", "--no-permissions-gate"]
+		: [DAEMON_SUBCOMMAND, "--socket", socketPath("bounded"), "--permission-mode", "bounded", "--capability-manifest", manifestPath(), "--approve-capability-manifest", "--no-permissions-gate"];
+
+/** LaunchServices 只显式传账户 HOME 与固定安全开关，不能把敏感环境放进 argv。 */
+export function macOpenDaemonArgs(appPath: string, penv: NodeJS.ProcessEnv, kind: DaemonKind): string[] {
+	const envArgs = ["HOME", ...Object.keys(CUA_DRIVER_ENV)].flatMap((key) => penv[key] ? ["--env", `${key}=${penv[key]}`] : []);
+	return ["-n", "-g", "-a", appPath, ...envArgs, "--args", ...serveArgs(kind)];
+}
 
 /**
  * 启动（或重启）需要的 Cua 守护进程。plan = 用户审阅并批准过的权限计划（hostPlan）。
@@ -385,11 +392,9 @@ async function spawnDaemon(kind: DaemonKind, exe: string) {
 	const penv = driverEnv("启动守护进程");
 	if (isMac()) {
 		// macOS：经 LaunchServices 启动 CuaDriver.app，辅助功能/屏幕录制授权归属于它（而不是终端或我们的服务）。
-		// 环境怎么过去：本机 `man open` 明说 “Opened applications inherit environment variables just as if you had
-		// launched the application directly through its full path”，并提供 `--env NAME=VALUE` 显式追加。
-		// 所以先给 `open` 本身一份已剥离好的 env（这是继承的原样），再把必要的 HOME 用 `--env` 写死一次，
-		// 不靠“继承一定发生”这一条假设（`--env` 只能加、不能删，所以删 `CFFIXED_USER_HOME` 只能靠前者）。
-		const args = ["-n", "-g", "-a", cuaPaths().app!, ...(penv.HOME ? ["--env", `HOME=${penv.HOME}`] : []), "--args", ...serveArgs(kind)];
+		// open 继承已剥离的环境；HOME 和安全开关另用 --env 明示，不只依赖继承。
+		// --env 只能加、不能删，CFFIXED_USER_HOME 等仍由 driverEnv 剥离。
+		const args = macOpenDaemonArgs(cuaPaths().app!, penv, kind);
 		await run("open", args, { env: penv });
 	} else {
 		const child = spawn(exe, serveArgs(kind), { env: penv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -417,8 +422,11 @@ async function ping(exe: string, kind: DaemonKind) {
 }
 export async function stopDaemon(quiet = false) {
 	if (cuaInstalled()) for (const k of ["bounded", "open"] as DaemonKind[]) await run(cuaPaths().exe, ["stop", "--socket", socketPath(k)], { timeout: 5000, env: driverEnv() }).catch(() => {});
-	for (const c of daemons.values()) c.kill();
+	for (const c of daemons.values()) {
+		try { c.kill(); } catch (e) { console.warn("[host-control] 子进程停止失败：", (e as NodeJS.ErrnoException).code); }
+	}
 	daemons.clear();
+	await reapStaleDaemons([socketPath("bounded"), socketPath("open")]);
 	if (!quiet) setState("off", "未开启");
 }
 

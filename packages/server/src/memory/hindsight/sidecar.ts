@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fetchWithProgress, registerDownload, trackDownload, watchDir } from "../../downloads.ts";
 import { createServer } from "node:net";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { HindsightServer } from "@vectorize-io/hindsight-all";
 import { bus } from "../../bus.ts";
 import { config } from "../../config.ts";
@@ -28,7 +28,7 @@ import { hindsightSecrets, hindsightSettings, LOCAL_EMBEDDINGS, LOCAL_RERANKERS,
 
 export const PROFILE = "pia";
 export const MEMORY_MODEL_ALIAS = "memory";
-const PROJECT_SRC = join(import.meta.dirname, "..", "..", "..", "hindsight");
+const PROJECT_FILES = ["pyproject.toml", ".python-version"].map((f) => join(import.meta.dirname, "..", "..", "..", "hindsight", f));
 
 export const paths = () => {
 	const root = join(config.dataDir, "hindsight");
@@ -152,7 +152,7 @@ export async function configuredModels() {
 let cachedModels: { provider: string; id: string; reasoning?: boolean }[] = [];
 let cachedAt = 0;
 /** 安装包里 pin 的 Hindsight 版本（界面显示；升级见 scripts/hindsight-update.mjs） */
-export const hindsightVersion = () => readFileSync(join(PROJECT_SRC, "pyproject.toml"), "utf8").match(/"hindsight-api-slim(?:\[[^\]]*\])?==([^"]+)"/)?.[1] ?? null;
+export const hindsightVersion = () => readFileSync(PROJECT_FILES[0], "utf8").match(/"hindsight-api-slim(?:\[[^\]]*\])?==([^"]+)"/)?.[1] ?? null;
 
 /** 记忆用模型 + 备用模型（网关按顺序尝试） */
 export function memoryModelChain(primary = resolveMemoryModel()): { provider: string; id: string }[] {
@@ -225,11 +225,13 @@ function watchProxy(proxy: LlmProxy) {
 	};
 }
 
-const fileHash = (...files: string[]) => createHash("sha256").update(files.map((f) => (existsSync(f) ? readFileSync(f, "utf8") : "")).join("\0")).digest("hex").slice(0, 16);
+export const hindsightEnvHash = () => createHash("sha256").update(PROJECT_FILES.map((f) => (existsSync(f) ? readFileSync(f, "utf8") : "")).join("\0")).digest("hex").slice(0, 16);
+const envMarker = () => join(paths().project, ".pia-installed");
+/** 安装与下载状态共用：完成标记必须精确匹配当前包，且虚拟环境仍存在。 */
+export const hindsightEnvInstalled = () => existsSync(envMarker()) && readFileSync(envMarker(), "utf8") === hindsightEnvHash() && existsSync(join(paths().project, ".venv"));
 
 class Sidecar {
 	status: SidecarStatus = { state: "off", detail: "未启用", since: Date.now(), restarts: 0 };
-	private server: HindsightServer | null = null;
 	private starting: Promise<void> | null = null;
 	private timer: NodeJS.Timeout | null = null;
 	private fails = 0;
@@ -337,18 +339,14 @@ class Sidecar {
 	/** 用 uv 同步依赖（pyproject 没变就跳过）；失败时换另一套源重试一次 */
 	private async install(uv: string, env: Record<string, string | undefined>, mirror: "official" | "china") {
 		const p = paths();
-		const srcPy = join(PROJECT_SRC, "pyproject.toml");
-		const srcVer = join(PROJECT_SRC, ".python-version");
-		const want = fileHash(srcPy, srcVer);
-		const marker = join(p.project, ".pia-installed");
-		if (existsSync(marker) && readFileSync(marker, "utf8") === want && existsSync(join(p.project, ".venv"))) return;
-		copyFileSync(srcPy, join(p.project, "pyproject.toml"));
-		copyFileSync(srcVer, join(p.project, ".python-version"));
+		if (hindsightEnvInstalled()) return;
+		const want = hindsightEnvHash();
+		for (const src of PROJECT_FILES) copyFileSync(src, join(p.project, basename(src)));
 		const attempt = (m: "official" | "china", index?: string) =>
 			run(uv, ["sync", "--directory", p.project, "--no-progress"], { ...env, UV_FROZEN: undefined, UV_DEFAULT_INDEX: index ?? MIRRORS[m].pypi, UV_PYTHON_INSTALL_MIRROR: MIRRORS[m].python, HF_ENDPOINT: MIRRORS[m].hf }, (l) => this.set("installing", `安装 Hindsight：${l.slice(0, 140)}`));
 		this.set("installing", `正在安装 Hindsight（${mirror === "china" ? "国内镜像" : "官方源"}，约 300–600 MB，只需一次）…`);
 		await trackDownload("hindsight-env", (prog) => watchDir([p.uvCache, p.python, join(p.project, ".venv")], prog, 500e6, () => this.installAttempts(attempt, mirror)));
-		writeFileSync(marker, want);
+		writeFileSync(envMarker(), want);
 	}
 
 	private async installAttempts(attempt: (m: "official" | "china", index?: string) => Promise<void>, mirror: "official" | "china") {
@@ -573,7 +571,7 @@ export function embeddingInstalled(id: string) {
 	}
 }
 // 统一下载状态：高级记忆用到的运行环境与模型（选中的或已下载的才显示）
-registerDownload({ id: "hindsight-env", name: "Hindsight 运行环境（Python + 依赖）", group: "高级记忆", size: 500e6, installed: () => existsSync(join(paths().project, ".pia-installed")) && existsSync(join(paths().project, ".venv")), start: () => sidecar.restart() });
+registerDownload({ id: "hindsight-env", name: "Hindsight 运行环境（Python + 依赖）", group: "高级记忆", size: 500e6, installed: hindsightEnvInstalled, start: () => sidecar.restart() });
 for (const e of LOCAL_EMBEDDINGS)
 	registerDownload({
 		id: `embedding:${e.id}`,

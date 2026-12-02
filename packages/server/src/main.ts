@@ -1,4 +1,7 @@
 import { backend as desktopBackend } from "./desktop/backend.ts";
+import { desktopStarting, resetAvailability, runningDesktops } from "./desktop.ts";
+import { autoUpgradeDesktopOnStartup } from "./desktop/image-download.ts";
+import { bus } from "./bus.ts";
 import { closeAllBrowsers } from "./browser.ts";
 import { startChannels, stopChannels } from "./channels/index.ts";
 import { hostSettings, retryableDaemonFailure, setHostEnv, startDaemon, stopDaemon } from "./host-control.ts";
@@ -47,6 +50,12 @@ startScheduler();
 startProactive();
 if (getSetting("remoteEnabled", false)) startTunnel();
 setChatDefault(defaultModel);
+// 已启用的助理电脑随版本后台拉齐；最新时不唤醒，升级临时唤醒且无人使用才休眠。
+if (!config.mock && process.env.PIA_OFFLINE !== "1")
+	void autoUpgradeDesktopOnStartup({
+		isDesktopActive: async () => desktopStarting() || (await runningDesktops()).length > 0,
+		onChanged: () => { resetAvailability(); bus.emit({ type: "desktop.changed" }); },
+	});
 // 有助理在用高级记忆时随服务启动 Hindsight（在后台，准备好之前读记忆走基础检索、写入排队）
 if (hindsightInUse()) void sidecar.ensure();
 // 聊天渠道：飞书 / 钉钉建立长连接，企业微信等回调
@@ -60,7 +69,7 @@ initHostAccessWatch();
 // 只有“还没就绪 / 下载中断”才重试；权限计划已变化或认不出的错误立即停下等用户（不改任何权限语义）。
 if (hostSettings().enabled)
 	void (async () => {
-		for (const [i, wait] of [0, 2_000, 5_000].entries()) {
+		for (const [i, wait] of [0, 3_000, 10_000, 30_000].entries()) {
 			if (wait) await new Promise((r) => setTimeout(r, wait));
 			try {
 				await startDaemon();

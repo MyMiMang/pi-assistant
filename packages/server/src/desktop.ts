@@ -65,8 +65,8 @@ async function available() {
 	}
 	return availability;
 }
-
 const starting = new Set<string>();
+export const desktopStarting = () => starting.size > 0;
 /** 某个助理看到的状态：它的电脑的状态 + 它的屏幕 */
 export async function desktopStatus(agentId: string): Promise<DesktopStatus> {
 	const cid = computerFor(agentId);

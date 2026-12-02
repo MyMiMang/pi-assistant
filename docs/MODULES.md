@@ -174,6 +174,7 @@
 | `local-asr/` | 本地语音识别（可选模块，用户显式安装）：目录、下载、运行、流式 |
 | `voice/` | 语音识别来源与接口 |
 | `memory/` | 记忆：basic（SQLite + FTS）、context-select（中文分词与分层回合配额）、index（选择后端）、types、`hindsight/`（sidecar 安装启动、provider 账本与同步队列、settings 三模型） |
+| `memory/hindsight/sidecar.ts` | hindsightEnvHash / hindsightEnvInstalled：按当前包哈希统一核验安装与下载完成状态 |
 | `skills.ts` | 技能库（Pi Agent Skills）；内置技能在 `packages/server/skills/<名字>/SKILL.md`（只读，要在助理上显式启用；`team-onboarding` 是「全能培训师」模板用的组建团队与入职强化） |
 | `skill-assignments.ts` | 每个助理启用哪些技能（唯一事实来源） |
 | `skill-scope.ts` | 技能有效选集（唯一实现） |
@@ -224,10 +225,14 @@
 | `browser-pages.ts` | 服务端 runtime/context/page 明确身份、owned/popup/isolated/current；共用输入租约与上下文切换屏障 |
 | `browser-control.ts` | 页级串行输入与接管有界 drain，超时锁定、显式重读恢复/交还 |
 | `browser-frames.ts` | 每Page单CDP流扇出、最新帧背压、绘制ACK、尺寸/文档代际失效；退订不关业务页 |
-| `desktop.ts` | 助理电脑开关机、端口、截图 |
+| `desktop.ts` | 助理电脑开关机、端口、截图；desktopStarting 只读暴露启动中状态 |
 | `desktop/` | backend（后端选择）、computers（谁用哪台，纯逻辑）、lima、wsl、names（容器名保护）、image、image-download、idle、resources、settings |
+| `desktop/image-download.ts` | 统一镜像进度；开机零唤醒快检、后台升级、升级临时唤醒且无人使用才休眠 |
+| `test/desktop-image-download.test.ts` | 镜像下载登记与开机升级/失败休眠的纯内存假后端回归 |
 | `sandbox.ts` | 沙箱驱动（工作区 / Docker） |
-| `host-control.ts` | 操作用户电脑（cua-driver） |
+| `host-control.ts` | 操作用户电脑；macOpenDaemonArgs 显式透传 HOME 与固定安全开关 |
+| `host-control-reap.ts` | 同数据目录端点的旧守护进程识别、优雅退出与兜底回收；IO 可注入，演练跳过真实扫描 |
+| `test/host-control-reap.test.ts` | 回收范围、假进程终止、未安装时兜底及 macOS 显式环境参数回归 |
 | `fast-executor.ts` | 快速执行（computer_quick_steps）的设置：开关、用哪个决策模型（复用 Pi 的 classifier 目录，只取已配置的）、实际生效的那个 |
 | `action-log.ts` | 电脑操作记录；redactActionInput 递归脱敏、精确保留 CUA 控件句柄；复用 pruneActions 强制清理 |
 | `test/action-log.test.ts` | 临时库与假截图验证脱敏、动作生命周期、历史隔离及记录 / 截图保留边界 |
@@ -239,7 +244,7 @@
 | `mcp.ts` | MCP 服务器配置 |
 | `mcp-install.ts` | MCP 包预装 |
 | `app-node-npm.ts` | App 自带 Node/npm 绝对路径与共享 npm bin 定位，MCP 与原生安装共用 |
-| `downloads.ts` | 统一下载（断点续传、校验） |
+| `downloads.ts` | 统一下载（断点续传、校验）；下载中优先于已安装状态，保留真实进度 |
 | `cloudflared-bin.ts` | cloudflared 下载与校验 |
 | `tunnel.ts` | 远程访问隧道 |
 | `named-tunnel.ts` | 固定地址命名隧道 |

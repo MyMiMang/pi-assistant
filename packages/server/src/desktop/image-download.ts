@@ -4,6 +4,7 @@
  * 引擎（docker / nerdctl）不给字节数，按“已完成层 / 总层数 × 镜像压缩大小”估算字节，并显示“第 x/y 层”。
  */
 import { downloadInfo, type Progress, registerDownload, trackDownload } from "../downloads.ts";
+import { backend, type DesktopBackend } from "./backend.ts";
 import { imagePresent, installState, startInstall } from "./image.ts";
 import { customImage, desktopSettings, pinned } from "./settings.ts";
 
@@ -59,6 +60,71 @@ export function startImageDownload() {
 		const s = installState();
 		if (s.phase === "error") throw new Error(s.error ?? "下载失败");
 	});
+}
+
+export interface DesktopStartupUpgradeDeps {
+	settings: () => { enabled: boolean };
+	isCustomImage: () => boolean;
+	backend: () => Pick<DesktopBackend, "downloadId" | "fixedPorts" | "detect" | "engineRunning" | "stopEngine">;
+	runtimeDownloadState: (id: string) => string | undefined;
+	checkImagePresent: () => Promise<boolean>;
+	runInstall: () => Promise<void>;
+	refreshPresent: () => Promise<unknown>;
+	isDesktopActive: () => Promise<boolean>;
+	onChanged?: () => void | Promise<void>;
+	warn: (message: string, error: unknown) => void | Promise<void>;
+}
+
+export type DesktopStartupUpgradeResult =
+	| { status: "skipped"; reason: "disabled" | "custom_image" | "backend_unavailable" }
+	| { status: "up_to_date" }
+	| { status: "upgraded"; sleptVm: boolean }
+	| { status: "failed"; error: string };
+
+/** 随 App 固定版本补齐运行时与镜像；不在查询快路径唤醒虚拟机。 */
+export async function autoUpgradeDesktopOnStartup(deps: Partial<DesktopStartupUpgradeDeps> = {}): Promise<DesktopStartupUpgradeResult> {
+	const d: DesktopStartupUpgradeDeps = {
+		settings: desktopSettings,
+		isCustomImage: () => !!customImage(),
+		backend,
+		runtimeDownloadState: (id) => downloadInfo(id)?.state,
+		checkImagePresent: imagePresent,
+		runInstall: startImageDownload,
+		refreshPresent: refreshImagePresent,
+		// 不依赖 desktop.ts，未注入活动检查时保守保留 VM，不能假定无人使用。
+		isDesktopActive: async () => true,
+		warn: (message, error) => console.warn(message, error),
+		...deps,
+	};
+	try {
+		if (!d.settings().enabled) return { status: "skipped", reason: "disabled" };
+		if (d.isCustomImage()) return { status: "skipped", reason: "custom_image" };
+		const b = d.backend();
+		const needsRuntime = !!b.downloadId && d.runtimeDownloadState(b.downloadId) !== "ready";
+		const hasImage = await d.checkImagePresent();
+		if (!needsRuntime && hasImage) return { status: "up_to_date" };
+		const det = await b.detect();
+		if (!det.ok) return { status: "skipped", reason: "backend_unavailable" };
+		const wasRunning = await b.engineRunning();
+		let sleptVm = false;
+		try {
+			await d.runInstall();
+			await d.refreshPresent();
+			await d.onChanged?.();
+		} finally {
+			// 安装失败也恢复原休眠状态；活动查询失败会直接进入外层 catch，绝不关机。
+			if (b.fixedPorts && !wasRunning && !(await d.isDesktopActive())) {
+				await b.stopEngine();
+				sleptVm = true;
+				await d.onChanged?.();
+			}
+		}
+		return { status: "upgraded", sleptVm };
+	} catch (error) {
+		// 启动后台任务不能产生未处理拒绝，日志回调失败也不向外传播。
+		try { await d.warn("助理电脑启动升级失败", error); } catch {}
+		return { status: "failed", error: error instanceof Error ? error.message : String(error) };
+	}
 }
 
 registerDownload({

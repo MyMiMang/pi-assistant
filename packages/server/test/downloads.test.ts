@@ -1,5 +1,5 @@
 /** 统一下载状态：登记、进度（字节 / 百分比）、出错可重试、fetchWithProgress、目录大小进度 */
-await import("./setup.ts");
+import "./setup.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -39,6 +39,56 @@ test("登记 → 未下载；下载中报告字节与百分比；完成 → 已�
 	assert.equal(ok.percent, 100);
 	assert.ok(events.length >= 3, "状态变化要推送");
 	off();
+});
+
+test("已安装组件重新下载：进行中保留真实字节、百分比与阶段，结束才 ready", async (t) => {
+	const id = "installed-refresh";
+	dl.registerDownload({ id, name: "已安装组件", group: "测试", installed: () => true });
+	t.after(() => dl.unregisterDownload(id));
+	assert.equal(dl.downloadInfo(id)!.state, "ready");
+	await dl.trackDownload(id, async (p) => {
+		p.bytes(250, 1000);
+		p.detail("正在替换运行环境");
+		const mid = dl.downloadInfo(id)!;
+		assert.equal(mid.state, "downloading");
+		assert.equal(mid.received, 250);
+		assert.equal(mid.total, 1000);
+		assert.equal(mid.percent, 25, "已有安装不能把进度覆盖为 100%");
+		assert.equal(mid.detail, "正在替换运行环境");
+	});
+	const done = dl.downloadInfo(id)!;
+	assert.equal(done.state, "ready");
+	assert.equal(done.percent, 100);
+	assert.equal(done.detail, null);
+});
+
+test("已安装组件的 downloading 投影同样优先，其他投影仍由 installed 判 ready", async (t) => {
+	const id = "installed-projection";
+	let state: "downloading" | "missing" | "error" = "downloading";
+	dl.registerDownload({
+		id, name: "已安装投影组件", group: "测试", installed: () => true,
+		status: () => ({ state, received: 300, total: 1000, detail: "正在校验新版本", error: "失败" }),
+	});
+	t.after(() => dl.unregisterDownload(id));
+	await dl.trackDownload(id, async (p) => {
+		p.bytes(100, 200);
+		p.detail("内部计数");
+		const mid = dl.downloadInfo(id)!;
+		assert.equal(mid.state, "downloading");
+		assert.equal(mid.received, 300, "组件投影仍比 trackDownload 权威");
+		assert.equal(mid.total, 1000);
+		assert.equal(mid.percent, 30);
+		assert.equal(mid.detail, "正在校验新版本");
+		assert.equal(mid.error, null);
+	});
+	assert.equal(dl.downloadInfo(id)!.state, "downloading", "内部计数结束不抢先覆盖仍活跃的投影");
+	for (state of ["missing", "error"] as const) {
+		const done = dl.downloadInfo(id)!;
+		assert.equal(done.state, "ready");
+		assert.equal(done.percent, 100);
+		assert.equal(done.detail, null);
+		assert.equal(done.error, null, "保留已安装时忽略非下载中投影的原语义");
+	}
 });
 
 test("hidden 的不出现在列表里；unregister 后消失", () => {
