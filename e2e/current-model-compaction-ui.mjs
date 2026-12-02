@@ -41,14 +41,16 @@ const wait = async (fn, label) => {
 let browser, server, codex, page;
 try {
 	codex = await startMockCodex(body => {
-		assert.equal(body.max_output_tokens, undefined);
 		const input = JSON.stringify(body.input);
 		if (input.includes("<conversation>") || input.includes("<summary-to-shorten>")) {
+			assert.equal(body.max_output_tokens, 1024, "Pi 1.7.0 Codex 摘要编码携带指定输出上限");
 			assert.ok(!body.tools?.length);
 			assert.doesNotMatch(input, /file-index-\d+/, "文件清单不能再次消耗摘要请求");
 			if (resume) return resume.summary(input);
 			return "已整理：项目代号青竹；保留停止部署的要求；a.ts 已修改，接下来验收。";
 		}
+		assert.equal(typeof body.max_output_tokens, "number");
+		assert.ok(body.max_output_tokens >= 16 && body.max_output_tokens <= 32_000, "普通续聊输出上限在模型范围内");
 		assert.match(input, /项目代号青竹/);
 		assert.match(input, /继续验收/);
 		return "继续验收 a.ts，项目代号青竹，保持停止部署。";
