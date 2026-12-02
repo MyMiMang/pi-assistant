@@ -25,9 +25,9 @@ Antigravity CLI 的六平台官方资产及 SHA256 固定在 third-party.json；
 
 | 组件 | 版本 | 许可证 | 用途 |
 |---|---|---|---|
-| [@earendil-works/pi-coding-agent](https://github.com/earendil-works/pi) | 1.5.0 | MIT | 智能体运行时（只经 `packages/server/src/pi-adapter` 使用） |
-| [@earendil-works/pi-ai](https://github.com/earendil-works/pi) | 1.5.0 | MIT | 模型服务接入 |
-| [@earendil-works/pi-mcp](https://github.com/earendil-works/pi) | 1.5.0 | MIT | MCP 工具接入 |
+| [@earendil-works/pi-coding-agent](https://github.com/earendil-works/pi) | 1.7.0 | MIT | 智能体运行时（只经 `packages/server/src/pi-adapter` 使用） |
+| [@earendil-works/pi-ai](https://github.com/earendil-works/pi) | 1.7.0 | MIT | 模型服务接入 |
+| [@earendil-works/pi-mcp](https://github.com/earendil-works/pi) | 1.7.0 | MIT | MCP 工具接入 |
 | [Node.js](https://nodejs.org/) | 22.23.3 | MIT | 安装包内置运行时 |
 | [typebox](https://github.com/sinclairzx81/typebox) | 1.3.x | MIT | 工具参数模式 |
 | [models.dev](https://github.com/sst/models.dev) 数据 | 快照 2026-10-14，运行时每周刷新 | MIT（Copyright (c) 2025 models.dev） | 模型参数库：上下文 / 最大输出 / 识图 / 推理 / 工具调用 / 价格（`packages/server/model-db.json`，由 `scripts/gen-model-db.mjs` 精简生成） |
@@ -91,8 +91,8 @@ App 随官方 Node 发布包保留其自带 npm 完整目录（Artistic-2.0，�
 
 | 组件 | 版本 | 许可证 |
 |---|---|---|
-| [Hindsight](https://github.com/vectorize-io/hindsight)（hindsight-embed、hindsight-api-slim，PyPI） | 1.2.0 | MIT |
-| [@vectorize-io/hindsight-all](https://www.npmjs.com/package/@vectorize-io/hindsight-all) / [hindsight-client](https://www.npmjs.com/package/@vectorize-io/hindsight-client) | 1.2.0 | MIT |
+| [Hindsight](https://github.com/vectorize-io/hindsight)（hindsight-embed、hindsight-api-slim，PyPI） | 1.3.0 | MIT |
+| [@vectorize-io/hindsight-all](https://www.npmjs.com/package/@vectorize-io/hindsight-all) / [hindsight-client](https://www.npmjs.com/package/@vectorize-io/hindsight-client) | 1.3.0 | MIT |
 | [FlashRank](https://github.com/PrithivirajDamodaran/FlashRank) | 0.2.10 | Apache-2.0 |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime)（Hindsight 的依赖） | 1.x | MIT |
 | [uv](https://github.com/astral-sh/uv) | 0.13.0 | MIT OR Apache-2.0 |

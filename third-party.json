@@ -40,7 +40,7 @@
     {
       "name": "@earendil-works/pi-coding-agent",
       "kind": "npm",
-      "version": "1.5.0",
+      "version": "1.7.0",
       "license": "MIT",
       "adapter": "packages/server/src/pi-adapter",
       "smoke": "packages/server/test/pi-compat.test.ts"
@@ -48,7 +48,7 @@
     {
       "name": "@earendil-works/pi-ai",
       "kind": "npm",
-      "version": "1.5.0",
+      "version": "1.7.0",
       "license": "MIT",
       "adapter": "packages/server/src/pi-adapter",
       "smoke": "packages/server/test/pi-compat.test.ts"
@@ -275,11 +275,11 @@
       "name": "hindsight",
       "kind": "pypi",
       "packages": {
-        "hindsight-embed": "1.2.0",
-        "hindsight-api-slim[local-onnx,embedded-db]": "1.2.0",
+        "hindsight-embed": "1.3.0",
+        "hindsight-api-slim[local-onnx,embedded-db]": "1.3.0",
         "flashrank": "0.2.10"
       },
-      "excludeNewer": "2026-11-09T00:00:00Z",
+      "excludeNewer": "2026-12-02T00:00:00Z",
       "license": "MIT",
       "project": "packages/server/hindsight/pyproject.toml",
       "adapter": "packages/server/src/memory/hindsight",
@@ -387,14 +387,14 @@
     {
       "name": "@vectorize-io/hindsight-all",
       "kind": "npm",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "license": "MIT",
       "adapter": "packages/server/src/memory/hindsight/sidecar.ts"
     },
     {
       "name": "@vectorize-io/hindsight-client",
       "kind": "npm",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "license": "MIT",
       "adapter": "packages/server/src/memory/hindsight/provider.ts"
     },
