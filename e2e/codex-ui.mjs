@@ -2,7 +2,7 @@
  * Codex（本机）接入 e2e（方案 docs/design/cli-models.md §5）。
  * 临时数据 + Mock + 假 codex（packages/server/test/fixtures/fake-codex.mjs 包一层脚本），绝不调用真实 codex。
  * 覆盖：模型服务页卡片（没装 → 未登录 → 已登录，重新检测不用重启；全局 AGENTS.md 提示）、模型选择里出现 model/list 的 Codex 模型
- * （luna 没有 max 档、没有 Fast）、单聊选 GPT-6.1-Sol 发消息看到假 codex 的回答（用量行不显示钱）、
+ * （luna 没有 max 档、Fast 为可请求未核实）、单聊选 GPT-6.1-Sol 发消息看到假 codex 的回答（用量行不显示钱）、
  * 假 codex 调 bash 出现审批卡、批准后回答继续、390 宽不横向溢出。
  */
 import assert from "node:assert/strict";
@@ -83,12 +83,13 @@ try {
 	assert.equal(await page.getByTestId("service-toggle-codex").count(), 0, "不重复成普通渠道");
 	await noOverflow(page, "桌面设置页");
 
-	// ---- 2) 模型列表：来自 model/list，隐藏的不要；luna 没有 max 档；没有 Fast
+	// ---- 2) 模型列表：来自 model/list，隐藏的不要；luna 没有 max 档；Fast 为可请求未核实
 	const list = (await j("/api/models")).filter((m) => m.provider === "codex");
 	assert.deepEqual(list.map((m) => m.id).sort(), ["gpt-6-luna", "gpt-6.1-sol"]);
 	assert.ok(list.find((m) => m.id === "gpt-6.1-sol").thinking.includes("max"));
 	assert.ok(!list.find((m) => m.id === "gpt-6-luna").thinking.includes("max"), "luna 没有 max");
-	assert.ok(list.every((m) => m.fast.capability === "unsupported"), "没有 Fast");
+	assert.ok(list.every((m) => m.fast.capability === "requestable-unverified"), "本机 Codex 可请求 Fast（不冒充已确认支持）");
+	assert.ok(list.every((m) => typeof m.fast.reason === "string" && m.fast.reason.includes("不一定支持")), "保留未核实提示");
 
 	// ---- 3) 单聊：选 Codex · GPT-6.1-Sol，发消息
 	await page.goto(`${base}/?agent=${agent.id}`);
