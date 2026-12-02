@@ -9,6 +9,7 @@
  * （包括我们用 sendCustomMessage 排进去的后台命令结果、唤醒，不需要另外记账）。
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { hasActiveContextRun } from "./context-ownership.ts";
 
 type Msg = { role?: string; content?: unknown };
 const textOf = (m: Msg): string => (Array.isArray(m.content) ? (m.content as { type?: string; text?: string }[]).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") : typeof m.content === "string" ? m.content : "");
@@ -23,7 +24,7 @@ const matches = (m: Msg, text: string) => {
  * true = 已从队列里拿掉，助理永远看不到；false = 队列里没有它（已读到 / 这一轮已结束）。
  */
 export function recallQueuedSteer(session: AgentSession, text: string): boolean {
-	if (!session.isStreaming) return false;
+	if (!session.isStreaming && !hasActiveContextRun(session)) return false;
 	const agent = session.agent;
 	const steerMode = agent.steeringMode;
 	const followMode = agent.followUpMode;

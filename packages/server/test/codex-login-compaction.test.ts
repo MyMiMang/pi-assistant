@@ -15,10 +15,15 @@ for (const mode of ["manual", "overflow"] as const) test(`反重力长历史切�
 	let phase = "summary";
 	const server = await startMockCodex(body => {
 		assert.equal(body.model, "gpt-6-astra");
-		assert.equal(body.max_output_tokens, undefined, "使用 Pi 1.5.0 的真实 Codex 编码形状");
+		const input = JSON.stringify(body.input);
+		if (input.includes("<conversation>")) {
+			assert.equal(body.max_output_tokens, 1024, "Pi 1.7.0 Codex 摘要编码携带指定输出上限");
+		} else {
+			assert.equal(typeof body.max_output_tokens, "number");
+			assert.ok(body.max_output_tokens! >= 16 && body.max_output_tokens! <= 32_000, "普通续聊输出上限在模型范围内");
+		}
 		assert.ok(!body.tools?.length, "整理和本测试续聊均不声明工具");
 		if (phase === "refuse") throw new Error("400 内容审计");
-		const input = JSON.stringify(body.input);
 		if (input.includes("<conversation>")) return "原目标：修复上下文；停止部署；a.ts 已修改；仍需验收。";
 		if (mode === "overflow" && input.includes("历史开头标记0")) throw new Error("Your input exceeds the context window of this model");
 		assert.match(input, /原目标：修复上下文/);

@@ -19,6 +19,8 @@ import { admitTurn, type AdmissionInput } from "./preflight-admission.ts";
 
 type Run = { cancelled: boolean; recovering?: boolean; settled?: Extract<AgentEvent, { type: "settled" }> };
 const runs = new WeakMap<AgentSession, Run>();
+/** 包括 SDK 尚未进入 isStreaming 的异步 preflight / 准入 / 恢复窗口。 */
+export function hasActiveContextRun(s: AgentSession): boolean { return runs.has(s); }
 const listeners = new WeakMap<AgentSession, Set<(event: AgentEvent) => void>>();
 const emit = (s: AgentSession, event: AgentEvent) => { for (const fn of listeners.get(s) ?? []) fn(event); };
 export const cliRecoveryGeneration = (s: AgentSession) => {
@@ -59,7 +61,7 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 	// 插话归已有轮次所有；不能为排队消息再开启恢复循环。
 	if (s.isStreaming || runs.has(s)) return submit();
 	const run: Run = { cancelled: false };
-	runs.set(s, run);
+	runs.set(s, run); // 必须在任何 await 前占位，promptSession 返回时宿主已可观察到忙状态。
 	const model = s.model;
 	let recoveryEntry: string | undefined;
 	let lastAssistantEntry: string | undefined;
@@ -108,7 +110,7 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		if (!run.cancelled && s.model === model) outcome = "recovered";
 	} finally {
 		offEntry();
-		runs.delete(s);
+		runs.delete(s); // 最终 settled 的监听器必须已经能读到空闲状态。
 		if (recoveryEntry) {
 			s.refreshContext();
 			emit(s, { type: "context_recovery", entryId: recoveryEntry, recovering: false, outcome: run.cancelled || s.model !== model ? "handed_off" : outcome });

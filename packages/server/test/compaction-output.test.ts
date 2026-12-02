@@ -75,10 +75,10 @@ test("迟到的完整结果可恢复，保存失败或用户停止后不能发�
 	assert.equal(calls, 2); assert.equal(observed, true, "落盘失败也应记录已发生用量");
 });
 
-test("真实 Codex 登录编码无输出上限：超长摘要保留，重开只收短并仅提交一次", async t => {
+for (const mode of ["default", "compat-disabled"] as const) test(`真实 Codex 登录编码（${mode}）：超长摘要保留，重开只收短并仅提交一次`, async t => {
 	let fail = true;
 	const server = await startMockCodex(body => {
-		assert.equal(body.max_output_tokens, undefined);
+		assert.equal(body.max_output_tokens, mode === "default" ? 1024 : undefined);
 		const text = JSON.stringify(body.input);
 		if (text.includes("<conversation>")) {
 			assert.equal(server.seen.length, 1, "原始历史只准发送一次");
@@ -92,17 +92,21 @@ test("真实 Codex 登录编码无输出上限：超长摘要保留，重开只�
 	t.after(server.close);
 	const models = await PiModels.create({ credentials: memoryCredentialStore(codexFixtureCredentials()), modelsPath: null, allowNetwork: false });
 	await registerMockCodex(models, server.url);
-	const cwd = join(config.workspaceRoot, "oversized-compaction"); mkdirSync(cwd, { recursive: true });
+	const cwd = join(config.workspaceRoot, `oversized-compaction-${mode}`); mkdirSync(cwd, { recursive: true });
 	const manager = SessionManager.create(cwd, join(cwd, "sessions"));
 	manager.appendMessage(user("原始历史唯一标记"));
 	manager.appendMessage({ ...reply("已执行，待验收"), provider: "openai-codex", model: "gpt-6-astra", api: "openai-codex-responses", timestamp: 2 });
 	manager.appendMessage({ ...user("继续验收"), timestamp: 3 });
 	const original = readFileSync(manager.getSessionFile()!);
 	const progress: CompactionProgress[] = [];
-	const open = () => createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"), sessionFile: manager.getSessionFile(),
-		model: { provider: "openai-codex", id: "gpt-6-astra" }, tools: [], systemPromptAppend: [], minimalExtensions: true,
-		extensions: [{ name: "oversized", factory: boundedCompaction({ progress: p => progress.push(p) }) }],
-	});
+	const open = async () => {
+		const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"), sessionFile: manager.getSessionFile(),
+			model: { provider: "openai-codex", id: "gpt-6-astra" }, tools: [], systemPromptAppend: [], minimalExtensions: true,
+			extensions: [{ name: "oversized", factory: boundedCompaction({ progress: p => progress.push(p) }) }],
+		});
+		if (mode === "compat-disabled") await session.setModel({ ...session.model!, compat: { supportsMaxOutputTokens: false } });
+		return session;
+	};
 	let session = await open(); t.after(() => disposeSession(session));
 	session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
 	await assert.rejects(compactSession(session), /quota/);

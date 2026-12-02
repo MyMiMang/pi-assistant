@@ -44,6 +44,7 @@ export async function createAgentSession(a: AgentRow, o: {
 		parentSession: o.parentSession,
 		model: o.model,
 		thinking: o.thinking,
+		cacheWarming: o.conversationId && !o.taskId && !o.ext.subagentId && o.ext.actor !== "background" ? "idle" : "streaming",
 		systemPromptAppend: [...(o.ext.subagentId ? SUBAGENT_SYSTEM_RULES : SYSTEM_RULES)(a.name, workspace, a.persona, hostFileAccess(a.id)), ...(o.rules ?? [])],
 		extensions: await extensionsFor(a.id, o.conversationId, o.taskId, o.ext),
 		waitingForUser: () => !!o.conversationId && !!db.prepare("SELECT 1 FROM requests WHERE conversation_id = ? AND status = 'pending' LIMIT 1").get(o.conversationId),

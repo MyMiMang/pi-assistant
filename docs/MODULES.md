@@ -54,7 +54,7 @@
 | `test/cli-models-core.test.ts` | 共用渠道离线回归：fresh 超限交 Pi 整理、中文普通输入按 token 检查、摘要保守预算、空输出错误保留续用及失效清理 |
 | `test/cli-models-switch-session.test.ts` | 四家假 CLI 的真实协议与 Pi 会话串行切换、六段摘要和工具中止；重开后按 AGY stdin 核验首包；四家复用 `test/fixtures/working-handoff.mjs` 的合成交接单 |
 | `src/pi-adapter/cli-models/session-context.ts` | 会话宿主、原生过程公开 hook、标题历史与清理 |
-| `src/pi-adapter/session-events.ts` | 从 index 拆出的会话归一化事件与 entry 映射；组合原生展示事件 |
+| `src/pi-adapter/session-events.ts` | 从 index 拆出的会话归一化事件与 entry 映射；组合原生展示事件；`cache_warm` usage 与正常回复共用用量归一化，交 `bind-session` 仅记账、不发消息 |
 | `src/agent-runtime/native-acp-permission.ts` | 复用凭据判断和 requests，按一次性选项审批，暂停取消 |
 | `src/agent-runtime/native-acp-messages.ts` | 原生工具步骤落库与停止收尾；不进入 Pi 工具执行 |
 | `test/fixtures/fake-native-acp.mjs` | 原生 ACP 假进程，权限、步骤、HTTP MCP、load 和取消场景 |
@@ -128,7 +128,8 @@
 | `pi-adapter/models-registry.ts`、`pi-adapter/session-fork.ts` | 模型 / 凭据 / 登录 / 分类器，与会话分支 / 消息读取；均由 `pi-adapter/index.ts` 保持原入口 |
 | `scripts/core-arch-benchmark.sh`、`test/core-arch-benchmark.test.ts` | 复用隔离 Mock、假 CLI 和工作视图专项测试，汇总四阶段回归证据 |
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
-| `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
+| `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；active run 同步占位覆盖 Pi 异步 preflight/准入/恢复忙状态；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
+| `test/prompt-preflight.test.ts`、`test/cache-warming.test.ts` | Pi 1.7 离线回归：发送即忙、preflight 插话 FIFO/撤回与隐藏/后台队列；主/群对话 idle 保活、其他默认 streaming，公开 usage 事件经既有账本落账且不延长空闲寿命 |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox，实时调用 WeakMap 中宿主注入的读取器（未绑定返回 undefined），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；通过公开设置临时适配小历史留尾并最终恢复，避免中文准入死锁；无备用模型选择与重试，兼容 Codex 登录协议 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生执行能力、字符容量和已观察的线路 token 限额 |

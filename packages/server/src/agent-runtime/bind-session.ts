@@ -62,6 +62,16 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 	};
 	const unsubscribe = subscribeSession(session, (e) => {
 		switch (e.type) {
+			case "cache_warmed":
+				// 保活只记账，不创建聊天消息或更新活跃时间（不能阻止空闲驱逐）。
+				if (e.usage && e.provider && e.model) {
+					try {
+						recordUsage({ agentId, provider: e.provider, model: e.model, conversationId, subagentId, messageId: null, ...e.usage });
+					} catch (err) {
+						console.error("[usage] 记录保活用量失败", err);
+					}
+				}
+				break;
 			case "assistant_start": {
 				// 先写库再显示：先插入空的“流式中”消息
 				nativeMode = false;

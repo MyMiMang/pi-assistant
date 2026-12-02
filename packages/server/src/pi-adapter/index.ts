@@ -31,7 +31,7 @@ import { refreshResumedTools } from "./session-tools.ts";
 import { guardTools } from "./tool-guard.ts";
 import { releaseNativeSessionContext } from "./cli-models/session-context.ts";
 
-import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, runWithContextRecovery, syncContextOwnership } from "./context-ownership.ts";
+import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, hasActiveContextRun, runWithContextRecovery, syncContextOwnership } from "./context-ownership.ts";
 import { attachContextSendBudget } from "./context-send-budget.ts";
 export { subscribeContextSession as subscribeSession, contextUsage, sessionStats } from "./context-ownership.ts";
 export type { AgentEvent, NativeToolEvent } from "./session-events.ts";
@@ -90,6 +90,8 @@ export interface CreateSessionOptions {
 	continueRecent?: boolean;
 	model: { provider: string; id: string };
 	thinking?: string; // 已按模型收敛
+	/** 仅交互会话显式开启 idle；底层默认不保留空闲保活。 */
+	cacheWarming?: "off" | "streaming" | "idle";
 	systemPromptAppend: string[];
 	extensions: { name: string; factory: ExtensionFactory }[];
 	waitingForUser?: () => boolean;
@@ -154,7 +156,7 @@ export async function createPiSession(o: CreateSessionOptions): Promise<AgentSes
 		return !rel.startsWith("..") && !isAbsolute(rel);
 	});
 	const skillFilter = o.skillFilter;
-	const settingsManager = SettingsManager.inMemory({ compaction: { enabled: !cliOwnsContext(model) }, retry: { enabled: true, maxRetries: 5 } });
+	const settingsManager = SettingsManager.inMemory({ compaction: { enabled: !cliOwnsContext(model) }, retry: { enabled: true, maxRetries: 5 }, cacheWarming: o.cacheWarming ?? "streaming" });
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: o.cwd,
 		agentDir: o.agentDir,
@@ -240,7 +242,11 @@ export function promptSession(session: AgentSession, text: string, images?: { ty
 	const img = images?.length ? { images } : {};
 	// leading 放在最前面（如 Pi 原生 `/skill:name`），保证 Pi 的 skill 命令展开能命中；插话前缀随后
 	const cmd = leading ? `${leading} ` : "";
-	if (session.isStreaming) return session.prompt(`${cmd}${INTERJECTION_PREFIX}\n${text}`, { streamingBehavior: "steer", ...img });
+	if (isSessionBusy(session)) {
+		const steered = `${cmd}${INTERJECTION_PREFIX}\n${text}`;
+		// Pi 1.7 在 _startRun 前异步 preflight；这时用公开 steer 入队，不能再启动 prompt。
+		return session.isStreaming ? session.prompt(steered, { streamingBehavior: "steer", ...img }) : session.steer(steered, images).then(() => {});
+	}
 	return runWithContextRecovery(session, () => session.prompt(`${cmd}${text}`, img), { text: `${cmd}${text}`, images }, once);
 }
 /** 停止时清掉还没送达的插话 / 排队消息，免得停下后又被它们重新启动 */
@@ -251,7 +257,7 @@ export function clearQueued(s: AgentSession) {
 		/* 旧版 SDK 没有 */
 	}
 }
-export const isSessionBusy = (s: AgentSession) => s.isStreaming;
+export const isSessionBusy = (s: AgentSession) => s.isStreaming || hasActiveContextRun(s);
 /** 手动“整理上下文”：让 Pi 把较早的对话压缩成摘要（Pi 原生 compaction）。 */
 export { compactSession } from "./compaction-fallback.ts";
 
@@ -292,7 +298,11 @@ export async function disposeSession(s: AgentSession) {
 }
 /** 往上下文注入一条不显示给用户的信息（例如后台任务结果），在下一轮对话时生效。 */
 /** 发一条模型可见、聊天里不显示的消息并立刻开始一轮（忙时排在当前轮之后） */
-export function triggerHidden(session: AgentSession, customType: string, text: string) {
+export async function triggerHidden(session: AgentSession, customType: string, text: string) {
+	if (!session.isStreaming && hasActiveContextRun(session)) {
+		session.agent.followUp({ role: "custom", customType, content: text, display: false, timestamp: Date.now() });
+		return;
+	}
 	return runWithContextRecovery(session, () => session.sendCustomMessage({ customType, content: text, display: false }, { triggerTurn: true, deliverAs: session.isStreaming ? "followUp" : undefined }), { text, customType });
 }
 

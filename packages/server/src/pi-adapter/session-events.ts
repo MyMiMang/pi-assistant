@@ -1,11 +1,14 @@
 /** Pi 会话事件归一化与原生工具展示事件的共用订阅。 */
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { Usage } from "@earendil-works/pi-ai";
 import { subscribeNativeTools, type NativeToolEvent } from "./cli-models/session-context.ts";
 // 仅在事件回调里调用这两个函数；index 转出本模块时不会读取尚未初始化的绑定。
 import { messageText } from "./session-fork.ts";
 import { modelErrorMessage } from "./models-registry.ts";
 import { isAbortedMessage } from "./run-result.ts";
 export type { NativeToolEvent } from "./cli-models/session-context.ts";
+
+const normalizedUsage = (u: Usage) => ({ input: u.input ?? 0, output: u.output ?? 0, cacheRead: u.cacheRead ?? 0, cacheWrite: u.cacheWrite ?? 0, reasoning: u.reasoning ?? 0, cost: u.cost?.total ?? 0 });
 
 export type AgentEvent =
 	| NativeToolEvent
@@ -21,8 +24,9 @@ export type AgentEvent =
 			hasToolCalls?: boolean;
 			provider?: string;
 			model?: string;
-			usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; cost: number };
+			usage?: ReturnType<typeof normalizedUsage>;
 	  }
+	| { type: "cache_warmed"; provider: string; model: string; usage: ReturnType<typeof normalizedUsage> }
 	| { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
 	| { type: "tool_end"; id: string; name: string; isError: boolean; resultText: string }
 	| { type: "tool_update"; id: string; name: string } /** 工具还在跑又有新输出（长命令持续打印）：只当「有动静」，内容不转发 */
@@ -65,6 +69,13 @@ export function subscribeSession(session: AgentSession, fn: (e: AgentEvent) => v
 		const ev = e as { type: string; [k: string]: any };
 		if ((ev as { parentToolCallId?: string }).parentToolCallId) return; // 嵌套调用不单独显示
 		switch (ev.type) {
+			case "entry_appended": {
+				const entry = ev.entry;
+				if (entry?.type === "usage" && entry.kind === "cache_warm" && entry.usage) {
+					fn({ type: "cache_warmed", provider: entry.provider, model: entry.model, usage: normalizedUsage(entry.usage) });
+				}
+				break;
+			}
 			case "message_start":
 				if (ev.message?.role === "assistant") fn({ type: "assistant_start" });
 				else if (ev.message?.role === "user") fn({ type: "user_start", text: messageText(ev.message) });
@@ -96,7 +107,7 @@ export function subscribeSession(session: AgentSession, fn: (e: AgentEvent) => v
 						hasToolCalls: Array.isArray(m.content) && m.content.some((b: { type?: string }) => b.type === "toolCall"),
 						provider: m.provider,
 						model: m.model,
-						usage: m.usage ? { input: m.usage.input ?? 0, output: m.usage.output ?? 0, cacheRead: m.usage.cacheRead ?? 0, cacheWrite: m.usage.cacheWrite ?? 0, reasoning: m.usage.reasoning ?? 0, cost: m.usage.cost?.total ?? 0 } : undefined,
+						usage: m.usage ? normalizedUsage(m.usage) : undefined,
 					});
 				}
 				break;
