@@ -28,9 +28,18 @@ export function endNote(j: BgJob, tail: string): string {
 	return `（后台命令结束）${jobLine(j)}\n输出末尾：\n${tail || "（没有输出）"}\n这是你之前转到后台的命令。如果你在等它，就接着处理；如果它出了问题，先告诉用户原因和打算。`;
 }
 
+/** 聊天摘要优先展示实际命令；只跳过独立准备行，复合执行 / 命令替换保守保留。 */
+export function summarizeBgCommand(command: string, maxLen = 60): string {
+	const lines = command.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+	const preparation = /^(?:set\s+-[A-Za-z]+(?:\s+pipefail)?|export\s+[A-Za-z_][A-Za-z0-9_]*=.*|cd(?:\s+.*)?|mkdir\s+-p\s+.+)$/;
+	const actual = lines.find((line) => /[;&|<>`\\]|\$\(/.test(line) || !preparation.test(line));
+	const short = (actual ?? lines[0] ?? command.trim()).replace(/\s+/g, " ");
+	return short.length > maxLen ? `${short.slice(0, maxLen)}…` : short;
+}
+
 async function deliver(j: BgJob, tail: string) {
 	if (!j.conversationId) return;
-	const short = j.command.length > 60 ? `${j.command.slice(0, 60)}…` : j.command;
+	const short = summarizeBgCommand(j.command);
 	const ok = j.status === "done";
 	insertMessage({ agentId: j.agentId, conversationId: j.conversationId, role: "system", content: `后台命令${ok ? "结束" : j.status === "timeout" ? "超时结束" : "出错结束"}：${short}`, meta: { system: "bg-job", jobId: j.id, jobStatus: j.status } });
 	const r = runtime(j.agentId, j.conversationId);

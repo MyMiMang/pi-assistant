@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { approvalExtension, evaluate } from "@pi-assistant/ext-approval";
 import { sandboxExtension } from "@pi-assistant/ext-sandbox";
-import { bgHooks, bgLimits, getJob, killOwner, listJobs, resetJobs, runningJobs, waitJob, type BgJob } from "../src/bg-jobs.ts";
+import { bgHooks, bgLimits, getJob, jobLine, killOwner, listJobs, resetJobs, runningJobs, waitJob, type BgJob } from "../src/bg-jobs.ts";
 import { config } from "../src/config.ts";
 import { bgJobsExtension, makeBackgroundBashTool, sendBgResult } from "../src/pi-adapter/bg-shell.ts";
 import { createPiSession, PiModels, promptSession, subscribeSession } from "../src/pi-adapter/index.ts";
@@ -144,6 +144,44 @@ test("审批不变：工具名仍是 bash，危险命令照旧要审批；job_ou
 	assert.equal(evaluate("job_stop", { job_id: "job_x" }, undefined, "/ws").kind, "allow");
 });
 
+test("后台命令摘要：准备行、首条实际命令、空白与长度边界", async () => {
+	const { summarizeBgCommand } = await import("../src/agent-runtime/bg-wiring.ts");
+	const cases: { name: string; command: string; expected: string; maxLen?: number }[] = [
+		{ name: "多行准备和注释", command: "\n # 准备环境\n set -e\n set -euo pipefail\n export PATH=\"/opt/homebrew/bin:$PATH\"\n cd /tmp\n mkdir -p build\n # 正式检查\n npm   run\t test\n echo done", expected: "npm run test" },
+		{ name: "短命令", command: "echo ok", expected: "echo ok" },
+		{ name: "首条实际命令", command: "echo first\nnpm run test", expected: "echo first" },
+		{ name: "set -e", command: "set -e\nnpm run test", expected: "npm run test" },
+		{ name: "set -euo pipefail", command: "set -euo pipefail\nnpm run test", expected: "npm run test" },
+		{ name: "set -x", command: "set -x\nnpm run test", expected: "npm run test" },
+		{ name: "set -euxo pipefail", command: "set -euxo pipefail\nnpm run test", expected: "npm run test" },
+		{ name: "export", command: "export CI=1\nnpm run test", expected: "npm run test" },
+		{ name: "export PATH", command: "export PATH=\"/opt/homebrew/bin:$PATH\"\nnpm run test", expected: "npm run test" },
+		{ name: "cd", command: "cd /tmp\nnpm run test", expected: "npm run test" },
+		{ name: "mkdir -p", command: "mkdir -p build\nnpm run test", expected: "npm run test" },
+		{ name: "全准备兜底", command: "\n # 准备\n set -e\n export CI=1\n cd /tmp\n mkdir -p build\n", expected: "set -e" },
+		{ name: "全准备兜底仍合并空白", command: "\n export   CI=1\n cd /tmp", expected: "export CI=1" },
+		{ name: "纯注释兜底", command: "  # one\n\t# two  ", expected: "# one # two" },
+		{ name: "空字符串", command: "", expected: "" },
+		{ name: "全空白", command: " \t\r\n  ", expected: "" },
+		{ name: "CRLF 与连续空白", command: " \r\n\t echo\t  ok \r\n", expected: "echo ok" },
+		{ name: "恰好 60", command: "x".repeat(60), expected: "x".repeat(60) },
+		{ name: "61 字符", command: "x".repeat(61), expected: `${"x".repeat(60)}…` },
+		{ name: "超长", command: "x".repeat(200), expected: `${"x".repeat(60)}…` },
+		{ name: "归一化后再截断", command: `  echo\t  ${"x".repeat(55)}  `, expected: `echo ${"x".repeat(55)}` },
+		{ name: "自定义 maxLen", command: "echo ok", maxLen: 4, expected: "echo…" },
+		{ name: "自定义边界", command: "echo", maxLen: 4, expected: "echo" },
+		{ name: "零长度", command: "echo ok", maxLen: 0, expected: "…" },
+		{ name: "不是 mkdir -p", command: "mkdir build\nnpm run test", expected: "mkdir build" },
+	];
+	for (const { name, command, expected, maxLen } of cases) assert.equal(summarizeBgCommand(command, maxLen), expected, name);
+	for (const command of [
+		"cd /tmp && npm run test", "cd /tmp || npm run test", "cd /tmp; npm run test",
+		"mkdir -p build && npm run test", "export CI=1; npm run test", "set -e; npm run test",
+		"cd /tmp | npm run test", "cd /tmp & npm run test", "export RESULT=$(npm run test)",
+		"export RESULT=`npm run test`", "cd /tmp > result.txt",
+	]) assert.equal(summarizeBgCommand(`${command}\necho later`), command, "含执行内容的复合行不能整体跳过");
+});
+
 // ---------------------------------------------------------------- 真实 Pi 会话（Mock 模型）：结果送达
 
 const models = await PiModels.create({ credentials: new EncryptedCredentialStore(), modelsPath: null, allowNetwork: false });
@@ -171,6 +209,47 @@ async function session(name: string) {
 }
 const assistantTexts = (s: Awaited<ReturnType<typeof session>>["s"]) =>
 	s.messages.filter((m) => m.role === "assistant").flatMap((m) => (m.content as { type: string; text?: string }[]).filter((c) => c.type === "text").map((c) => c.text ?? ""));
+
+test("后台结束钩子经 deliver 真实落库：摘要、三个状态前缀及 meta 保持契约", async (t) => {
+	const { initBackgroundJobs } = await import("../src/agent-runtime/bg-wiring.ts");
+	const { createConversation } = await import("../src/conversations.ts");
+	const { db, now } = await import("../src/db.ts");
+	const { listMessages } = await import("../src/messages.ts");
+	const { disposeConversationRuntime, runtime } = await import("../src/runtime.ts");
+	const previousHooks = { ...bgHooks };
+	t.after(() => Object.assign(bgHooks, previousHooks));
+	initBackgroundJobs();
+	const cases = [
+		{ status: "done", prefix: "后台命令结束：", command: "\n# 准备\nset -euo pipefail\nexport PATH=\"/opt/homebrew/bin:$PATH\"\ncd /tmp\nmkdir -p build\n# 检查\nnpm   run\t test", summary: "npm run test", exitCode: 0 },
+		{ status: "timeout", prefix: "后台命令超时结束：", command: "echo ok", summary: "echo ok", exitCode: null },
+		{ status: "failed", prefix: "后台命令出错结束：", command: "x".repeat(61), summary: `${"x".repeat(60)}…`, exitCode: 7 },
+	] as const;
+	for (const { status, prefix, command, summary, exitCode } of cases) {
+		const agentId = `bg-notice-${status}`;
+		db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agentId, "后台通知测试", "B", "#000", now());
+		const conversationId = createConversation(agentId, "后台通知").id;
+		const { s } = await session(agentId);
+		t.after(() => s.dispose());
+		t.after(() => disposeConversationRuntime(conversationId));
+		const r = runtime(agentId, conversationId);
+		// 仅注入已有 Mock 会话和结果接收端；onEnd / deliver / insertMessage 都是真实实现。
+		t.mock.method(r, "ensure", async () => s);
+		const delivered = t.mock.method(r, "deliverBgResult", async (_text: string) => {});
+		const job: BgJob = { id: `job_notice_${status}`, owner: `conv:${conversationId}`, agentId, conversationId, command, startedAt: now(), endedAt: now(), status, exitCode };
+		bgHooks.onStart!({ ...job, status: "running" });
+		bgHooks.onFinish!(job);
+		bgHooks.onEnd!(job, "测试输出末尾");
+		await until(() => delivered.mock.callCount() === 1);
+		const messages = listMessages(agentId, { conversationId });
+		assert.equal(messages.length, 1, "结束提示只落库一次");
+		assert.equal(messages[0].role, "system");
+		assert.equal(messages[0].status, "done");
+		assert.equal(messages[0].content, `${prefix}${summary}`);
+		assert.deepEqual(messages[0].meta, { system: "bg-job", jobId: job.id, jobStatus: status });
+		assert.equal(delivered.mock.calls[0].arguments[0], `（后台命令结束）${jobLine(job)}\n输出末尾：\n测试输出末尾\n这是你之前转到后台的命令。如果你在等它，就接着处理；如果它出了问题，先告诉用户原因和打算。`, "模型的 endNote 不改成聊天摘要");
+		assert.deepEqual({ ...db.prepare("SELECT command, status, exit_code FROM bg_jobs WHERE id = ?").get(job.id) }, { command, status, exit_code: exitCode }, "作业记录仍保留原命令及状态");
+	}
+});
 
 test("这一轮还在进行：作业结束的结果作为插话（steer）送进这一轮，同一轮里助理就读到", async () => {
 	const { s } = await session("bg-inturn");

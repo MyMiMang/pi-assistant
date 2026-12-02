@@ -35,16 +35,21 @@ export interface ActionRow {
 	started_at: number;
 	finished_at: number | null;
 }
-/** 截图前把输入里的长文本截短、去掉可能的密码字段 */
-const redact = (input: Record<string, unknown>) =>
-	JSON.stringify(input, (k, v) => (/pass|secret|token/i.test(k) ? "••••" : typeof v === "string" && v.length > 500 ? `${v.slice(0, 500)}…` : v));
+/** 操作入库前递归脱敏并截短长文本；CUA 控件句柄不是凭据，精确保留其字段名。 */
+export function redactActionInput(input: Record<string, unknown>): string {
+	return JSON.stringify(input, (key, value) => {
+		const name = key.toLowerCase();
+		if (name !== "element_token" && name !== "elementtoken" && /pass|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential/.test(name)) return "••••";
+		return typeof value === "string" && value.length > 500 ? `${value.slice(0, 500)}…` : value;
+	});
+}
 
 export function recordAction(agentId: string, taskId: string | null, e: ActionLogEntry, screenshot?: () => Promise<Buffer>) {
 	const t = now();
 	if (e.phase === "start" || e.phase === "blocked") {
 		const id = uid("act");
 		db.prepare("INSERT INTO action_log(id, call_id, agent_id, task_id, target, tool, input, summary, outcome, approval, detail, started_at, finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
-			id, e.callId, agentId, taskId, e.target, e.tool, redact(e.input), e.summary, e.phase === "blocked" ? "blocked" : "running", e.approval ?? null, e.detail ?? null, t, e.phase === "blocked" ? t : null,
+			id, e.callId, agentId, taskId, e.target, e.tool, redactActionInput(e.input), e.summary, e.phase === "blocked" ? "blocked" : "running", e.approval ?? null, e.detail ?? null, t, e.phase === "blocked" ? t : null,
 		);
 		emit(agentId, id);
 		prune();
