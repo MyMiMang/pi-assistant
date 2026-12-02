@@ -58,29 +58,29 @@
       "kind": "github-release",
       "repo": "trycua/cua",
       "tagPrefix": "cua-driver-rs-v",
-      "version": "0.38.0",
+      "version": "0.70.7",
       "license": "MIT",
       "assets": {
         "linux-x64": {
           "file": "cua-driver-rs-{v}-linux-x86_64-binary.tar.gz",
-          "sha256": "31ab9709dd91ce73677e49b9f3e75c6f0d3e4d9625c286c9e58262bfbea698dd"
+          "sha256": "79422cc296a9099a05c99e01de5a7b4e7946a96f9dffcb31a334dafc42ce5e55"
         },
         "linux-arm64": {
           "file": "cua-driver-rs-{v}-linux-arm64-binary.tar.gz",
-          "sha256": "80c9ae66bc7322052dd426c6133c96086b33894bf06c972bca8215384400b33d"
+          "sha256": "4074c15af7c57dfb165b2b4f90196155ee80e54caa112a5859bdbd3b345a920a"
         },
         "darwin": {
           "file": "cua-driver-rs-{v}-darwin-universal.tar.gz",
-          "sha256": "121cf20cafd2cfa69dd720e8967350c6406b22e558be6889de7a1ae3343b6d4b",
+          "sha256": "f06e0bc3690f379953a22143feafc8391f243e85cbd82df191c7eb64b3145f41",
           "$comment": "含已签名的 CuaDriver.app（macOS 的辅助功能/屏幕录制授权归属于它）"
         },
         "win-x64": {
           "file": "cua-driver-rs-{v}-windows-x86_64-binary.zip",
-          "sha256": "5edaa74d0afa1b55a9668dbc4f32736507bd2bd4d75b18ca1dc8881bb12402b5"
+          "sha256": "f87e5e57ef3e5657e5f7ad34e3195c3bbac7e496cde41bd2d9b63ba836d95956"
         },
         "win-arm64": {
           "file": "cua-driver-rs-{v}-windows-arm64-binary.zip",
-          "sha256": "d25c8ebfffb34e4c095ea170baf47b87c35dc0d1116f42e46b39df2bcbff8700"
+          "sha256": "23758ef0666fd33e24b71868d20115049ff2726a649fe6eb8ebc326013510eee"
         }
       },
       "checksums": "SHA256SUMS",
