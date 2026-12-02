@@ -8,7 +8,7 @@ import { mountModelRoutes } from "../src/routes/models.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
-import { effectiveRelayModel, piThinkingMap } from "../src/pi-adapter/relay-capabilities.ts";
+import { effectiveRelayModel, piThinkingMap, sdkThinkingToLevels } from "../src/pi-adapter/relay-capabilities.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
 await initModels(memoryCredentialStore());
@@ -80,6 +80,24 @@ test("列表仅提供 boolean reasoning 时不捏造档位或档位来源", () =
  assert.equal(result.thinkingLevelMap, undefined);
  assert.equal(result.effectiveCapability.levels, undefined);
  assert.equal(result.effectiveCapability.levelsSource, undefined);
+});
+
+test("SDK 映射转能力档位：补默认、保留协议值、禁用与空白不过关，输入不变", () => {
+ const cases: { sdk: Record<string, string | null>; levels: Record<string, string | null> }[] = [
+  { sdk: {}, levels: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high" } },
+  { sdk: { xhigh: "xhigh", max: "max" }, levels: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" } },
+  { sdk: { off: null, minimal: null, xhigh: "extra", max: "maximum" }, levels: { low: "low", medium: "medium", high: "high", xhigh: "extra", max: "maximum" } },
+  { sdk: { off: "none", minimal: null, xhigh: null, max: null }, levels: { off: "none", low: "low", medium: "medium", high: "high" } },
+  { sdk: { off: " none ", minimal: "tiny", low: " low_value ", medium: "balanced", high: "deep", xhigh: "extra", max: "maximum" }, levels: { off: " none ", minimal: "tiny", low: " low_value ", medium: "balanced", high: "deep", xhigh: "extra", max: "maximum" } },
+  { sdk: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null }, levels: {} },
+  { sdk: { off: " ", minimal: "", low: "\t", medium: "\n", high: "  ", xhigh: "", max: "\r\n" }, levels: {} },
+  { sdk: { unsupported: "value" }, levels: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high" } },
+ ];
+ for (const { sdk, levels } of cases) {
+  const before = structuredClone(sdk);
+  assert.deepEqual(sdkThinkingToLevels(Object.freeze(sdk)), levels, JSON.stringify(sdk));
+  assert.deepEqual(sdk, before, "不修改 SDK 目录原始映射");
+ }
 });
 
 test("能力优先级与 SDK off 参数省略合同", () => {

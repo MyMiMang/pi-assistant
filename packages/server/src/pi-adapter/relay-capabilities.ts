@@ -29,6 +29,17 @@ export interface ModelListEvidence extends CapabilityFacts {
  baseUrl: string;
 }
 
+/** Expand SDK defaults into explicit capability levels; null in the SDK disables a level. */
+export function sdkThinkingToLevels(sdkMap: Record<string, string | null>): Record<string, string | null> {
+ const levels: Record<string, string | null> = {};
+ for (const level of THINKING_LEVEL_ORDER) {
+  const value = sdkMap[level];
+  if (typeof value === "string" && value.trim()) levels[level] = value;
+  else if (value === undefined && level !== "xhigh" && level !== "max") levels[level] = level === "off" ? null : level;
+ }
+ return levels;
+}
+
 /** SDK uses absent off for omission, but null for an unsupported level. */
 export function piThinkingMap(levels: Record<string, string | null>) {
  return Object.fromEntries(THINKING_LEVEL_ORDER.filter((level) => level !== "off" || levels.off !== null).map((level) => [level, levels[level]?.trim() || null]));

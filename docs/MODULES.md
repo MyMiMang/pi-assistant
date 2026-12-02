@@ -160,7 +160,7 @@
 | `secrets.ts` | 本地凭据加密存储 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
 | `provider-quota/` | 统一多渠道额度服务（共享契约 `packages/shared/src/provider-quota.ts`，路由 `routes/quota.ts`）：`codex.ts`（Codex app-server 主动查 + 全局通知稀疏合并 + 空闲回收）、`agy-adapter.ts`（复用 AGY 账号额度按当前模型排序）、`passive.ts`（`openai-codex` / `anthropic` 响应头与 `claude-code` `rate_limit_event` 被动限额捕获）、`index.ts`（统一装配） |
-| `pi-adapter/relay-capabilities.ts` | OpenAI 兼容中转渠道能力范围、证据校验及 UI / Pi 共用有效规格 |
+| `pi-adapter/relay-capabilities.ts` | 中转渠道能力范围、证据及共用有效规格；sdkThinkingToLevels 显式补齐 SDK 默认档位 |
 | `pi-adapter/relay-directory-effort.ts` | 已确认网关 Chat Completions 公开目录的逐型号档位枚举，严格按端点、协议和值校验 |
 | `pi-adapter/relay-add-preview.ts` | 已有渠道新增前的只读候选视图，复用有效能力投影，不保存展示字段 |
 | `pi-adapter/send-intent.ts` | 已知视觉走 SDK 原生图块并按活会话/接收者保留；未知仅在已验证编码协议一次试送。公开流函数过滤历史、组合适用中转的思考合同与 Fast 钩子 |

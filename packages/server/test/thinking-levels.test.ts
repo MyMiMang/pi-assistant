@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { Hono } from "hono";
 import { startMockOpenAI } from "../../../e2e/mock-openai.mjs";
 import { config } from "../src/config.ts";
 import { customProviders, initModels, models } from "../src/models.ts";
@@ -15,6 +16,7 @@ import { createPiSession, lastAssistantText, promptSession } from "../src/pi-ada
 import { CustomProviders } from "../src/pi-adapter/custom-providers.ts";
 import { effectiveRelayModel, piThinkingMap } from "../src/pi-adapter/relay-capabilities.ts";
 import { knownThinkingLevelMap } from "../src/pi-adapter/model-limits.ts";
+import { mountModelRoutes } from "../src/routes/models.ts";
 
 const relay = await startMockOpenAI({ port: 0, key: "sk-unit" });
 after(() => relay.close());
@@ -129,6 +131,94 @@ test("官方强制开启与扩展档映射转换保持 SDK 语义", () => {
  assert.equal(effectiveRelayModel(p, m).effectiveCapability?.off, "unknown");
  assert.equal(effectiveRelayModel(p, m).thinkingLevelMap?.off, null);
 });
+
+const sdkCatalogCases: {
+	name: string;
+	id: string;
+	synthetic: boolean;
+	sdkMap: Record<string, string | null>;
+	levels: Record<string, string | null>;
+	thinking: string[];
+	off: "omit" | "unknown" | "value";
+}[] = [
+	{
+		name: "缺省基础档保留，扩展档共七档", id: "claude-sonnet-5", synthetic: false,
+		sdkMap: { xhigh: "xhigh", max: "max" },
+		levels: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+		thinking: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], off: "omit",
+	},
+	{
+		name: "显式禁用 off 和 minimal，仅五档", id: "fixture-sdk-forced-five", synthetic: true,
+		sdkMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+		levels: { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+		thinking: ["low", "medium", "high", "xhigh", "max"], off: "unknown",
+	},
+	{
+		name: "off 协议值 none 保留，禁用 minimal 共六档", id: "fixture-sdk-none-six", synthetic: true,
+		sdkMap: { off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+		levels: { off: "none", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+		thinking: ["off", "low", "medium", "high", "xhigh", "max"], off: "value",
+	},
+];
+
+for (const api of ["openai-completions", "openai-responses"]) for (const c of sdkCatalogCases) {
+	test(`SDK 目录继承 → 有效能力 → /api/models：${api}，${c.name}`, async (t) => {
+		const modelId = c.synthetic ? c.id : `anthropic.${c.id}`;
+		if (c.synthetic) {
+			const original = models.listModels.bind(models);
+			const fixture: ReturnType<typeof models.listModels>[number] = {
+				id: c.id, name: c.id, provider: "openai", api, reasoning: true,
+				input: ["text"], thinking: c.thinking, thinkingLevelMap: c.sdkMap,
+			};
+			// 只在本项目公开适配入口追加目录；保存后的自定义模型和路由查询仍委托真实 SDK。
+			t.mock.method(models, "listModels", (providerId?: string) => {
+				const rows = original(providerId);
+				return providerId === undefined ? [...rows, fixture] : rows;
+			});
+		} else {
+			const official = models.listModels("anthropic").find((m) => m.id === c.id);
+			assert.ok(official, "使用实际 Pi 内置 Sonnet 目录，不改 SDK");
+			assert.deepEqual(official.thinkingLevelMap, c.sdkMap);
+		}
+		const inherited = customProviders.withLimits({ id: modelId }, undefined, relay.url, api);
+		assert.equal(inherited.reasoning, true);
+		assert.equal(inherited.reasoningAuto, true);
+		assert.match(inherited.thinkingLevelSource!, /:.+@/);
+		assert.deepEqual(inherited.thinkingLevelMap, c.levels, "withLimits 必须转换目录的缺省与 null 语义");
+		const p = await customProviders.save(null, {
+			name: `SDK 目录 ${api} ${c.id}`, api, baseUrl: relay.url, noKey: true, models: [{ id: modelId }],
+		});
+		try {
+			const saved = p.models[0];
+			assert.equal(saved.thinkingLevelSource, inherited.thinkingLevelSource);
+			assert.deepEqual(saved.thinkingLevelMap, c.levels);
+			const effective = effectiveRelayModel(p, saved);
+			assert.deepEqual(effective.effectiveCapability?.levels, c.levels);
+			assert.equal(effective.effectiveCapability?.levelsSource, "默认预设");
+			assert.equal(effective.effectiveCapability?.off, c.off);
+			const sdkMap: Record<string, string | null> = { ...c.levels, minimal: c.levels.minimal ?? null };
+			if (c.off === "omit") delete sdkMap.off;
+			else if (c.off === "unknown") sdkMap.off = null;
+			assert.deepEqual(effective.thinkingLevelMap, sdkMap);
+			assert.deepEqual(models.supportedThinking(p.id, modelId), c.thinking, "SDK 注册后的档位必须完全一致");
+			const app = new Hono<Parameters<typeof mountModelRoutes>[0] extends Hono<infer E> ? E : never>();
+			mountModelRoutes(app);
+			const response = await app.request(`/api/models?provider=${encodeURIComponent(p.id)}`);
+			assert.equal(response.status, 200);
+			const rows = await response.json();
+			assert.equal(rows.length, 1);
+			const dto = rows[0];
+			assert.equal(dto.provider, p.id);
+			assert.equal(dto.id, modelId);
+			assert.equal(dto.reasoning, true);
+			assert.deepEqual(dto.thinking, c.thinking, "真实路由必须精确返回七 / 五 / 六档，不能只检查扩展档");
+			assert.deepEqual(dto.thinkingLevelMap, sdkMap);
+			assert.deepEqual(dto.effectiveCapability.levels, c.levels);
+			assert.equal(dto.effectiveCapability.off, c.off);
+			assert.equal(dto.thinkingLevelSource, "默认预设");
+		} finally { await customProviders.remove(p.id); }
+	});
+}
 
 test("多托管商映射不一致：候选有歧义就不补；一致时记录 Pi 目录来源", () => {
 	const ambiguous: Parameters<typeof knownThinkingLevelMap>[1] = [

@@ -10,7 +10,7 @@ import { localModelHint } from "../local-models.ts";
 import { modelDb } from "../model-db.ts";
 import { AUTO_API, effectiveApi, effectiveBaseUrl, protocolBaseUrl, RELAY_APIS } from "./relay-protocols.ts";
 import { detectLimits, knownReasoning, knownThinkingLevelMap, knownVision, type LimitsSource, providerHint, resolveLimits } from "./model-limits.ts";
-import { cleanEndpoint, effectiveRelayModel, piThinkingMap, patchModels, matchingEvidence, scopedProtocol, validScope, type CapabilityScope, type ModelListEvidence } from "./relay-capabilities.ts";
+import { cleanEndpoint, effectiveRelayModel, piThinkingMap, sdkThinkingToLevels, patchModels, matchingEvidence, scopedProtocol, validScope, type CapabilityScope, type ModelListEvidence } from "./relay-capabilities.ts";
 import { directoryEffort } from "./relay-directory-effort.ts";
 
 export interface CustomModel {
@@ -481,9 +481,7 @@ export class CustomProviders {
 		} else {
 			const known = out.reasoning ? knownThinkingLevelMap(m.id, builtin, api) : undefined;
 			if (known) {
-				const map = { ...known.map }; // Translate SDK off semantics into the capability contract.
-				if (map.off === null) delete map.off; else if (map.off === undefined) map.off = null;
-				Object.assign(out, { thinkingLevelMap: map, thinkingLevelSource: known.source });
+				Object.assign(out, { thinkingLevelMap: sdkThinkingToLevels(known.map), thinkingLevelSource: known.source });
 			} else if (out.reasoning) Object.assign(out, { thinkingLevelMap: { off: null, low: "low", medium: "medium", high: "high" }, thinkingLevelSource: "默认预设" });
 			else (delete out.thinkingLevelMap, delete out.thinkingLevelSource);
 		}
