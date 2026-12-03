@@ -181,7 +181,7 @@ test("整理上下文：instructions 类型 / 长度 / 缺省及带重点的摘�
 	const [payload] = relay.seen;
 	assert.equal(payload.model, model);
 	const cap = payload.max_completion_tokens ?? payload.max_tokens;
-	assert.ok(Number.isSafeInteger(cap) && cap > 0 && cap <= 1024, `摘要请求的有效输出上限：${cap}`);
+	assert.ok(Number.isSafeInteger(cap) && cap === 3072, `摘要请求的有效输出上限：${cap}`);
 	assert.ok(payload.tools === undefined || (Array.isArray(payload.tools) && payload.tools.length === 0), "摘要请求不带工具");
 	assert.ok(payload.messages.some((m: Json) => m.role === "user" && JSON.stringify(m.content).includes(`整理重点：${focus}`)), "重点实际进入摘要请求");
 });

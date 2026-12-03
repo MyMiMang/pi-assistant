@@ -20,7 +20,7 @@ test("架构基准：40 条记忆的选择率和字符数", async () => {
  const core = ["用户叫阿蓝", "用户住在上海", "用户偏好简洁回答", "用户的时区是 Asia/Shanghai"];
  const noise = Array.from({ length: 30 }, (_, i) => `影视项目${i}采用合成规则作为参考`);
  const topic = Array.from({ length: 6 }, (_, i) => `画布验收方案第${i}版采用蓝色主题`);
- for (const text of [...core, ...noise, ...topic]) await memory.remember(agent, null, { content: text, scope: "user" });
+ for (const text of [...core, ...noise, ...topic]) await memory.remember(agent, null, { content: text, scope: "user", ...(core.includes(text) ? {} : { category: "project" as const }) });
  const all = await memory.list(agent, null);
  assert.equal(all.length, 40);
  const flat = all.map(r => `- [${r.id}] (user) ${r.text}`).join("\n");

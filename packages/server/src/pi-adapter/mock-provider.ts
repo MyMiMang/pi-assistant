@@ -22,8 +22,10 @@ export const resetMockStats = () => { mockStats.steps = 0; mockStats.lastUserTex
 let netFlaky = 0;
 
 export type Msg = { role: string; content: unknown; toolName?: string; sections?: Record<string, string> };
-const textOf = (m: Msg) =>
+export const stripTurnContext = (text: string) => text.replace(/^<turn_context>\n[\s\S]*?\n<\/turn_context>\s*/, "");
+const rawTextOf = (m: Msg) =>
 	typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: { text?: string }) => b.text ?? "").join("") : "";
+const textOf = (m: Msg) => m.role === "user" ? stripTurnContext(rawTextOf(m)) : rawTextOf(m);
 // system 消息在这版 Pi SDK 里不把文字放 content（是空串），而是拆成 sections（preamble/tools/rules/docs/addendum/cwd）；
 // 我们自己的房间规则、名单这些内容在 sections.addendum 里，取 systemPrompt 时要把这些也并进来，不然 Mock 读不到房间规则。
 const textOfSystem = (m: Msg) => textOf(m) || Object.values(m.sections ?? {}).join("\n");
@@ -139,8 +141,8 @@ function respond(messages: Msg[], systemPrompt = "", tools: MockTool[] = []) {
 		return fauxAssistantMessage("## Goal\n用户在测试 Pi Assistant 的各项功能。\n\n## Progress\n- 已演示流式回复、文件、审批、后台任务等。\n\n## Next Steps\n- 继续按用户要求操作。");
 	const lastUser = [...messages].reverse().find((m) => m.role === "user" && !/^(后台|定时)任务「/.test(textOf(m)));
 	// 渠道消息前面的［渠道：…］说明不算用户说的话（否则里面的“文件 / 图片”会触发关键词）
-	const dynamic = messages.map(textOf).findLast(text => text.startsWith("<turn_context>\n"))?.match(/^<turn_context>\n([\s\S]*?)\n<\/turn_context>/);
-	let u = lastUser ? textOf(lastUser).replace(/^<turn_context>\n[\s\S]*?\n<\/turn_context>\s*/, "").replace(/^［渠道：[^］]*］\n?/, "") : "";
+	const dynamic = messages.map(rawTextOf).findLast(text => text.startsWith("<turn_context>\n"))?.match(/^<turn_context>\n([\s\S]*?)\n<\/turn_context>/);
+	let u = lastUser ? textOf(lastUser).replace(/^［渠道：[^］]*］\n?/, "") : "";
 	// 工作途中插话（Pi steer 送达）：打断的是多步任务（慢慢数）时先简短回应、按内容换方向 / 停下；
 	// 否则（上一轮其实已经收尾，只是还在流式结束）当成普通的新请求处理，去掉前缀照常匹配
 	if (u.startsWith("（你工作时用户发来的新消息）") && last.role === "user") {

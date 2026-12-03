@@ -3,10 +3,12 @@
  * 管理者“派给X”就分配，“循环”时每次总结都再派一次（被兜底叫醒时只总结）；成员完成后回报；立项 / 确认方案见 room_plan / room_project_start。
  */
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/compat";
-import type { Msg } from "./mock-provider.ts";
+import { stripTurnContext, type Msg } from "./mock-provider.ts";
 
-const textOf = (m: Msg) =>
-	typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: { text?: string }) => b.text ?? "").join("") : "";
+const textOf = (m: Msg) => {
+	const text = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: { text?: string }) => b.text ?? "").join("") : "";
+	return m.role === "user" ? stripTurnContext(text) : text;
+};
 
 export function imageCount(m: Msg | undefined) {
 	return m && Array.isArray(m.content) ? (m.content as { type?: string }[]).filter((b) => b.type === "image").length : 0;

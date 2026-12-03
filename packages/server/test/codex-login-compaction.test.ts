@@ -17,7 +17,7 @@ for (const mode of ["manual", "overflow"] as const) test(`反重力长历史切�
 		assert.equal(body.model, "gpt-6-astra");
 		const input = JSON.stringify(body.input);
 		if (input.includes("<conversation>")) {
-			assert.equal(body.max_output_tokens, 1024, "Pi 1.7.0 Codex 摘要编码携带指定输出上限");
+			assert.equal(body.max_output_tokens, 2048, "Pi 1.7.0 Codex 摘要编码携带指定输出上限");
 		} else {
 			assert.equal(typeof body.max_output_tokens, "number");
 			assert.ok(body.max_output_tokens! >= 16 && body.max_output_tokens! <= 32_000, "普通续聊输出上限在模型范围内");
@@ -44,16 +44,18 @@ for (const mode of ["manual", "overflow"] as const) test(`反重力长历史切�
 	await registerMockCodex(models, server.url);
 	const cwd = join(config.workspaceRoot, `codex-login-compact-${mode}`); mkdirSync(cwd, { recursive: true });
 	const confirmations: number[] = [];
+	const progress: { completed: number; total: number }[] = [];
 	const session = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
 		model: { provider: "antigravity", id: base.id }, systemPromptAppend: [], tools: [], minimalExtensions: true,
 		extensions: [{ name: "current-model-summary", factory: boundedCompaction({ progress: p => {
+			progress.push({ completed: p.completed, total: p.total });
 			if (p.status === "running" && p.completed === 0) confirmations.push(p.total);
 		} }) }],
 	});
 	t.after(() => disposeSession(session));
 	const sessionId = session.sessionId;
 	// More than one summary request, but each request remains within the smaller target window.
-	for (let i = 0; i < 8; i++) await promptSession(session, `历史开头标记${i}：停止部署，a.ts 已修改。` + "中".repeat(20_000));
+	for (let i = 0; i < 8; i++) await promptSession(session, `历史开头标记${i}：停止部署，a.ts 已修改。` + Array.from({ length: 2000 }, (_, k) => `段落${i}-${k}中文细节。`).join(""));
 	await applyModelSettings(session, models, { provider: "openai-codex", id: "gpt-6-astra" }, "off");
 	if (mode === "manual") {
 		phase = "refuse";
@@ -76,7 +78,8 @@ for (const mode of ["manual", "overflow"] as const) test(`反重力长历史切�
 		assert.equal(finalPayloadOverBudget(session.model!, request), false);
 		if (mode === "manual") assert.match(JSON.stringify(request.input), /保留停止指令和待办/);
 	}
-	assert.match(JSON.stringify(summaries[1].input), /原目标：修复上下文/, "后段须继承前段摘要");
+	assert.match(JSON.stringify(summaries.at(-1)!.input), /原目标：修复上下文/, "最终归约须继承块摘要");
+	assert.equal(progress.at(-1)!.completed, progress.at(-1)!.total);
 	assert.equal(session.sessionId, sessionId);
 	assert.equal(session.sessionManager.getEntries().filter(e => e.type === "compaction").length, 1);
 	if (mode === "manual") await promptSession(session, "继续尚未完成的验收");
