@@ -317,7 +317,9 @@
 | `selection.ts` | 助理/对话选择持久化 |
 | `workspace-state.ts` | 右工作区纯状态转换、会话scope、12项容量拒绝；`test/workspace-state.test.ts` 覆盖去重/关闭/收起/清理 |
 | `workspace.ts` | 当前会话唯一内容注册表：稳定对象键、owner/scope校验、容量提示与注销清理；无浏览器业务页状态 |
-| `browser-view.ts` | 网页查看连接/画布解码绘制回执，沿用api鉴权换一次票据，断线不交还或重放输入 |
+| `browser-view.ts` | 网页查看连接/已确认帧与输入串行通道；绘制即ACK、同表面复用服务端8帧确认滑窗，沿用api票据鉴权，失效不重放 |
+| `browser-frame.ts` | JPEG bitmap 解码与 Image 降级、尺寸去重、绘制/确认帧分离与资源释放；`e2e/browser-view-frontend.test.mjs` 覆盖 |
+| `browser-wheel.ts` | 40ms 滚轮累计/限幅、与普通操作互斥；断线/失权/失败清队列，复用查看连接通道 |
 | `layout.ts` | 布局偏好（含文件预览侧栏 `PREVIEW` 宽度与 `previewDocked` 停靠判定；单测 `packages/server/test/layout.test.ts`） |
 | `viewport.ts` | 手机可视高度 |
 | `esc-layer.ts` | Esc 关闭顺序 |
@@ -378,7 +380,7 @@
 | `FilePreview.tsx` | 多文件按授权地址登记统一工作区；`PreviewContent` 复用工具栏和各格式视图、取数与卸载清理 |
 | `SidePanel.tsx` | 唯一右工作区：SidePanel注册现有业务内容、SidePanelDock固定宿主按CSS切换并排/放大/手机；ResponsiveTabs与Resizer复用，右栏单排标签及控制。主题布局在 `themes/workspace.css`；设计见 `design/side-panel-views.md`，e2e `side-panel-views.mjs` 和文件预览fixture |
 | `WorkspaceStart.tsx` | 标题栏唯一工作区入口与新标签起始页（共用 Input 本地筛选四入口）；复用助理详情栏目和显式打开的网页查看器；`e2e/workspace-entries-ui.mjs` 定向入口回归 |
-| `BrowserWorkspace.tsx` | 真实同Page工作区：现有页/群成员选择、导航、接管交还/锁定恢复、中文输入；主题语义色复用 |
+| `BrowserWorkspace.tsx` | 同Page工作区：接管交还/导航/中文输入；非阻塞滚轮；WS在线15s可见页兜底、断线1.5s发现轮询；主题语义色复用 |
 | `FilePreviewViews.tsx` | 文件预览的各类视图和共用件：`ModeBar`（渲染/源码等模式切换条，Markdown / HTML / SVG 共用）、`loadText`（按上限拉文本）、`CodeView` / `CsvView` / `TableView`（CSV 与 Excel 共用） / `loadBinary`（≤30MB 整份读取） / `MarkdownScroll` / `SvgView` / `HtmlView`（sandbox iframe，无 allow-same-origin） / `Notice`；设计见 `docs/design/html-file-preview.md` |
 | `OfficeViews.tsx` | Word / Excel / iWork / zip / Jupyter 预览视图（整体按需加载，库都用 `import()`）；表格复用 `FilePreviewViews` 的 `TableView` |
 | `OfficeSlides.tsx` | PPT 预览：pptxtojson 解析 + 自己渲染幻灯片（Shadow DOM） |

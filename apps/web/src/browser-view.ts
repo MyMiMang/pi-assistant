@@ -1,61 +1,138 @@
-import { useEffect, useRef, useState } from "react";
-import type { BrowserFrame, BrowserPageInfo, BrowserState } from "@pi-assistant/shared";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { sameBrowserIdentity, type BrowserFrame, type BrowserPageInfo, type BrowserState } from "@pi-assistant/shared";
 import { api, base } from "./api";
+import { createBrowserFrameState, decodeBrowserFrame, drawBrowserFrame } from "./browser-frame";
+import { createBrowserWheel } from "./browser-wheel";
 
-/** 查看连接生命周期与业务 Page 分离；断线不交还控制权，不重放输入。 */
-export function useBrowserView(agentId: string, pageId: string | null, visible: boolean, canvas: React.RefObject<HTMLCanvasElement | null>, selectionRequest = 0) {
+type Lane = ReturnType<typeof createBrowserWheel>;
+type Connection = {
+	lane: Lane;
+	send(type: string, page: BrowserPageInfo, extra: Record<string, unknown>): Promise<void>;
+	observe(state: BrowserState): void;
+};
+
+/** 查看连接与 Page 分离；输入共享一条串行通道；绘制后立即 ACK，复用服务端同表面确认滑窗。 */
+export function useBrowserView(agentId: string, pageId: string | null, visible: boolean, canvas: React.RefObject<HTMLCanvasElement | null>, selectionRequest = 0, observedState: BrowserState | null = null) {
 	const [connected, setConnected] = useState(false), [error, setError] = useState("");
 	const [state, setState] = useState<BrowserState | null>(null), [drawn, setDrawn] = useState<BrowserFrame | null>(null);
-	const socket = useRef<WebSocket | null>(null), frame = useRef<BrowserFrame | null>(null);
-	const pending = useRef<{ id: string; resolve(): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> } | null>(null);
+	const connection = useRef<Connection | null>(null), wheelEnabled = useRef(false);
 	const [attempt, retry] = useState(0);
 	const selected = useRef(selectionRequest);
-	useEffect(() => {
+	useLayoutEffect(() => { if (observedState) connection.current?.observe(observedState); }, [observedState]);
+	useLayoutEffect(() => {
+		setConnected(false); setError(""); setDrawn(null); setState(null);
 		if (!visible || !pageId) return;
-		let live = true, ws: WebSocket | undefined, drawing = 0;
-		setConnected(false); setError(""); setDrawn(null); frame.current = null;
+		let live = true, ws: WebSocket | undefined, drawing = 0, ready = false;
+		let latestState = observedState;
+		let ackTimer: ReturnType<typeof setTimeout> | undefined;
+		const frames = createBrowserFrameState();
+		let pending: { id: string; resolve(): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> } | null = null;
+		const available = () => lane.setReady(live && ready && !!frames.drawn);
+		const invalidate = () => {
+			drawing++; frames.clear(); clearTimeout(ackTimer);
+			lane.setReady(false); lane.clear(); setDrawn(null);
+		};
+		const fail = (reason: Error) => {
+			if (!live) return;
+			ready = false; invalidate(); setConnected(false); setError(reason.message);
+			const operation = pending; pending = null;
+			if (operation) { clearTimeout(operation.timer); operation.reject(reason); }
+			if (ws) { ws.onclose = ws.onerror = null; ws.close(); }
+		};
+		const rawSend = (type: string, page: BrowserPageInfo, extra: Record<string, unknown>) => new Promise<void>((resolve, reject) => {
+			const confirmed = frames.drawn, current = latestState?.pages.find(p => p.pageId === pageId);
+			if (!live || ws?.readyState !== WebSocket.OPEN || pending || !confirmed || !sameBrowserIdentity(confirmed, page))
+				return reject(new Error("画面尚未确认或已变化，请等待当前画面"));
+			if (current && (!sameBrowserIdentity(current, page) || current.controlGeneration !== page.controlGeneration))
+				return reject(new Error("控制权已变化，旧操作已取消"));
+			if (type === "input" && (latestState?.paused || current?.control !== "user"))
+				return reject(new Error("当前不能操作网页"));
+			const id = crypto.randomUUID();
+			pending = { id, resolve, reject, timer: setTimeout(() => fail(new Error("操作结果尚未确认，连接已停止，请核实网页后再操作")), 40_000) };
+			try { ws.send(JSON.stringify({ ...page, ...extra, type, seq: confirmed.seq, requestId: id })); }
+			catch (cause) { fail(new Error(String(cause))); }
+		});
+		const lane = createBrowserWheel(
+			deltaY => {
+				const page = latestState?.pages.find(p => p.pageId === pageId);
+				return page ? rawSend("input", page, { kind: "wheel", deltaY }) : Promise.reject(new Error("网页已关闭"));
+			},
+			reason => { if (live) setError(reason.message); },
+		);
+		const observe = (next: BrowserState) => {
+			const previous = latestState?.pages.find(p => p.pageId === pageId), page = next.pages.find(p => p.pageId === pageId);
+			latestState = next;
+			if (!page || !frames.matches(page)) invalidate();
+			if (next.paused || page?.control !== "user" || (previous && previous.controlGeneration !== page?.controlGeneration)) lane.clear();
+			lane.setEnabled(wheelEnabled.current && !next.paused && page?.control === "user" && !!frames.drawn);
+		};
+		const ack = (frame: BrowserFrame) => {
+			if (!live || ws?.readyState !== WebSocket.OPEN) return;
+			// ACK 独立于输入 pending；同表面已有确认帧时保持输入可用。
+			clearTimeout(ackTimer);
+			ackTimer = setTimeout(() => fail(new Error("网页画面确认超时，请重新连接；未发出的操作已取消")), 15_000);
+			ws.send(JSON.stringify({ ...frame, data: undefined, type: "ack" }));
+		};
+		connection.current = {
+			lane, observe,
+			send: (type, page, extra) => {
+				if (!frames.drawn || !sameBrowserIdentity(frames.drawn, page)) { lane.clear(); return Promise.reject(new Error("请等待当前网页画面确认")); }
+				return lane.run(() => rawSend(type, page, extra));
+			},
+		};
 		void api<{ ticket: string }>(`/api/agents/${agentId}/browser/ticket`, { method: "POST", json: { pageId } }).then(({ ticket }) => {
 			if (!live) return;
 			const url = new URL(`${base()}/browser/ws`, location.origin); url.protocol = url.protocol === "https:" ? "wss:" : "ws:"; url.searchParams.set("ticket", ticket);
-			ws = new WebSocket(url); socket.current = ws;
+			ws = new WebSocket(url);
 			ws.onmessage = (event) => {
 				if (!live) return;
 				const message = JSON.parse(event.data);
-				if (message.type === "ready") { setConnected(true); if (selectionRequest !== selected.current) { selected.current = selectionRequest; ws?.send(JSON.stringify({ type: "select" })); } }
-				else if (message.type === "state") setState(message);
+				if (message.type === "ready") {
+					ready = true; setConnected(true); available();
+				} else if (message.type === "state") { observe(message); setState(message); }
 				else if (message.type === "frame") {
-					const version = ++drawing, incoming = message as BrowserFrame;
-					const image = new Image();
-					image.onload = () => {
-						if (!live || version !== drawing || !canvas.current || image.naturalWidth !== incoming.width || image.naturalHeight !== incoming.height) return;
-						canvas.current.width = incoming.width; canvas.current.height = incoming.height;
-						canvas.current.getContext("2d")?.drawImage(image, 0, 0);
-						frame.current = incoming; setDrawn(null);
-						ws?.send(JSON.stringify({ ...incoming, data: undefined, type: "ack" }));
-					};
-					image.onerror = () => setError("网页画面解码失败，请重新连接");
-					image.src = `data:image/jpeg;base64,${incoming.data}`;
-				} else if (message.type === "drawn") { if (frame.current?.seq === message.seq) setDrawn(frame.current); }
-				else if (message.type === "error") setError(message.error);
-				else if (message.type === "result" && pending.current && pending.current.id === message.requestId) {
-					const operation = pending.current; pending.current = null; clearTimeout(operation.timer);
-					if (message.error) operation.reject(new Error(message.error)); else operation.resolve();
+					const incoming = message as BrowserFrame;
+					if (frames.receive(incoming)) { clearTimeout(ackTimer); lane.setReady(false); lane.clear(); setDrawn(null); }
+					const version = ++drawing;
+					void decodeBrowserFrame(incoming.data).then(decoded => {
+						if (!drawBrowserFrame(canvas.current, decoded, incoming, live && version === drawing)) return;
+						frames.display(incoming); ack(incoming);
+					}).catch(reason => { if (live && version === drawing) fail(reason); });
+				} else if (message.type === "drawn") {
+					const confirmed = frames.confirm(message);
+					if (confirmed) {
+						clearTimeout(ackTimer); setDrawn(confirmed);
+						if (latestState) observe(latestState);
+						available();
+						if (ready && selectionRequest !== selected.current) {
+							selected.current = selectionRequest;
+							const page = latestState?.pages.find(p => p.pageId === pageId);
+							if (page) void lane.run(() => rawSend("select", page, {})).catch(reason => { if (live) setError(reason.message); });
+						}
+					}
+				} else if (message.type === "error") fail(new Error(message.error));
+				else if (message.type === "result" && pending && pending.id === message.requestId) {
+					const operation = pending; pending = null; clearTimeout(operation.timer);
+					if (message.error) { lane.clear(); operation.reject(new Error(message.error)); }
+					else operation.resolve();
 				}
 			};
-			ws.onclose = () => { if (live) { setConnected(false); setDrawn(null); setError("查看连接已断开，网页和控制权保持原状。请重新连接；未确认的操作不要重复提交。"); } };
-			ws.onerror = () => { if (live) setError("网页连接失败，请重新连接"); };
-		}).catch((e) => { if (live) setError(String(e.message ?? e)); });
+			ws.onclose = () => fail(new Error("查看连接已断开，网页和控制权保持原状。请重新连接；未确认的操作不要重复提交。"));
+			ws.onerror = () => fail(new Error("网页连接失败，请重新连接"));
+		}).catch(reason => { if (live) fail(reason); });
 		return () => {
-			live = false; drawing++; socket.current = null; frame.current = null; ws?.close();
-			const operation = pending.current; pending.current = null;
+			live = false; drawing++; ready = false; clearTimeout(ackTimer); connection.current = null; frames.clear();
+			lane.setReady(false); lane.clear(); ws?.close();
+			const operation = pending; pending = null;
 			if (operation) { clearTimeout(operation.timer); operation.reject(new Error("查看已关闭，操作结果未确认；请重新读取网页")); }
 		};
+		// observedState 通过 observe 更新，不因同页状态推送重建连接。
 	}, [agentId, pageId, visible, attempt, canvas, selectionRequest]);
-	const send = (type: string, page: BrowserPageInfo, extra: Record<string, unknown> = {}) => new Promise<void>((resolve, reject) => {
-		if (socket.current?.readyState !== WebSocket.OPEN || pending.current) return reject(new Error("连接未准备好或上一步仍在进行"));
-		const id = crypto.randomUUID();
-		pending.current = { id, resolve, reject, timer: setTimeout(() => { pending.current = null; socket.current?.close(); reject(new Error("操作结果尚未确认，连接已停止，请核实网页后再操作")); }, 40_000) };
-		socket.current.send(JSON.stringify({ ...page, ...extra, type, seq: frame.current?.seq, requestId: id }));
-	});
-	return { connected: connected && visible, error, state, drawn, send, reconnect: () => retry(x => x + 1) };
+	const send = useCallback((type: string, page: BrowserPageInfo, extra: Record<string, unknown> = {}) =>
+		connection.current?.send(type, page, extra) ?? Promise.reject(new Error("查看连接尚未准备好")), []);
+	// enabled 是 UI 的完整输入门槛；失权/暂停/普通操作期间同步丢弃未发滚轮。
+	const setWheelEnabled = useCallback((enabled: boolean) => { wheelEnabled.current = enabled; connection.current?.lane.setEnabled(enabled); }, []);
+	const wheel = useCallback((deltaY: number) => connection.current?.lane.wheel(deltaY), []);
+	const reconnect = useCallback(() => { connection.current?.lane.clear(); retry(x => x + 1); }, []);
+	return { connected: connected && visible, error, state, drawn: visible ? drawn : null, send, setWheelEnabled, wheel, reconnect };
 }

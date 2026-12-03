@@ -12,7 +12,7 @@ const out = join(root, "artifacts/right-workspace/browser"); mkdirSync(out, { re
 const freePort = () => new Promise(resolve => { const server = createServer().listen(0, "127.0.0.1", () => { const port = server.address().port; server.close(() => resolve(port)); }); });
 const port = await freePort(), base = `http://127.0.0.1:${port}`;
 const server = startTempServer({ root, port, run, extra: { PIA_BROWSER_TEST_DIR: run.runDir, NODE_OPTIONS: `--import tsx --import ${new URL("./fixtures/browser-workspace.mjs", import.meta.url).href}` } });
-const site = createServer((req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY", "set-cookie": "sid=temporary; Path=/" }); res.end(`<title>同页整合测试</title><style>body{font:24px sans-serif;background:#f3f8fc;color:#173550;padding:30px}input{font:24px sans-serif;width:350px;position:absolute;left:100px;top:140px}button{font:22px sans-serif}</style><h1>真实网页，同一页面</h1><label>姓名 <input id="name" aria-label="姓名"></label><p><a href="/popup" target="_blank">新窗口</a></p><form method="post"><button type="submit">提交表单</button></form><script>window.marker ||= Math.random();</script>`); });
+const site = createServer((req, res) => { setTimeout(() => { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY", "set-cookie": "sid=temporary; Path=/" }); res.end(`<title>同页整合测试</title><style>body{font:24px sans-serif;background:#f3f8fc;color:#173550;padding:30px}input{font:24px sans-serif;width:350px;position:absolute;left:100px;top:140px}button{font:22px sans-serif}</style><h1>${req.url === "/next" ? "导航后的新页面" : "真实网页，同一页面"}</h1><label>姓名 <input id="name" aria-label="姓名"></label><p><a href="/popup" target="_blank">新窗口</a></p><form method="post"><button type="submit">提交表单</button></form><div id="animation" style="position:fixed;right:10px;top:10px;width:20px;height:20px"></div><script>window.marker ||= Math.random();let n=0;setInterval(()=>{document.querySelector("#animation").style.background=++n%2?"red":"blue";},80);document.body.style.minHeight="2400px";</script>`); }, 200); });
 await new Promise(resolve => site.listen(0, "127.0.0.1", resolve));
 const siteUrl = `http://127.0.0.1:${site.address().port}`;
 const wait = async (read, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { const result = await read().catch(() => false); if (result) return result; await new Promise(resolve => setTimeout(resolve, 80)); } throw new Error("等待条件超时"); };
@@ -32,6 +32,55 @@ try {
 	browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true, env: browserEnv(run) });
 	const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: "zh-CN" });
 	appPage = page;
+	let stateReads = 0;
+	page.on("request", request => { if (request.url().includes("/browser/state")) stateReads++; });
+	await page.addInitScript(() => {
+		const perf = window.__browserPerf = { resets: 0, frames: 0, wheel: [], overlaps: 0, disabled: 0, measuring: false, closes: 0, drawn: null, wsErrors: [], lastFrame: null, decoded: [] };
+		const decode = window.createImageBitmap;
+		if (decode) window.createImageBitmap = async (...args) => {
+			const expected = perf.lastFrame;
+			const bitmap = await decode(...args);
+			perf.decoded = [...perf.decoded.slice(-7), { width: bitmap.width, height: bitmap.height, expected }];
+			return bitmap;
+		};
+		for (const key of ["width", "height"]) {
+			const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, key);
+			Object.defineProperty(HTMLCanvasElement.prototype, key, { ...descriptor, set(value) {
+				if (this.dataset.testid === "browser-canvas") perf.resets++;
+				descriptor.set.call(this, value);
+			} });
+		}
+		const NativeSocket = window.WebSocket;
+		window.WebSocket = class extends NativeSocket {
+			constructor(...args) {
+				super(...args); this.pendingIds = new Set();
+				this.addEventListener("close", () => { if (String(this.url).includes("/browser/ws")) perf.closes++; });
+				this.addEventListener("message", event => {
+					if (!String(this.url).includes("/browser/ws")) return;
+					const m = JSON.parse(event.data);
+					if (m.type === "frame") { perf.frames++; perf.lastFrame = { seq: m.seq, generation: m.generation, width: m.width, height: m.height }; }
+					if (m.type === "drawn") perf.drawn = m;
+					if (m.type === "error" || (m.type === "result" && m.error)) perf.wsErrors.push(m.error);
+					if (m.type === "result") this.pendingIds.delete(m.requestId);
+				});
+			}
+			send(data) {
+				if (String(this.url).includes("/browser/ws")) {
+					const m = JSON.parse(data);
+					if (m.requestId) {
+						if (this.pendingIds.size) perf.overlaps++;
+						this.pendingIds.add(m.requestId);
+					}
+					if (m.type === "input" && m.kind === "wheel") perf.wheel.push(m.deltaY);
+				}
+				return super.send(data);
+			}
+		};
+		new MutationObserver(records => {
+			if (!perf.measuring) return;
+			for (const r of records) if (r.target.dataset?.testid === "browser-canvas" && r.attributeName === "aria-disabled" && r.target.getAttribute("aria-disabled") === "true") perf.disabled++;
+		}).observe(document, { subtree: true, attributes: true, attributeFilter: ["aria-disabled"] });
+	});
 	page.setDefaultTimeout(12000);
 	const errors = []; page.on("pageerror", e => errors.push(e.message));
 	await page.goto(`${base}/?agent=${agent.id}`); await wait(async () => /:conversation:.+/.test(await page.getByTestId("right-workspace").getAttribute("data-scope"))); await page.getByTestId("workspace-reopen").click(); await page.getByTestId("workspace-browser-open").click(); await page.getByTestId("workspace-browser-empty").waitFor();
@@ -56,6 +105,30 @@ try {
 	const userSnap = await call(agent.id, "browser_snapshot", { screenshot: false });
 	assert.match(userSnap, /用户接管/, "UI 与工具读回同一个输入框");
 	assert.match(await call(agent.id, "browser_type", { ref, text: "禁止覆盖" }), /控制权/);
+	// 动画持续推帧：画面不清屏、工具栏不中断；WS 在线不再每 1.5 秒 HTTP 拉取。
+	const before = await page.evaluate(() => { window.__browserPerf.measuring = true; return { ...window.__browserPerf }; });
+	const readsBefore = stateReads;
+	await page.waitForTimeout(3300);
+	const after = await page.evaluate(() => ({ ...window.__browserPerf }));
+	assert.ok(after.frames - before.frames >= 5, "必须实际收到连续动画帧，不能用静止页蒙混通过");
+	assert.equal(after.resets, before.resets, "同尺寸帧不得重设 canvas 尺寸");
+	assert.equal(after.disabled, 0, "连续推帧不能闪烁禁用工具栏/画布");
+	assert.equal(stateReads, readsBefore, "WS 在线 3.3 秒内不应高频轮询");
+	await canvas.evaluate(element => {
+		for (let i = 0; i < 5; i++) element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }));
+	});
+	await wait(async () => (await page.evaluate(() => window.__browserPerf.wheel.length)) === 1);
+	assert.deepEqual(await page.evaluate(() => window.__browserPerf.wheel), [600]);
+	await page.waitForTimeout(300);
+	assert.equal(await page.getByLabel("网页地址").isEnabled(), true, "滚轮不锁工具栏");
+	assert.equal(await page.evaluate(() => window.__browserPerf.disabled), 0);
+	await canvas.evaluate(element => element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -600 })));
+	await wait(async () => (await page.evaluate(() => window.__browserPerf.wheel.length)) === 2);
+	await page.waitForTimeout(300);
+	assert.equal(await page.evaluate(() => window.__browserPerf.overlaps), 0, "普通输入与滚轮不得并发占用 WS pending");
+	await page.evaluate(() => { window.__browserPerf.measuring = false; });
+	writeFileSync(join(out, "speed-metrics.json"), JSON.stringify({ animationFrames: after.frames - before.frames, canvasResets: after.resets - before.resets, disabled: after.disabled, stateRequests: stateReads - readsBefore, wheel: await page.evaluate(() => window.__browserPerf.wheel), overlaps: await page.evaluate(() => window.__browserPerf.overlaps) }, null, 2));
+	console.log("PASS 动画连续帧不清屏/不断操、5次滚轮合并600、WS在线停止1.5秒轮询");
 	await page.screenshot({ path: join(out, "browser-user-light.png") });
 	await page.getByTestId("workspace-expand").click(); await page.getByTestId("workspace-restore").click();
 	await page.getByTestId("workspace-collapse").click(); await page.getByTestId("workspace-reopen").click();
@@ -117,7 +190,39 @@ try {
 	assert.match(await call(agent.id, "browser_navigate", { url: siteUrl }), /已暂停/);
 	await wait(async () => (await page.getByTestId("browser-control-status").innerText()).includes("已暂停"));
 	await json(`/api/agents/${agent.id}/desktop/pause`, "POST", { paused: false });
+	// 200ms 响应延迟保留旧页动画：导航在途仍须及时 ACK，不能扣留旧代际帧。
+	await page.setViewportSize({ width: 1440, height: 1000 });
+	await page.getByTestId("browser-takeover").click();
+	await wait(async () => page.getByLabel("网页地址").isEnabled());
+	const reloadBefore = await page.evaluate(() => ({ ...window.__browserPerf }));
+	const assertNewPage = async (previous) => {
+		await wait(async () => page.evaluate(generation => window.__browserPerf.drawn?.generation > generation, previous.drawn.generation));
+		await wait(async () => page.getByLabel("网页地址").isEnabled());
+		assert.match(await page.getByTestId("browser-control-status").innerText(), /已连接.*由你操作/);
+		const current = await page.evaluate(() => ({ ...window.__browserPerf }));
+		assert.equal(current.closes, previous.closes, "刷新/导航不能断开或重连 WS");
+		assert.deepEqual(current.wsErrors, previous.wsErrors, "刷新/导航不能出现服务端错误");
+		assert.equal(current.drawn.pageId, previous.drawn.pageId, "仍是同一业务 Page");
+		assert.equal(await page.getByTestId("workspace-browser-content").getByText(/查看连接已断开|画面确认超时|旧画面已失效/).count(), 0);
+		assert.ok(await canvas.evaluate(el => el.getContext("2d").getImageData(0, 0, 1, 1).data[3] > 0), "新页画布应有实际像素");
+		return current;
+	};
+	await page.getByLabel("刷新网页", { exact: true }).click();
+	const reloaded = await assertNewPage(reloadBefore);
+	await page.getByLabel("网页地址").fill(`${siteUrl}/next`);
+	await page.getByLabel("网页地址").press("Enter");
+	await assertNewPage(reloaded);
+	assert.match(await call(agent.id, "browser_snapshot", { screenshot: false }), /导航后的新页面/);
+	const nextBox = await canvas.boundingBox();
+	await canvas.click({ position: { x: 220 / 1280 * nextBox.width, y: 156 / 860 * nextBox.height } });
+	await wait(async () => page.getByLabel("输入到网页当前光标处").isEnabled());
+	await page.getByLabel("输入到网页当前光标处").fill("重载导航后继续操作");
+	await page.getByRole("button", { name: "输入", exact: true }).click();
+	await wait(async () => page.getByLabel("输入到网页当前光标处").isEnabled());
+	assert.match(await call(agent.id, "browser_snapshot", { screenshot: false }), /重载导航后继续操作/);
+	await page.screenshot({ path: join(out, "browser-after-navigation.png") });
+	console.log("PASS 动画页200ms延迟刷新/导航：同WS不断连、无错误、新代际确认及继续输入");
 	assert.deepEqual(errors, []);
 	console.log("PASS 临时服务真实工作区：工具/UI同页、接管/交还、收起/关闭/390保状态、跨源/ticket重放、全局暂停");
-} catch (e) { writeFileSync(join(out, "server-failure.log"), server.logs()); if (appPage) { await appPage.screenshot({ path: join(out, "failure.png") }); writeFileSync(join(out, "failure-text.txt"), await appPage.locator("body").innerText()); } throw e; }
+} catch (e) { writeFileSync(join(out, "server-failure.log"), server.logs()); if (appPage) { writeFileSync(join(out, "failure-metrics.json"), JSON.stringify(await appPage.evaluate(() => window.__browserPerf), null, 2)); await appPage.screenshot({ path: join(out, "failure.png") }); writeFileSync(join(out, "failure-text.txt"), await appPage.locator("body").innerText()); } throw e; }
 finally { await browser?.close(); await server.stop(); await new Promise(resolve => site.close(resolve)); cleanupTempRun(run); }
