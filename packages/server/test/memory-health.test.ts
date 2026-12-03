@@ -187,7 +187,7 @@ test("只查了记忆的一轮不自动写入；做了别的事（或没调工�
 	assert.equal(onlyMemoryLookup([say] as never), false);
 });
 
-test("记了/删了记忆的一轮只写用户原话（不写助理的「已记下」）；回合结束写入不阻塞 agent_end", async () => {
+test("记了/删了记忆的一轮只写用户原话（不写助理的「已记下」）；回合结算写入不阻塞 agent_settled", async () => {
 	const call = (name: string) => ({ role: "assistant", content: [{ type: "toolCall", name, id: name, arguments: {} }] });
 	const say = { role: "assistant", content: [{ type: "text", text: "记下了：你家猫叫豆豆" }] };
 	assert.equal(memoryWriteOnly([call("memory_remember"), say] as never), true);
@@ -201,7 +201,8 @@ test("记了/删了记忆的一轮只写用户原话（不写助理的「已记�
 	memoryExtension(host as never)({ on: (n: string, f: (e: unknown) => unknown) => void (handlers[n] = f), registerTool: () => {} } as never);
 	const turn = async (msgs: unknown[]) => {
 		await handlers.before_agent_start({ messageType: "user", prompt: "我家猫叫豆豆", systemPrompt: "" });
-		assert.equal(handlers.agent_end({ messages: msgs }), undefined, "agent_end 必须同步返回，不等写入");
+		assert.equal(handlers.agent_end({ messages: msgs }), undefined, "agent_end 只暂存结果");
+		assert.equal(handlers.agent_settled({ aborted: false }), undefined, "agent_settled 必须同步返回，不等写入");
 		await new Promise((r) => setImmediate(r));
 		await new Promise((r) => setImmediate(r));
 	};

@@ -1,3 +1,4 @@
+import { inferMemoryCategory } from "./category.ts";
 import type { ScopedItem } from "./index.ts";
 
 const segmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
@@ -19,8 +20,6 @@ export function extractRecallTerms(query: string): string[] {
 export const DEFAULT_MEMORY_BUDGET = 2200;
 export const HELPER_MEMORY_BUDGET = 1000;
 const FOOTNOTE = "未注入的记忆仍在库中，可用 memory_recall 按关键词检索。";
-const userProfile = /^(?:用户(?:本人)?(?:叫|名叫|希望被称为|住在|常住|位于|在职|的(?:称呼|名字|所在地|时区|回复风格|全局权限|沟通习惯))|(?:用户|我)(?:喜欢|偏好|希望|要求)(?:简洁|简短|详细|直接|用简体中文|用中文|用英文|先说结论)|(?:时区|称呼|所在地|回复风格)[：:])/;
-const coreUser = (i: ScopedItem) => i.meta?.core === true || (i.text.length <= 100 && userProfile.test(i.text.trim()));
 const key = (i: ScopedItem) => `${i.bank}:${i.id}`;
 
 /** All inputs have already passed the bank, conversation and task visibility checks. */
@@ -56,12 +55,14 @@ export function selectContextMemory(input: {
 		parts.push(`${prefix}\n${kept.join("\n")}`);
 	};
 	const facts = all.filter(i => i.kind === "fact" && i.status !== "draft");
-	const own = facts.filter(i => i.scope === "agent" && (i.status === "verified" || i.status === "legacy")).slice(0, 4);
-	const profile = facts.filter(i => i.scope === "user" && coreUser(i)).slice(0, 4);
-	add("关于用户与长期事实", rows([...own, ...profile]), 850, helper ? 4 : 8);
+	const core = all.filter(i => i.status !== "draft" && ["profile", "rule"].includes(inferMemoryCategory(i)))
+		.sort((a, b) => Number(b.scope === "user") - Number(a.scope === "user"));
+	const own = facts.filter(i => i.scope === "agent" && !core.includes(i)).slice(0, 4);
+	add("关于用户与长期事实", rows(core), 850, helper ? 4 : 8);
+	add("近期项目事实", rows(own), Math.min(350, Math.max(0, remaining - 900)), 3);
 	add("可能相关的较早记忆", rows(related.filter(i => i.status !== "draft")), 900, 5);
 	const drafts = all.filter(i => i.status === "draft");
-	const draftRows = parent && drafts.length ? [{ text: `- 有 ${drafts.length} 条帮手/后台草稿待核验（用 memory_review 查看，不要直接当成事实）` }] : rows(drafts.filter(i => taskId && i.taskId === taskId));
+	const draftRows = parent && drafts.length ? [{ text: `- 本次索引中有 ${drafts.length} 条帮手/后台草稿待核验（用 memory_review 查看，不要直接当成事实）` }] : rows(drafts.filter(i => taskId && i.taskId === taskId));
 	const notes = all.filter(i => i.scope !== "user" && i.kind === "note" && i.status !== "draft" && (!i.expiresAt || i.expiresAt > now));
 	const logs = all.filter(i => i.scope === "agent" && i.kind === "experience" && i.status !== "draft" && now - Date.parse(i.createdAt) < 172_800_000);
 	add("短期便签、近期日志与草稿", [...draftRows, ...rows(notes.slice(0, 3)), ...rows(logs.slice(0, 2))], 350);

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
+import { migrateMemoryCategories } from "./memory/category-schema.ts";
 
 export const db = new DatabaseSync(config.dbPath);
 db.exec(`
@@ -197,6 +198,7 @@ for (const [table, col, ddl] of [
 	const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
 	if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
 }
+migrateMemoryCategories(db);
 db.exec("CREATE INDEX IF NOT EXISTS messages_conv ON messages(conversation_id, created_at)");
 db.exec("CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id)");
 

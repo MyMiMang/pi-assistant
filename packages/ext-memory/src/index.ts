@@ -13,6 +13,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export type MemoryScope = "user" | "agent" | "conversation" | "task";
 export type MemoryKind = "fact" | "log" | "note";
+export type MemoryCategory = "profile" | "rule" | "project" | "note";
 export interface MemoryHit {
 	id: string;
 	text: string;
@@ -22,7 +23,7 @@ export interface MemoryHit {
 	status?: string;
 }
 export interface MemoryHost {
-	remember(input: { content: string; kind?: MemoryKind; scope?: MemoryScope; ttlDays?: number }): Promise<{ id: string; status?: string; async?: boolean }>;
+	remember(input: { content: string; kind?: MemoryKind; scope?: MemoryScope; category?: MemoryCategory; ttlDays?: number }): Promise<{ id: string; status?: string; async?: boolean }>;
 	recall(query: string, limit: number): Promise<MemoryHit[]>;
 	forget(id: string): Promise<boolean>;
 	/** 后端支持反思时提供 */
@@ -73,11 +74,13 @@ const line = (m: MemoryHit) => `- [${m.id}] (${m.scope}/${m.kind}${m.status === 
 export function memoryExtension(host: MemoryHost) {
 	return (pi: ExtensionAPI) => {
 		let turnPrompt = "";
-		pi.on("agent_end", (e) => {
-			const user = turnPrompt;
-			turnPrompt = "";
-			if (!host.retainTurn || !user.trim() || onlyMemoryLookup(e.messages as unknown as EndMessage[])) return;
-			const msgs = e.messages as unknown as EndMessage[];
+		let lastEndMessages: EndMessage[] | null = null;
+		pi.on("agent_end", e => { lastEndMessages = e.messages as unknown as EndMessage[]; });
+		pi.on("session_shutdown", () => { turnPrompt = ""; lastEndMessages = null; });
+		pi.on("agent_settled", e => {
+			const user = turnPrompt, msgs = lastEndMessages;
+			turnPrompt = ""; lastEndMessages = null;
+			if (e.aborted || !host.retainTurn || !user.trim() || !msgs || onlyMemoryLookup(msgs)) return;
 			const reply = finalReply(msgs);
 			if (!reply) return;
 			const assistant = memoryWriteOnly(msgs) ? "" : reply;
@@ -86,7 +89,7 @@ export function memoryExtension(host: MemoryHost) {
 			setImmediate(() => void Promise.resolve().then(() => retain({ user, assistant })).catch((err) => console.warn("[memory] retainTurn failed", err)));
 		});
 		pi.on("before_agent_start", event => {
-			turnPrompt = event.messageType === "user" ? event.prompt : "";
+			if (event.messageType === "user") { turnPrompt = event.prompt; lastEndMessages = null; }
 		});
 		pi.registerTool({
 			name: "memory_remember",
@@ -98,6 +101,7 @@ export function memoryExtension(host: MemoryHost) {
 				content: Type.String({ description: "一句完整、独立可读的陈述，例如“用户叫邓邓，在上海，喜欢简洁的回答”" }),
 				kind: Type.Optional(Type.Union([Type.Literal("fact"), Type.Literal("log"), Type.Literal("note")])),
 				scope: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("agent"), Type.Literal("conversation")])),
+				category: Type.Optional(Type.Union([Type.Literal("profile"), Type.Literal("rule"), Type.Literal("project"), Type.Literal("note")], { description: "记忆分类：profile=用户画像、rule=长期约束规则、project=项目结论、note=短期便签；可省略自动推导" })),
 				ttlDays: Type.Optional(Type.Number({ description: "便签有效天数" })),
 			}),
 			// 真实写入（非只读），但既不破坏性也不访问外部：非完全权限档位也不弹审批，完全权限照旧免审批

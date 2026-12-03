@@ -196,6 +196,30 @@ test("chat_project_done：文件找不到不结束项目；交付卡 meta 和群
 	assert.ok(files[0].fileId);
 	assert.match(await call("ca", conv, "chat_project_done", { projectId: pid, summary: "再来一次" }), /已经结束了/);
 	assert.ok(!JSON.stringify(delivery).includes("花费"), "交付卡不谈花费");
+	await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+	const { memory } = await import("../src/memory/index.ts");
+	const saved = (await memory.list("ca")).filter(i => i.origin?.evidenceRef === pid);
+	assert.equal(saved.length, 1); assert.equal(saved[0].scope, "agent"); assert.equal(saved[0].status, "verified");
+	assert.equal(saved[0].category, "project"); assert.match(saved[0].text, /summary.md/);
+});
+
+test("交付沉淀不阻塞，密码被拦截；宿主非主来源严格草稿，模型不能伪造 actor", async () => {
+	for (const actor of ["main", "subagent"] as const) {
+		const conv = createConversation("ca", "安全交付", { makeCurrent: false }).id;
+		const proj = store.proposeChatPlan({ agentId: "ca", conversationId: conv, title: "隔离项目", plan: normalizePlan(plan()) }).project;
+		store.confirmChatProject(conv, proj.id);
+		const out = await toolsOf("ca", conv, { memoryContext: { actor, taskId: actor === "subagent" ? "delivery-task" : null } })
+			.get("chat_project_done")!.execute("t", { projectId: proj.id, summary: actor === "main" ? "password: hunter2secret" : "离线交付的项目已完成核验", actor: "user" });
+		assert.match(out.content[0].text, /已结束/);
+		await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+		const { memory } = await import("../src/memory/index.ts");
+		const saved = (await memory.list("ca")).filter(i => i.origin?.evidenceRef === proj.id);
+		if (actor === "main") assert.equal(saved.length, 0);
+		else {
+			assert.equal(saved.length, 1); assert.equal(saved[0].status, "draft");
+			assert.equal(saved[0].scope, "task"); assert.equal(saved[0].origin?.actor, "subagent");
+		}
+	}
 });
 
 test("chat_project_close：归档待确认和进行中的项目，保留进度；只在成功停下进行中项目后触发回调", async () => {

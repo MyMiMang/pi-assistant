@@ -17,7 +17,8 @@ import { db, getSetting } from "../db.ts";
 import { basicMemory } from "./basic.ts";
 import { DEFAULT_MEMORY_BUDGET, HELPER_MEMORY_BUDGET, extractRecallTerms, selectContextMemory } from "./context-select.ts";
 import { hindsightMemory } from "./hindsight/provider.ts";
-import type { MemoryExport, MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
+import { inferMemoryCategory, newMemoryCategory } from "./category.ts";
+import type { MemoryCategory, MemoryExport, MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
 
 export type { MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
 export type Scope = "user" | "agent" | "conversation" | "task";
@@ -133,6 +134,7 @@ function scoped(it: MemoryItem, bank: string): ScopedItem {
 		bank,
 		scope,
 		kind,
+		category: inferMemoryCategory({ ...it, scope, kind }),
 		status: origin?.status ?? "legacy",
 		origin,
 		expiresAt: (m.expiresAt as number | undefined) ?? undefined,
@@ -158,6 +160,9 @@ export function isParentView(o?: { taskId?: string | null; parent?: boolean }) {
 }
 
 export interface RememberArgs {
+	category?: MemoryCategory;
+	/** Internal structured settlement handles provenance-scoped dedupe before writing. */
+	dedupe?: false;
 	content: string;
 	kind?: Kind | "log";
 	scope?: Scope;
@@ -273,8 +278,9 @@ export const memory = {
 			content: a.content,
 			timestamp: new Date().toISOString(),
 			// 已确认写入保持账本同文本去重；草稿不去重，避免不同任务的同文本草稿被并成一行、跨任务串位
-			dedupe: priv,
+			dedupe: priv && a.dedupe !== false,
 			meta: {
+				category: newMemoryCategory(scope, kind, a.category),
 				kind,
 				source: origin.source,
 				...(scope === "conversation" ? { conversationId } : {}),
@@ -317,6 +323,22 @@ export const memory = {
 		return (await memory.list(agentId, undefined, undefined, { parent: true })).filter((i) => i.status === "draft");
 	},
 
+	/** Small indexed slices, not the UI's paginated full ledger. Visibility stays centralized. */
+	async contextItems(agentId: string, conversationId: string | null, opts?: { taskId?: string | null; parent?: boolean }): Promise<ScopedItem[]> {
+		const p = providerFor(agentId), ctx = readCtx(conversationId, opts);
+		const chunks = await Promise.all([USER_BANK, agentBank(agentId)].map(async bank => {
+			await ready(p, bank, agentId);
+			const items = p.listContext ? (await Promise.all([
+				p.listContext(bank, { categories: ["profile", "rule"], statuses: ["verified", "legacy"], limit: 24 }),
+				p.listContext(bank, { categories: ["project"], statuses: ["verified", "legacy"], limit: 16 }),
+				p.listContext(bank, { categories: ["note"], statuses: ["verified", "legacy"], conversationId: ctx.conversationId ?? undefined, limit: 8 }),
+				bank === USER_BANK ? [] : p.listContext(bank, { statuses: ["draft"], taskId: !ctx.parent && ctx.taskId ? ctx.taskId : undefined, limit: 8 }),
+			])).flat() : (await p.list(bank, { limit: 48 })).items;
+			return items.map(item => scoped(item, bank)).filter(item => memoryVisible(item, ctx));
+		}));
+		return chunks.flat();
+	},
+
 	/** 本轮注入给模型的记忆块 */
 	async context(agentId: string, conversationId: string | null, prompt: string, budgetChars?: number, opts?: { taskId?: string | null; parent?: boolean }): Promise<string> {
 		const p = providerFor(agentId);
@@ -325,14 +347,14 @@ export const memory = {
 		const terms = extractRecallTerms(q);
 		const boot = p.capabilities.mentalModels && p.bootContext?.bind(p);
 		const [visible, related, insights] = await Promise.all([
-			memory.list(agentId, conversationId, undefined, opts),
-			terms.length ? memory.recall(agentId, conversationId, q, 20, opts) : [],
+			memory.contextItems(agentId, conversationId, opts),
+			(p.capabilities.semanticRecall ? q.trim().length >= 2 : terms.length > 0) ? memory.recall(agentId, conversationId, q, 20, opts) : [],
 			boot ? Promise.all([agentBank(agentId), USER_BANK].map(async bank => {
 				await ready(p, bank, agentId);
 				return boot(bank).catch(() => "");
 			})) : [],
 		]);
-		return selectContextMemory({ visible, related: related.filter(i => terms.some(term => i.text.toLowerCase().includes(term))),
+		return selectContextMemory({ visible, related: related.filter(i => i.status !== "draft"),
 			insights: insights.flatMap(text => text.trim().split("\n").filter(Boolean)),
 			budget: budgetChars ?? (taskId ? HELPER_MEMORY_BUDGET : DEFAULT_MEMORY_BUDGET), parent, helper: !!taskId, taskId,
 		});
@@ -348,7 +370,7 @@ export const memory = {
 		return true;
 	},
 
-	async update(agentId: string, id: string, patch: { text?: string; kind?: Kind; scope?: Scope }, conversationId?: string | null, ctx: WriteContext = {}) {
+	async update(agentId: string, id: string, patch: { text?: string; kind?: Kind; scope?: Scope; category?: MemoryCategory }, conversationId?: string | null, ctx: WriteContext = {}) {
 		const p = providerFor(agentId);
 		const hit = (await memory.list(agentId, undefined, undefined, { taskId: ctx.taskId ?? null, parent: privileged(ctx.actor) || !ctx.taskId })).find((i) => i.id === id);
 		if (!hit) return null;
@@ -360,11 +382,11 @@ export const memory = {
 		const origin: MemoryOrigin = { ...(hit.origin ?? { actor: (ctx.actor ?? "main"), assistantId: agentId, createdAt: new Date().toISOString(), source: "user", status: hit.status }), status, createdAt: hit.origin?.createdAt ?? new Date().toISOString() };
 		if (targetBank !== hit.bank || !p.update || (scope === "conversation") !== (hit.scope === "conversation")) {
 			await p.forget(hit.bank, { id });
-			const r = await memory.remember(agentId, scope === "conversation" ? (hit.conversationId ?? conversationId ?? null) : null, { content: patch.text ?? hit.text, kind, scope, source: "user", actor: ctx.actor, taskId: ctx.taskId, subagentId: ctx.subagentId });
+			const r = await memory.remember(agentId, scope === "conversation" ? (hit.conversationId ?? conversationId ?? null) : null, { content: patch.text ?? hit.text, kind, category: patch.category ?? hit.category, scope, source: "user", actor: ctx.actor, taskId: ctx.taskId, subagentId: ctx.subagentId });
 			return r.id;
 		}
 		// 保留原 meta（taskId/conversationId/expiresAt）再改，避免编辑草稿后 TTL/对话/任务标签丢失导致 Hindsight 重打 tag 时作用域漂移
-		await p.update(hit.bank, id, { text: patch.text, kind: kind as never, meta: { ...(hit.meta ?? {}), kind, origin } });
+		await p.update(hit.bank, id, { text: patch.text, kind: kind as never, meta: { ...(hit.meta ?? {}), category: patch.category ?? hit.category ?? hit.meta?.category, kind, origin } });
 		return id;
 	},
 

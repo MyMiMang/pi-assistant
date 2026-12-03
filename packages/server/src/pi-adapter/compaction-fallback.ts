@@ -33,6 +33,7 @@ export type CompactionProgress = {
 	trigger?: CompactionTrigger; errorReason?: string; summary?: string; tokensBefore?: number; canResume?: boolean; focus?: string;
 };
 type SummaryOptions = {
+	committed?: (entry: { id: string; summary: string }) => void;
 	selection?: () => AbortSignal;
 	progress?: (progress: CompactionProgress) => void;
 	usage?: (model: ModelRef, usage: AssistantMessage["usage"]) => void;
@@ -62,7 +63,10 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 	};
 	pi.on("model_select", () => { active?.abort(new Error("整理期间模型已切换，请按新选择重新整理。")); });
 	pi.on("session_shutdown", (_event, ctx) => { active?.abort(); finish("interrupted", ctx.model); });
-	pi.on("session_compact", (event, ctx) => { finish("done", ctx.model, { summary: event.compactionEntry.summary.slice(0, 4000) }); });
+	pi.on("session_compact", (event, ctx) => {
+		finish("done", ctx.model, { summary: event.compactionEntry.summary.slice(0, 4000) });
+		try { options.committed?.(event.compactionEntry); } catch { console.warn("[memory] 整理沉淀通知失败"); }
+	});
 	pi.on("session_compact_failed", (event, ctx) => {
 		const slot = manual.get(ctx.sessionManager.getSessionId());
 		if (finish(event.aborted ? "interrupted" : "error", ctx.model, { errorReason: event.errorMessage })) {

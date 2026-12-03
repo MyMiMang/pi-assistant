@@ -321,13 +321,17 @@ export const MANAGER_WAKE_RULE = "被叫醒看看板时（唤醒原因会写明�
  * 项目交付时写进管理者长期记忆的内容（决策 0022 第 2 步）：只用用户本人在这个项目期间的原话（可信来源）+ 交付摘要。
  * 没有用户原话就不写（交付摘要单独不值得记成「用户说过」）。原话取末尾，最近的话最相关。
  */
+export function deliverySummary(o: { title: string; summary: string; files: string[]; notDone: string }): string {
+	return `项目「${o.title}」已交付。做成了：${o.summary}${o.files.length ? `；文件：${o.files.join("、")}` : ""}${o.notDone ? `；还没做的：${o.notDone}` : ""}`;
+}
+
 export function deliveryMemory(o: { room: string; title: string; said: string[]; summary: string; files: string[]; notDone: string }): { user: string; assistant: string } | null {
 	const said = o.said.map((s) => s.trim()).filter(Boolean);
 	if (!said.length) return null;
 	const lines = said.map((s) => `- ${s.replace(/\s+/g, " ").slice(0, 600)}`).join("\n");
 	return {
 		user: `群「${o.room}」里项目「${o.title}」期间，用户说过的话：\n${lines.length > 3500 ? lines.slice(-3500) : lines}`,
-		assistant: `项目「${o.title}」已交付。做成了：${o.summary}${o.files.length ? `；文件：${o.files.join("、")}` : ""}${o.notDone ? `；还没做的：${o.notDone}` : ""}`,
+		assistant: deliverySummary(o),
 	};
 }
 

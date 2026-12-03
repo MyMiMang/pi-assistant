@@ -20,8 +20,8 @@ test("跨项目事实不常驻；话题召回、短期和草稿视角分别筛�
  const agent="recall-context", conv="context-main";
  await memory.remember(agent,conv,{scope:"user",content:"用户叫米米"});
  await memory.remember(agent,conv,{scope:"agent",content:"本助理约定核对原档"});
- const topic=await memory.remember("other-agent",null,{scope:"user",content:"画布项目采用淡紫色主题，与旧稿区分"});
- await memory.remember("other-agent",null,{scope:"user",content:"电影项目用片场白纸风格"});
+ const topic=await memory.remember("other-agent",null,{scope:"user",category:"project",content:"画布项目采用淡紫色主题，与旧稿区分"});
+ await memory.remember("other-agent",null,{scope:"user",category:"project",content:"电影项目用片场白纸风格"});
  await memory.remember(agent,conv,{scope:"conversation",kind:"note",content:"今天先暂停验收"});
  await memory.remember(agent,conv,{scope:"task",actor:"subagent",taskId:"one",content:"本任务草稿可读"});
  await memory.remember(agent,conv,{scope:"task",actor:"subagent",taskId:"other",content:"另一任务草稿不串位"});

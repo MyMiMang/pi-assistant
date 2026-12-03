@@ -6,12 +6,14 @@
  *  - bootContext：kind=fact 的条目（资料/偏好），按更新时间倒序
  */
 import { db, uid } from "../db.ts";
+import { inferMemoryCategory } from "./category.ts";
 import { extractRecallTerms } from "./context-select.ts";
 import type { BankId, MemoryExport, MemoryItem, MemoryProvider, RememberInput } from "./types.ts";
 
-type Row = { id: string; bank: string; text: string; kind: string | null; document_id: string | null; created_at: string; occurred_at: string | null; source_json: string | null; meta_json: string | null };
+type Row = { category: MemoryItem["category"] | null; id: string; bank: string; text: string; kind: string | null; document_id: string | null; created_at: string; occurred_at: string | null; source_json: string | null; meta_json: string | null };
 const toItem = (r: Row, score?: number): MemoryItem => ({
 	id: r.id,
+	category: r.category ?? undefined,
 	text: r.text,
 	kind: (r.kind ?? undefined) as MemoryItem["kind"],
 	createdAt: r.created_at,
@@ -34,7 +36,7 @@ const get = (bank: string, id: string) => db.prepare("SELECT * FROM memory_items
 export const basicMemory: MemoryProvider = {
 	id: "basic",
 	name: "基础记忆（本机 SQLite）",
-	capabilities: { reflect: false, mentalModels: false, temporal: false, graph: false, exportImport: true, mcpEndpoint: false },
+	capabilities: { semanticRecall: false, reflect: false, mentalModels: false, temporal: false, graph: false, exportImport: true, mcpEndpoint: false },
 
 	async init() {},
 	async health() {
@@ -47,15 +49,16 @@ export const basicMemory: MemoryProvider = {
 	async remember(bank: BankId, input: RememberInput) {
 		const text = input.content.trim();
 		if (!text) throw new Error("记忆内容不能为空");
-		const meta = input.meta ?? {};
+		const category = inferMemoryCategory({ bank, text, meta: input.meta, kind: String(input.meta?.kind ?? "fact") });
+		const meta: Record<string, unknown> = { ...input.meta, category };
 		const dup = input.dedupe === false ? undefined : (db.prepare("SELECT id FROM memory_items WHERE bank = ? AND text = ?").get(bank, text) as { id: string } | undefined);
 		if (dup) {
-			db.prepare("UPDATE memory_items SET meta_json = ?, created_at = ? WHERE id = ?").run(JSON.stringify(meta), iso(), dup.id);
+			db.prepare("UPDATE memory_items SET meta_json = ?, category = ?, created_at = ? WHERE id = ?").run(JSON.stringify(meta), category, iso(), dup.id);
 			return { ids: [dup.id] };
 		}
 		const id = uid("mem");
 		const kind = (meta.kind as string | undefined) ?? "fact";
-		db.prepare("INSERT INTO memory_items(id, bank, text, kind, document_id, created_at, occurred_at, source_json, meta_json) VALUES(?,?,?,?,?,?,?,?,?)").run(
+		db.prepare("INSERT INTO memory_items(id, bank, text, kind, document_id, created_at, occurred_at, source_json, meta_json, category) VALUES(?,?,?,?,?,?,?,?,?,?)").run(
 			id,
 			bank,
 			text,
@@ -65,6 +68,7 @@ export const basicMemory: MemoryProvider = {
 			input.timestamp ?? null,
 			input.context ? JSON.stringify({ context: input.context }) : null,
 			JSON.stringify(meta),
+			category,
 		);
 		index(id, bank, text);
 		return { ids: [id] };
@@ -104,6 +108,29 @@ export const basicMemory: MemoryProvider = {
 			.slice(0, limit);
 	},
 
+	async listContext(bank, opts) {
+		const conditions = ["bank = ?"], values: (string | number)[] = [bank];
+		for (const [field, list] of [["category", opts.categories], ["kind", opts.kinds]] as const) {
+			if (!list?.length) continue;
+			conditions.push(`${field} IN (${list.map(() => "?").join(",")})`); values.push(...list);
+		}
+		if (opts.taskId !== undefined) {
+			conditions.push("COALESCE(json_extract(meta_json, '$.taskId'), json_extract(meta_json, '$.origin.taskId')) = ?");
+			values.push(opts.taskId);
+		}
+		if (opts.conversationId !== undefined) {
+			conditions.push("(json_extract(meta_json, '$.conversationId') IS NULL OR json_extract(meta_json, '$.conversationId') = ?)");
+			values.push(opts.conversationId);
+		}
+		if (opts.statuses?.length) {
+			conditions.push(`COALESCE(json_extract(meta_json, '$.origin.status'), 'legacy') IN (${opts.statuses.map(() => "?").join(",")})`);
+			values.push(...opts.statuses);
+		}
+		conditions.push("(json_extract(meta_json, '$.expiresAt') IS NULL OR json_extract(meta_json, '$.expiresAt') > ?)");
+		values.push(Date.now(), Math.max(0, Math.min(100, opts.limit)));
+		return (db.prepare(`SELECT * FROM memory_items INDEXED BY memory_items_bank_cat WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC LIMIT ?`).all(...values) as Row[]).map(r => toItem(r));
+	},
+
 	async list(bank, opts = {}) {
 		const limit = Math.min(opts.limit ?? 200, 1000);
 		const offset = Number(opts.cursor ?? 0) || 0;
@@ -138,7 +165,7 @@ export const basicMemory: MemoryProvider = {
 		return { format: "pi-assistant-memory/1", bank, profile: profile ? JSON.parse(profile.profile_json) : undefined, items: rows.map((r) => ({ ...toItem(r), documentId: r.document_id ?? undefined })) } satisfies MemoryExport;
 	},
 	async import(bank, data) {
-		for (const it of data.items) await this.remember(bank, { content: it.text, timestamp: it.occurredAt, documentId: it.documentId, meta: { ...(it.meta ?? {}), kind: it.kind ?? (it.meta?.kind as string) ?? "fact" } });
+		for (const it of data.items) await this.remember(bank, { content: it.text, timestamp: it.occurredAt, documentId: it.documentId, meta: { ...(it.meta ?? {}), category: inferMemoryCategory({ ...it, bank }), kind: it.kind ?? (it.meta?.kind as string) ?? "fact" } });
 	},
 
 	async update(bank, id, patch) {
@@ -147,7 +174,8 @@ export const basicMemory: MemoryProvider = {
 		const text = patch.text?.trim() || cur.text;
 		const meta = { ...(cur.meta_json ? JSON.parse(cur.meta_json) : {}), ...(patch.meta ?? {}) };
 		const kind = patch.kind ?? (meta.kind as string) ?? cur.kind;
-		db.prepare("UPDATE memory_items SET text = ?, kind = ?, meta_json = ? WHERE id = ?").run(text, kind, JSON.stringify({ ...meta, kind }), id);
+		const category = inferMemoryCategory({ bank, text, kind, meta });
+		db.prepare("UPDATE memory_items SET text = ?, kind = ?, meta_json = ?, category = ? WHERE id = ?").run(text, kind, JSON.stringify({ ...meta, kind, category }), category, id);
 		index(id, bank, text);
 		return toItem(get(bank, id)!);
 	},

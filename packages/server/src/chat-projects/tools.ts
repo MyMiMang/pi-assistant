@@ -4,6 +4,10 @@
  * 和群聊 room_plan / room_project_start / room_project_done 同一套方案和交付卡，只是执行者是助理自己和它的帮手。
  */
 import { Type } from "typebox";
+import { basename } from "node:path";
+import { deliverySummary } from "../rooms/logic.ts";
+import { scheduleSettlement } from "../memory/settlement.ts";
+import type { WriteContext } from "../memory/index.ts";
 import { fileInfo } from "../files.ts";
 import { hostFileAccess } from "../host-control.ts";
 import { resolveFileRefs } from "../rooms/file-refs.ts";
@@ -17,7 +21,7 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], de
 type Pi = { registerTool: (t: unknown) => void };
 const errText = (e: unknown) => (e instanceof Error ? (e.message === "not_found" ? "项目不存在。" : e.message) : String(e));
 
-export function chatProjectTools(agentId: string, conversationId: string | null, opts?: { isDelegatedTurn?: () => boolean }) {
+export function chatProjectTools(agentId: string, conversationId: string | null, opts?: { isDelegatedTurn?: () => boolean; memoryContext?: WriteContext }) {
 	return (pi: Pi) => {
 		if (!conversationId || !isChatConversation(conversationId)) return;
 		const mine = (projectId: string) => {
@@ -129,6 +133,7 @@ export function chatProjectTools(agentId: string, conversationId: string | null,
 				if (missing.length) return text(`没有结束项目：找不到这些文件：${missing.join("、")}（写你工作区里的路径）。`);
 				try {
 					finishChatProject(conversationId, proj.id, summary, { files: files.map(fileInfo), howToUse: String(p.howToUse ?? "").trim().slice(0, 1000), notDone: String(p.notDone ?? "").trim().slice(0, 1000) });
+					scheduleSettlement({ ...opts?.memoryContext, agentId, conversationId, actor: opts?.memoryContext?.actor ?? "main" }, proj.id, deliverySummary({ title: proj.title, summary, files: (p.deliverables ?? []).map(f => basename(f)), notDone: String(p.notDone ?? "").trim().slice(0, 1000) }));
 					return text(`项目「${proj.title}」已结束，交付卡已发给用户。`);
 				} catch (e) {
 					return text(errText(e));

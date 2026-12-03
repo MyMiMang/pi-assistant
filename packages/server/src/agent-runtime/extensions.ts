@@ -296,11 +296,11 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	];
 	exts.push({ name: "pia-compaction", factory: boundedCompaction({
 		selection: () => compactionModelSignal(agentId, conversationId, false),
-		...compactionEffects(agentId, conversationId, taskId, opts.subagentId),
+		...compactionEffects(agentId, conversationId, memTaskId, opts.subagentId, memActor),
 	}) });
 	if (roomHooks) exts.push(...(roomHooks.extensions(agentId, conversationId, taskId) as never[]));
 	// 单聊的「大事走方案」工具：只给用户可见单聊的主会话（群会话 / 帮手 / 后台任务不挂，工具内部再按对话判断一次）
-	if (!taskId && !opts.subagentId && opts.actor !== "group") exts.push({ name: "pia-chat-project", factory: chatProjectTools(agentId, conversationId, { isDelegatedTurn: () => runtime(agentId, conversationId).isDelegatedTurn() }) as never });
+	if (!taskId && !opts.subagentId && opts.actor !== "group") exts.push({ name: "pia-chat-project", factory: chatProjectTools(agentId, conversationId, { isDelegatedTurn: () => runtime(agentId, conversationId).isDelegatedTurn(), memoryContext: { actor: memActor, taskId: memTaskId, subagentId: opts.subagentId } }) as never });
 	/** 请用户接管：截图进聊天 + 推送到手机，等用户点“已完成” */
 	const handoff = async (reason: string, png: Buffer, where: string) => {
 		const dir = join(workspace, ".screens");

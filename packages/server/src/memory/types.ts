@@ -3,8 +3,10 @@
  * 记忆库（bank）规则：每个助理 `agent_<agentId>`；所有助理共享的“关于用户”的事实放在 `user`。
  */
 export type BankId = string;
+export type MemoryCategory = "profile" | "rule" | "project" | "note";
 
 export interface MemoryItem {
+	category?: MemoryCategory;
 	id: string;
 	text: string;
 	kind?: "fact" | "experience" | "observation" | "opinion" | "note";
@@ -16,6 +18,7 @@ export interface MemoryItem {
 }
 
 export interface MemoryCapabilities {
+	semanticRecall?: boolean;
 	reflect: boolean;
 	mentalModels: boolean;
 	temporal: boolean;
@@ -68,6 +71,7 @@ export interface MemoryProvider {
 	remember(bank: BankId, input: RememberInput): Promise<{ ids?: string[]; async?: boolean }>;
 	recall(bank: BankId, query: string, opts?: { tokenBudget?: number; limit?: number; timeRange?: [string, string] }): Promise<MemoryItem[]>;
 	reflect?(bank: BankId, query: string, scope: ReflectScope): Promise<{ answer: string; citations?: MemoryItem[] }>;
+	listContext?(bank: BankId, opts: { categories?: MemoryCategory[]; kinds?: string[]; statuses?: string[]; taskId?: string; conversationId?: string; limit: number }): Promise<MemoryItem[]>;
 	list(bank: BankId, opts?: { cursor?: string; limit?: number; q?: string }): Promise<{ items: MemoryItem[]; cursor?: string }>;
 	forget(bank: BankId, target: { id?: string; documentId?: string; all?: boolean }): Promise<void>;
 	/** 每轮结束自动写入这一轮对话（让后端自己抽取事实）；没有实现的后端不自动写 */

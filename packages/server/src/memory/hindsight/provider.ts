@@ -200,7 +200,7 @@ export async function probeRecall(query = "用户的偏好和习惯") {
 export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 	id: "hindsight",
 	name: "高级记忆（Hindsight）",
-	capabilities: { reflect: true, mentalModels: true, temporal: true, graph: true, exportImport: true, mcpEndpoint: false },
+	capabilities: { semanticRecall: true, reflect: true, mentalModels: true, temporal: true, graph: true, exportImport: true, mcpEndpoint: false },
 
 	async init() {
 		void sidecar.ensure();
@@ -273,6 +273,7 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 			.catch((e: unknown) => recordHealth("model", { ok: false, error: `自动写入对话失败：${e instanceof Error ? e.message : e}` }));
 	},
 
+	listContext: (bank, opts) => basicMemory.listContext!(bank, opts),
 	list: (bank, opts) => basicMemory.list(bank, opts),
 
 	async forget(bank, target) {

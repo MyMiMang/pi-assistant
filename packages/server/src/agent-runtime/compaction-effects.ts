@@ -1,11 +1,14 @@
 import { insertMessage, updateMessage, toMessage, type MessageRow } from "../messages.ts";
 import { db } from "../db.ts";
+import { compactionMemory, scheduleSettlement } from "../memory/settlement.ts";
+import type { MemoryActor } from "../memory/index.ts";
 import { recordUsage } from "../usage/index.ts";
 import type { boundedCompaction } from "../pi-adapter/compaction-fallback.ts";
 
-export function compactionEffects(agentId: string, conversationId: string | null, taskId: string | null, subagentId?: string): Pick<NonNullable<Parameters<typeof boundedCompaction>[0]>, "usage" | "progress"> {
+export function compactionEffects(agentId: string, conversationId: string | null, taskId: string | null, subagentId?: string, actor: MemoryActor = subagentId ? "subagent" : taskId ? "background" : "main"): Pick<NonNullable<Parameters<typeof boundedCompaction>[0]>, "usage" | "progress" | "committed"> {
 	let latest: { operationId: string; messageId: string; terminal: boolean } | undefined;
 	return {
+		committed: entry => scheduleSettlement({ agentId, conversationId, taskId, subagentId, actor }, entry.id, compactionMemory(entry.summary)),
 		progress: progress => {
 			let current = latest?.operationId === progress.operationId ? latest : undefined;
 			if (!current) {

@@ -181,6 +181,9 @@
 | `local-asr/` | 本地语音识别（可选模块，用户显式安装）：目录、下载、运行、流式 |
 | `voice/` | 语音识别来源与接口 |
 | `memory/` | 记忆：basic（SQLite + FTS）、context-select（中文分词与分层回合配额）、index（选择后端）、types、`hindsight/`（sidecar 安装启动、provider 账本与同步队列、settings 三模型） |
+| `memory/category.ts`、`category-schema.ts` | 记忆分类规范化、旧账本幂等增列/回填与 bank-category 索引；basic/Hindsight 共用有界 listContext |
+| `memory/settlement.ts` | 交付与正式整理纯结构化沉淀，复用来源分层与密钥护栏、按来源去重，不额外调用模型 |
+| `test/memory-category.test.ts`、`memory-settled.test.ts`、`memory-settlement.test.ts` | 语义召回、分类常驻与索引、重试终态留存和交付/整理分层离线回归 |
 | `memory/hindsight/model-filter.ts` | 记忆候选纯生图过滤、显式已选项保留；自动选择复用过滤，不沿用已选豁免 |
 | `test/memory-model-filter.test.ts`、`test/model-settings-backend.test.ts` | 记忆候选、自动选择、渠道快照复用与登出广播的离线回归 |
 | `memory/hindsight/sidecar.ts` | hindsightEnvHash / hindsightEnvInstalled：按当前包哈希统一核验安装与下载完成状态 |
