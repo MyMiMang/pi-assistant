@@ -741,7 +741,10 @@ await step("高级记忆（Hindsight）：设置三个模型 → 连接（假的
 		await panel.getByPlaceholder("https://hindsight.example.com").fill(`http://127.0.0.1:${port}`);
 		await panel.getByPlaceholder("API Key").first().fill("hs-e2e-key");
 		await panel.getByTestId("hs-rr-off").click();
-		await panel.getByLabel("记忆用模型").selectOption("mock/echo");
+		await panel.getByLabel("记忆用模型").click();
+		const hsMenu = p.getByTestId("hs-llm-picker-menu");
+		await hsMenu.getByTestId("hs-llm-picker-search").fill("echo");
+		await hsMenu.locator('[data-testid="hs-llm-picker-option"][data-model="mock/echo"]').click();
 		await panel.getByRole("button", { name: "测试", exact: true }).click();
 		await panel.getByText(/mock\/echo 可用（真实召回跳过）/).waitFor();
 		await panel.getByRole("button", { name: "保存", exact: true }).click();
