@@ -13,7 +13,7 @@ export function resumableCompactionScenario({ oversized = false } = {}) {
 			if (oversized && input.includes("<conversation>")) {
 				assert.ok(!sources.has(input), "已生成段落不能重复发送原历史"); sources.add(input);
 			}
-			if (oversized && ++calls === 1) return "已生成摘要标记；项目代号青竹；停止部署；a.ts 待验收。" + "合成事实\n".repeat(800);
+			if (oversized && ++calls === 1) return "已生成摘要标记；项目代号青竹；停止部署；a.ts 待验收。" + "合成事实\n".repeat(1500);
 			if (!oversized) calls++;
 			if (oversized && calls <= 3) {
 				assert.match(input, /<summary-to-shorten>/); assert.match(input, /已生成摘要标记/);

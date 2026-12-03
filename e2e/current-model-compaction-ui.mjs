@@ -43,7 +43,7 @@ try {
 	codex = await startMockCodex(body => {
 		const input = JSON.stringify(body.input);
 		if (input.includes("<conversation>") || input.includes("<summary-to-shorten>")) {
-			assert.equal(body.max_output_tokens, 1024, "Pi 1.7.0 Codex 摘要编码携带指定输出上限");
+			assert.equal(body.max_output_tokens, 2048, "Pi 1.7.0 Codex 摘要编码携带指定输出上限");
 			assert.ok(!body.tools?.length);
 			assert.doesNotMatch(input, /file-index-\d+/, "文件清单不能再次消耗摘要请求");
 			if (resume) return resume.summary(input);
@@ -69,7 +69,7 @@ try {
 	const cid = agent.conversation_id;
 	const agentNow = async () => (await j("/api/agents")).find(a => a.id === agent.id);
 	for (let i = 0; i < (resume ? 8 : 4); i++) {
-		await j(`/api/agents/${agent.id}/messages`, "POST", { text: `第${i}段：项目代号青竹；停止部署；a.ts 已修改。` + "中".repeat(18_000), conversationId: cid });
+		await j(`/api/agents/${agent.id}/messages`, "POST", { text: `第${i}段：项目代号青竹；停止部署；a.ts 已修改。` + Array.from({ length: 1800 }, (_, k) => `段落${i}-${k}中文细节。`).join(""), conversationId: cid });
 		await wait(async () => (await agentNow()).status === "idle", `假反重力第${i}轮完成`);
 	}
 	if (!resume) {
@@ -115,7 +115,7 @@ try {
 		const summaries = codex.seen.filter(r => JSON.stringify(r.input).includes("<conversation>"));
 		assert.ok(summaries.length >= 2);
 		assert.ok(summaries.every(r => r.model === "gpt-6-astra"));
-		assert.match(JSON.stringify(summaries[1].input), /已整理：项目代号青竹/);
+		assert.match(JSON.stringify(summaries.at(-1).input), /已整理：项目代号青竹/);
 		await server.stop();
 		const persisted = readFileSync(sessionFile);
 		assert.ok(persisted.subarray(0, beforeFileIndex.length).equals(beforeFileIndex), "整理不能重写原始档案");

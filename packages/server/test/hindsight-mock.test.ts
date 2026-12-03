@@ -2,8 +2,10 @@ process.env.PIA_MOCK = "1";
 await import("./setup.ts");
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hindsightReply } from "../src/pi-adapter/mock-provider.ts";
-import { toChatRequest, LlmProxy } from "../src/llm-proxy.ts";
+// 必须在设置 Mock 环境后加载，避免静态依赖提前冻结 config.mock。
+const { hindsightReply } = await import("../src/pi-adapter/mock-provider.ts");
+const { toChatRequest, LlmProxy } = await import("../src/llm-proxy.ts");
+assert.equal((await import("../src/config.ts")).config.mock, true);
 const modelsMod = await import("../src/models.ts");
 await modelsMod.initModels();
 
