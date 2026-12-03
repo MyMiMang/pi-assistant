@@ -102,6 +102,13 @@ async function doEnsureRemoteBank(bank: string) {
 	enqueueAll(bank);
 }
 
+/** SDK 1.3 的删除 404 可能只有普通 Error 消息；仅文档不存在视作幂等成功。 */
+export function isDocumentNotFound(error: unknown): boolean {
+	const e = error as { statusCode?: unknown; status?: unknown; response?: { status?: unknown } } | null;
+	if (e?.statusCode === 404 || e?.status === 404 || e?.response?.status === 404) return true;
+	return /\bDocument not found\b/i.test(error instanceof Error ? error.message : String(error));
+}
+
 let flushing: Promise<void> | null = null;
 /** 处理同步队列（按顺序；遇到失败就停下，等下次） */
 export function flush(): Promise<void> {
@@ -117,7 +124,7 @@ export function flush(): Promise<void> {
 					db.prepare("DELETE FROM hindsight_banks WHERE bank = ?").run(job.bank);
 				} else {
 					await ensureRemoteBank(job.bank);
-					if (job.op === "delete") await c.deleteDocument(job.bank, job.item_id!).catch((e: { statusCode?: number }) => (e?.statusCode === 404 ? undefined : Promise.reject(e)));
+					if (job.op === "delete") await c.deleteDocument(job.bank, job.item_id!).catch((e: unknown) => (isDocumentNotFound(e) ? undefined : Promise.reject(e)));
 					else {
 						const r = row(job.item_id!);
 						if (r && r.bank === job.bank) {

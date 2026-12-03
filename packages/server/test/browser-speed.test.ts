@@ -2,23 +2,63 @@ import "./setup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EventEmitter } from "node:events";
-import { BrowserFrameStream } from "../src/browser-frames.ts";
+import { BrowserFrameStream, jpegDimensions } from "../src/browser-frames.ts";
 import { BrowserPages, type RegisteredBrowserPage } from "../src/browser-pages.ts";
 import type { BrowserFrame } from "@pi-assistant/shared";
 
 const tick = () => new Promise<void>(r => setImmediate(r));
+function jpeg(w:number,h:number,marker=0xc0) {
+ const b=Buffer.from([0xff,0xd8,0xff,marker,0,11,8,0,0,0,0,1,1,0x11,0,0xff,0xd9]);
+ b.writeUInt16BE(h,7); b.writeUInt16BE(w,9); return b.toString("base64");
+}
 function fixture() {
- const cdp = new EventEmitter() as EventEmitter & { send: (name: string) => Promise<any>; detach: () => Promise<void> };
- let metrics = 0, width = 1280, height = 860;
- cdp.send = async name => { if (name === "Page.getLayoutMetrics") { metrics++; return { cssLayoutViewport: { clientWidth: width, clientHeight: height } }; } };
- cdp.detach = async () => {};
+ let cdp = new EventEmitter() as EventEmitter & { send: (name: string) => Promise<any>; detach: () => Promise<void> };
+ let metrics = 0, width = 1280, height = 860, created=0, detached=0, fail=false, starts=0;
+ const create=()=>{
+  cdp=new EventEmitter() as typeof cdp;
+  cdp.send = async name => {
+   if(name==="Emulation.setVisibleSize"&&fail){fail=false;throw Error("target changed");}
+   if(name==="Page.startScreencast")starts++;
+   if (name === "Page.getLayoutMetrics") { metrics++; return { cssLayoutViewport: { clientWidth: width, clientHeight: height } }; }
+  };
+  cdp.detach=async()=>{detached++;}; created++; return cdp;
+ };
  const page = new EventEmitter() as any, main = {};
- page.mainFrame = () => main; page.context = () => ({ newCDPSession: async () => cdp });
+ page.mainFrame = () => main; page.context = () => ({ newCDPSession: async () => create() });
  const record = { page, identity: { runtimeId: "r", contextId: "c", pageId: "p", generation: 1 } } as RegisteredBrowserPage;
  const stream = new BrowserFrameStream(record);
- const emit = (w = width, h = height) => cdp.emit("Page.screencastFrame", { sessionId: 1, data: "jpeg", metadata: { deviceWidth: w, deviceHeight: h, offsetTop: 0, pageScaleFactor: 1 } });
- return { stream, record, cdp, page, main, emit, metrics: () => metrics, dimensions: (w: number,h: number) => { width=w; height=h; } };
+ const emit = (w = width, h = height, pixels = jpeg(w,h)) => cdp.emit("Page.screencastFrame", { sessionId: 1, data: pixels, metadata: { deviceWidth: w, deviceHeight: h, offsetTop: 0, pageScaleFactor: 1 } });
+ return { stream, record, get cdp(){return cdp;}, created:()=>created, detached:()=>detached, starts:()=>starts, fail:()=>{fail=true;}, page, main, emit, metrics: () => metrics, dimensions: (w: number,h: number) => { width=w; height=h; } };
 }
+test("JPEG SOF0/SOF2与APP/填充段解析，截断或非法段拒绝",()=>{
+ for(const marker of [0xc0,0xc2]){
+  const b=Buffer.from(jpeg(1280,860,marker),"base64");
+  assert.deepEqual(jpegDimensions(b.toString("base64")),{width:1280,height:860});
+  const prefixed=Buffer.concat([b.subarray(0,2),Buffer.from([0xff,0xe1,0,8,69,120,105,102,0,0,0xff,0xff,0x01]),b.subarray(2)]);
+  assert.deepEqual(jpegDimensions(prefixed.toString("base64")),{width:1280,height:860});
+  for(let i=0;i<15;i++)assert.equal(jpegDimensions(b.subarray(0,i).toString("base64")),null);
+ }
+ for(const bytes of [[0xff,0xd8,0xff,0xe0,0,1],[0xff,0xd8,0xff,0xda],[0xff,0xd8,0xff,0xd9],[0xff,0xd8,0xff,0xc4,0,2]])assert.equal(jpegDimensions(Buffer.from(bytes).toString("base64")),null);
+ assert.equal(jpegDimensions("not jpeg"),null);
+});
+test("真实像素错配丢弃；导航复用单监听，失败才重建，静态页补帧有界",async()=>{
+ const f=fixture(),frames:BrowserFrame[]=[],id=await f.stream.subscribe(x=>frames.push(x));
+ try{
+  f.emit(1280,860,jpeg(1280,773)); assert.equal(frames.length,0);
+  await new Promise(r=>setTimeout(r,110)); assert.equal(f.starts(),2);
+  f.emit(); const frame=frames.at(-1)!;
+  assert.equal(f.stream.ack(id,frame,frame.seq,frame.width,frame.height),true);
+  for(let i=0;i<3;i++){f.record.identity.generation++;f.page.emit("framenavigated",f.main);await tick();}
+  assert.equal(f.created(),1);assert.equal(f.detached(),0);
+  assert.equal(f.cdp.listenerCount("Page.screencastFrame"),1);assert.equal(f.cdp.listenerCount("Page.frameResized"),1);
+  f.fail();f.page.emit("framenavigated",f.main);await tick();
+  assert.equal(f.created(),2);assert.equal(f.detached(),1);
+  const starts=f.starts();
+  for(let i=0;i<4;i++){f.emit(1280,860,jpeg(1280,773));await new Promise(r=>setTimeout(r,110));}
+  assert.equal(f.starts(),starts+2,"同一serial最多补两次");
+  f.emit();const next=frames.at(-1)!;assert.equal(f.stream.ack(id,next,next.seq,next.width,next.height),true);
+ }finally{await f.stream.dispose();}
+});
 test("已确认同尺寸帧仅保留最近8帧，未ACK/尺寸错误/导航/代际及断线拒绝", async () => {
  const f = fixture(), frames: BrowserFrame[] = [], id = await f.stream.subscribe(x => frames.push(x));
  try {
@@ -38,6 +78,28 @@ test("已确认同尺寸帧仅保留最近8帧，未ACK/尺寸错误/导航/代�
   f.dimensions(1000,700); await f.stream.resize(1000,700);
   assert.throws(() => f.stream.check(id,nav,nav.seq), /尚未确认/);
   f.stream.unsubscribe(id); assert.throws(() => f.stream.check(id,nav,nav.seq), /尚未确认/);
+ } finally { await f.stream.dispose(); }
+});
+test("导航旧ACK静默忽略，不释放新帧背压；跨页和匹配帧尺寸篡改仍拒绝", async () => {
+ const f=fixture(), frames:BrowserFrame[]=[], id=await f.stream.subscribe(x=>frames.push(x));
+ try {
+  f.emit(); const old=frames.at(-1)!;
+  f.record.identity.generation++; f.page.emit("framenavigated",f.main);
+  assert.equal(f.stream.ack(id,old,old.seq,old.width,old.height),false);
+  await tick(); f.emit(); const current=frames.at(-1)!;
+  f.emit(); const count=frames.length;
+  assert.equal(f.stream.ack(id,old,old.seq,old.width,old.height),false);
+  assert.equal(f.stream.ack(id,current,current.seq+99,current.width,current.height),false);
+  await tick(); assert.equal(frames.length,count,"旧ACK不能释放waiting/pending");
+  assert.throws(()=>f.stream.check(id,old,old.seq),/尚未确认/);
+  assert.throws(()=>f.stream.check(id,current,current.seq),/尚未确认/);
+  for(const key of ["runtimeId","contextId","pageId"]) assert.throws(()=>f.stream.ack(id,{...current,[key]:"other"},current.seq,current.width,current.height),/失效/);
+  assert.throws(()=>f.stream.ack("missing",current,current.seq,current.width,current.height),/失效/);
+  assert.throws(()=>f.stream.ack(id,current,current.seq,current.width+1,current.height),/失效/);
+  assert.throws(()=>f.stream.ack(id,current,current.seq,current.width,current.height+1),/失效/);
+  assert.equal(f.stream.ack(id,current,current.seq,current.width,current.height),true);
+  assert.equal(f.stream.check(id,current,current.seq),current);
+  await tick(); assert.equal(frames.length,count+1,"正常ACK继续发送最新pending");
  } finally { await f.stream.dispose(); }
 });
 test("布局校验默认实时，短窗复用；frameResized/resize/导航和CDP切换立即失效", async () => {

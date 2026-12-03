@@ -15,7 +15,7 @@ const modelsMod = await import("../src/models.ts");
 await modelsMod.initModels(memoryCredentialStore());
 const { sidecar, sidecarEnv, paths, hindsightEnvHash, hindsightEnvInstalled } = await import("../src/memory/hindsight/sidecar.ts");
 const { downloadInfo } = await import("../src/downloads.ts");
-const { flush, mergeLedgerHits, stripRecallEcho, pendingCount, resyncAll } = await import("../src/memory/hindsight/provider.ts");
+const { flush, mergeLedgerHits, stripRecallEcho, pendingCount, resyncAll, lastSyncError, isDocumentNotFound } = await import("../src/memory/hindsight/provider.ts");
 const settings = await import("../src/memory/hindsight/settings.ts");
 const { memory } = await import("../src/memory/index.ts");
 const { config } = await import("../src/config.ts");
@@ -198,6 +198,43 @@ test("运行环境：当前包哈希、完成标记与 .venv 一致才已安装�
 	}
 });
 
+test("删除不存在文档的普通Error幂等消费，网络故障保留FIFO待重试", async () => {
+ const id="hs-delete-race", bank=`agent_${id}`, fake=fakeHindsight("rk");
+ db.prepare("INSERT INTO agents(id,name,avatar,color,created_at,memory_provider) VALUES(?,?,?,?,?,?)").run(id,"fixture","x","x",0,"hindsight");
+ const port=await fake.start();
+ settings.saveHindsightSettings({mode:"remote",remoteUrl:`http://127.0.0.1:${port}`,remoteKey:"rk"});
+ try {
+  await sidecar.stop();
+  const a=await memory.remember(id,null,{content:"待删除的离线记忆",scope:"agent"});
+  await memory.forget(id,a.id);
+  const b=await memory.remember(id,null,{content:"后续必须成功同步的记忆",scope:"agent"});
+  await sidecar.restart(); await flush();
+  assert.ok(fake.calls.includes(`DELETE /v1/default/banks/${bank}/documents/${a.id}`));
+  assert.equal(pendingCount(),0); assert.equal(lastSyncError(),null);
+  assert.equal(fake.banks.get(bank)?.get(b.id),"后续必须成功同步的记忆");
+  const { HindsightClient }=await import("@vectorize-io/hindsight-client");
+  const client=new HindsightClient({baseUrl:`http://127.0.0.1:${port}`,apiKey:"rk"});
+  await assert.rejects(client.deleteDocument(bank,a.id),(e: unknown)=>{
+   assert.ok(e instanceof Error); assert.match(e.message,/deleteDocument failed:.*Document not found/);
+   assert.equal((e as Error & {statusCode?:number}).statusCode,undefined);
+   return true;
+  });
+  // ready 保持不变而 HTTP 服务断线：真实 SDK 网络异常不能丢弃删除或后续任务。
+  await fake.stop();
+  await memory.forget(id,b.id); await flush();
+  const later=await memory.remember(id,null,{content:"队头失败时不可越过的记忆",scope:"agent"}); await flush();
+  assert.ok(pendingCount()>=2); assert.ok(lastSyncError());
+  assert.ok(db.prepare("SELECT 1 FROM memory_sync WHERE item_id=? AND op='delete' AND last_error IS NOT NULL").get(b.id));
+  assert.ok(db.prepare("SELECT 1 FROM memory_sync WHERE item_id=? AND op='retain'").get(later.id));
+ } finally {
+  await sidecar.stop(); await fake.stop();
+  db.prepare("DELETE FROM memory_sync WHERE bank=?").run(bank);
+ }
+});
+test("文档不存在判定兼容SDK错误，不吞其他失败", () => {
+ for(const e of [{statusCode:404},{status:404},{response:{status:404}},new Error('deleteDocument failed: {"detail":"Document not found"}'),"DOCUMENT NOT FOUND"]) assert.equal(isDocumentNotFound(e),true);
+ for(const e of [null,undefined,{status:500},{statusCode:401},{response:{status:403}},new Error("Bank not found"),new Error("fetch failed"),new Error("Internal server error")]) assert.equal(isDocumentNotFound(e),false);
+});
 test("自动挑选记忆用模型：同渠道里便宜快速的优先", () => {
 	const ms = [
 		{ provider: "openai", id: "gpt-5" },

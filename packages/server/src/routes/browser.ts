@@ -75,7 +75,7 @@ export function upgradeBrowserViewer(req: IncomingMessage, socket: Duplex, head:
 			let m: BrowserInput & { type: string; requestId?: string; width?: number; height?: number };
 			try { authorized(); m = JSON.parse(String(raw)); } catch { return; }
 			if (m.type === "ack") {
-				try { if (!viewer) throw new Error("连接尚未准备好"); stream.ack(viewer, m, m.seq, m.width!, m.height!); send({ type: "drawn", seq: m.seq, ...pageRecord.identity }); }
+				try { if (!viewer) throw new Error("连接尚未准备好"); if (stream.ack(viewer, m, m.seq, m.width!, m.height!)) send({ type: "drawn", seq: m.seq, ...pageRecord.identity }); }
 				catch (e) { send({ type: "error", error: e instanceof Error ? e.message : String(e) }); }
 				return;
 			}

@@ -81,7 +81,12 @@ export function fakeHindsight(key, port = 0) {
 			reflects.push(lastReflect);
 			return json(200, { text: hits.length ? `根据记忆：${hits.map(([, t]) => t).join("；")}` : "记忆里没有相关信息。", based_on: { memories: hits.map(([id, t], i) => ({ id: `u${i}`, text: t, type: "world", document_id: id })) } });
 		}
-		if (rest.startsWith("/documents/") && req.method === "DELETE") return (docs.delete(decodeURIComponent(rest.slice(11))), dtags.delete(decodeURIComponent(rest.slice(11))), json(200, { success: true }));
+		if (rest.startsWith("/documents/") && req.method === "DELETE") {
+			const id = decodeURIComponent(rest.slice(11));
+			if (!docs.has(id)) return json(404, { detail: "Document not found" });
+			docs.delete(id); dtags.delete(id);
+			return json(200, { success: true });
+		}
 		if (rest === "/mental-models" && req.method === "POST") return json(200, { id: "x" });
 		if (rest === "/mental-models") return json(200, { items: [{ id: "user-preferences", name: "用户偏好与习惯", content: "用户偏好简洁" }] });
 		return json(404, {});

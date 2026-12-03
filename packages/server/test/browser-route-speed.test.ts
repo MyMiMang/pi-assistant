@@ -8,7 +8,7 @@ import { WebSocket } from "ws";
 import type { AddressInfo } from "node:net";
 import type { BrowserFrame } from "@pi-assistant/shared";
 import { browserPagesFor, closeAllBrowsers, findChrome } from "../src/browser.ts";
-import { browserFrames } from "../src/browser-frames.ts";
+import { browserFrames, jpegDimensions } from "../src/browser-frames.ts";
 import { mountBrowserRoutes, upgradeBrowserViewer } from "../src/routes/browser.ts";
 import { db } from "../src/db.ts";
 import type { Env } from "../src/routes/common.ts";
@@ -23,7 +23,7 @@ test("真实本地WS：click/wheel/key/text不读全量title，状态变化推�
  const registry=browserPagesFor(agentId), page=await registry.newPage(), record=registry.find(page)!;
  const app=new Hono<Env>();
  app.use("*",async(c,next)=>{c.set("caller",{deviceId:null} as never);return next();});
- app.get("/fixture",c=>c.html('<title>fixture</title><input id="text"><button>click</button>'));
+ app.get("/fixture",c=>c.html('<title>fixture</title><input id="text"><button>click</button>'+ (c.req.query("animated")?'<style>@keyframes pulse{to{opacity:.2}}button{animation:pulse .2s infinite alternate}</style>':"")));
  mountBrowserRoutes(app);
  const server=serve({fetch:app.fetch,port:0,hostname:"127.0.0.1"});await once(server,"listening");
  const base=`http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -40,7 +40,7 @@ test("真实本地WS：click/wheel/key/text不读全量title，状态变化推�
  const messages:any[]=[], frames=new Map<number,BrowserFrame>();let drawn:BrowserFrame|undefined;
  ws.on("message",raw=>{
   const m=JSON.parse(String(raw));messages.push(m);
-  if(m.type==="frame"){frames.set(m.seq,m);ws.send(JSON.stringify({...m,type:"ack",data:undefined}));}
+  if(m.type==="frame"){assert.deepEqual(jpegDimensions(m.data),{width:m.width,height:m.height});frames.set(m.seq,m);ws.send(JSON.stringify({...m,type:"ack",data:undefined}));}
   if(m.type==="drawn")drawn=frames.get(m.seq);
  });
  await once(ws,"open");await until(()=>!!drawn&&messages.some(m=>m.type==="state"));assert.equal(subscriptions,1);
@@ -65,9 +65,29 @@ test("真实本地WS：click/wheel/key/text不读全量title，状态变化推�
  result=await request("select");assert.equal(result.error,undefined);await until(()=>titles>0);
  assert.equal(messages.filter(m=>m.type==="state").length,statesBefore);
  release();title.mock.restore();await until(()=>messages.filter(m=>m.type==="state").length>statesBefore);
+ const oldDrawn=drawn!;
  result=await request("input",{kind:"navigate",url:base+"/fixture?next"});assert.equal(result.error,undefined);
  await until(()=>messages.some(m=>m.type==="state"&&m.pages.some((p:any)=>p.url.includes("?next"))));
  await until(()=>!!drawn&&drawn.generation===record.identity.generation);
+ const ackStart=messages.length;
+ ws.send(JSON.stringify({...oldDrawn,type:"ack",data:undefined}));
+ ws.send(JSON.stringify({...record.identity,type:"ack",seq:oldDrawn.seq,width:oldDrawn.width,height:oldDrawn.height}));
+ await sleep(120);
+ assert.equal(ws.readyState,WebSocket.OPEN);
+ assert.equal(messages.slice(ackStart).some(m=>m.type==="error"||(m.type==="drawn"&&m.seq===oldDrawn.seq)),false);
+ result=await request("input",{...oldDrawn,type:"input",kind:"wheel",deltaY:1});
+ assert.ok(result.error,"旧帧输入依旧拒绝");
+ result=await request("input",{kind:"wheel",deltaY:1});assert.equal(result.error,undefined,"新帧确认后输入可用");
+ for(const animated of [false,true]){
+  for(const action of ["navigate","reload"]){
+   const generation=record.identity.generation;
+   if(action==="navigate")result=await request("input",{kind:"navigate",url:base+"/fixture?next"+(animated?"&animated=1":"")});
+   else {await page.reload();result={};}
+   assert.equal(result.error,undefined);
+   await until(()=>!!drawn&&drawn.generation>generation&&drawn.generation===record.identity.generation);
+   result=await request("input",{kind:"wheel",deltaY:1});assert.equal(result.error,undefined);
+  }
+ }
  result=await request("give-back");assert.equal(result.error,undefined);
  await until(()=>messages.some(m=>m.type==="state"&&m.pages.some((p:any)=>p.control==="agent")));
  const beforePopup=messages.filter(m=>m.type==="state").length;
