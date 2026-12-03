@@ -1,5 +1,5 @@
 import { Check, Download, MessageSquarePlus, Monitor, Moon, Pencil, Plus, Sun, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { stripReferenceImages, type ThemeDraftRequest, type ThemeDraftResult, type ThemeManifestV1 } from "@pi-assistant/shared";
 import { api, upload, type UploadFn } from "../api";
 import { setComposerDraft } from "../composerDrafts";
@@ -12,8 +12,9 @@ import { builtinManifestFromComputed, customSkinId, themeDefFromManifest } from 
 import { DEFAULT_THEME, getTheme, type Mode, type ThemeDef, THEMES } from "../themes/registry";
 import { createStarterManifest } from "../themes/studio-helpers";
 import { ThemePreview } from "./ThemePreview";
-import { ThemeStudio } from "./ThemeStudio";
 import { Badge, Button, cx, Help, useConfirm } from "./ui";
+
+const ThemeStudio = lazy(() => import("./ThemeStudio").then((m) => ({ default: m.ThemeStudio })));
 
 const H = ({ children, desc }: { children: React.ReactNode; desc?: React.ReactNode }) => (
 	<div className="mb-3 flex min-w-0 items-center gap-1.5 font-semibold">
@@ -214,17 +215,21 @@ export function AppearanceTab() {
 				</div>
 			</section>
 
-			<ThemeStudio
-				open={studio.open}
-				initial={studio.initial}
-				isExisting={studio.isExisting}
-				agentId={agentId}
-				onThemeDraft={onThemeDraft}
-				onOpenModels={() => useStore.getState().set({ settings: "models" })}
-				onClose={() => setStudio({ open: false, initial: null, isExisting: false })}
-				uploadFn={uploadFn}
-				onSaved={() => void refreshThemes()}
-			/>
+			{studio.open && (
+				<Suspense fallback={null}>
+					<ThemeStudio
+						open={studio.open}
+						initial={studio.initial}
+						isExisting={studio.isExisting}
+						agentId={agentId}
+						onThemeDraft={onThemeDraft}
+						onOpenModels={() => useStore.getState().set({ settings: "models" })}
+						onClose={() => setStudio({ open: false, initial: null, isExisting: false })}
+						uploadFn={uploadFn}
+						onSaved={() => void refreshThemes()}
+					/>
+				</Suspense>
+			)}
 		</div>
 	);
 }

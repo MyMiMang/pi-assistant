@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { ApiError, connectWs, getConn, refreshFromRendezvous, saveConn } from "./api";
 import Chat from "./components/Chat";
 import RoomChat from "./components/RoomChat";
 import DeviceApproval from "./components/DeviceApproval";
-import Onboarding from "./components/Onboarding";
 import { isStandalone, PairCodeForm } from "./components/PairPage";
-import Settings from "./components/Settings";
 import Sidebar from "./components/Sidebar";
 import { Button } from "./components/ui";
 import { useStore } from "./store";
@@ -20,8 +18,11 @@ import { ThemePreviewBanner } from "./components/ThemePreviewBanner";
 import { useThemeLibrary } from "./themes/live-preview";
 import { useWorkspace } from "./workspace";
 
+const Settings = lazy(() => import("./components/Settings"));
+const Onboarding = lazy(() => import("./components/Onboarding"));
+
 export default function App() {
-	const { system, current, drawer, set, loadSystem, loadAgents, selectAgent, handle, layout, setLayout, room, loadRooms, selectRoom, subagent, subagentTabs, convs } = useStore();
+	const { system, current, drawer, settings, set, loadSystem, loadAgents, selectAgent, handle, layout, setLayout, room, loadRooms, selectRoom, subagent, subagentTabs, convs } = useStore();
 	const width = useWindowWidth();
 	const L = resolveLayout(width, layout);
 	const dockShown = useSidePanelShown();
@@ -151,7 +152,7 @@ export default function App() {
 				{tabs.map((tab) => <div key={tab.id} className="pa-chat" style={{ display: subagent === tab.id ? undefined : "none" }}><SubagentChat id={tab.id} visible={subagent === tab.id} room={tab.roomId ?? undefined} /></div>)}
 			</main>
 			<SidePanelDock docked={L.previewDocked} width={L.previewW} />
-			<Settings />
+			{!!settings && <Suspense fallback={null}><Settings /></Suspense>}
 			<ThemePreviewBanner />
 			<DeviceApproval />
 			<ImageViewerHost />
@@ -167,7 +168,7 @@ export default function App() {
 					</button>
 				</div>
 			)}
-			{!system.onboarded && <Onboarding />}
+			{!system.onboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
 		</div>
 	);
 }

@@ -22,6 +22,7 @@ import { COMPOSER_LABEL, useComposerKeys } from "../composer";
 import { VoiceInput } from "./VoiceInput";
 
 import { group, BotTurn as SharedBotTurn, BotPart as SharedBotPart, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
+import { isOffscreenMsgRow } from "../room-group";
 import { recallActions } from "../recall-api";
 import { agentSendBody, buildReplyRef, draftSignature, newClientId, resolveAgentReplyTarget, replyDraftKey, type ReplyRef } from "../replies";
 import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
@@ -34,7 +35,7 @@ export { Activity, activityOf, Thinking, group, UserMsg, SystemMsg, type Part, t
 export function BotPart(props: { p: Part; live: boolean; busy?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
 	return <SharedBotPart {...props} />;
 }
-function BotTurn(props: { row: Extract<Row, { kind: "bot" }> | null; agent: Agent; live: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
+function BotTurn(props: { row: Extract<Row, { kind: "bot" }> | null; agent: Agent; live: boolean; offscreen?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
 	return <SharedBotTurn {...props} />;
 }
 
@@ -208,19 +209,21 @@ export default function Chat({ agentId }: { agentId: string }) {
 							还没有消息，在下面输入开始对话
 						</div>
 					)}
-					{rows.map((r) =>
-						r.kind === "day" ? (
+					{rows.map((r, i) => {
+						const live = r.kind === "bot" && isLiveTail && r === lastRow;
+						const offscreen = isOffscreenMsgRow(i, rows.length, r, live);
+						return r.kind === "day" ? (
 							<div key={r.id} className="pa-day">
 								{r.label}
 							</div>
 						) : r.kind === "user" ? (
-							<UserMsg key={r.m.id} m={r.m} reaction={reactions.get(r.m.id)} onQuote={onQuote} onFork={onFork} onJump={jump} onRecall={onRecall} interaction={replyCtx.interactionOf(r.m)} />
+							<UserMsg key={r.m.id} m={r.m} reaction={reactions.get(r.m.id)} offscreen={offscreen} onQuote={onQuote} onFork={onFork} onJump={jump} onRecall={onRecall} interaction={replyCtx.interactionOf(r.m)} />
 						) : r.kind === "system" ? (
-							<SystemMsg key={r.m.id} m={r.m} onReedit={onReedit} />
+							<SystemMsg key={r.m.id} m={r.m} offscreen={offscreen} onReedit={onReedit} />
 						) : (
-							<BotTurn key={r.id} row={r} agent={agent} live={isLiveTail && r === lastRow} onQuote={onQuote} onJump={jump} interaction={replyCtx.interactionOf} />
-						),
-					)}
+							<BotTurn key={r.id} row={r} agent={agent} live={live} offscreen={offscreen} onQuote={onQuote} onJump={jump} interaction={replyCtx.interactionOf} />
+						);
+					})}
 					{pendingTurn && <BotTurn row={null} agent={agent} live />}
 					{st?.window && (
 						<div className="pa-history-window" data-testid="history-window">

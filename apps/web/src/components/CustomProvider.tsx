@@ -5,6 +5,7 @@
 import { THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../api";
+import { useImeEnter } from "../composer";
 import { THINKING_LABEL } from "../thinking-slider";
 import type { CustomModel, CustomModelPatchItem, CustomModelsPatchRequest, CustomProviderMeta, CustomProviderPreset, ProviderReferences, RelayCapabilityScope } from "../types";
 import { cx } from "./ui";
@@ -245,6 +246,7 @@ export function LimitField({ label, value, presets, onChange, testid }: { label:
 		setBad(!v);
 		if (v) onChange(v);
 	};
+	const enter = useImeEnter(commit);
 	return (
 		<div className="min-w-0 space-y-1.5">
 			<div className="text-[11px] text-mut">{label}</div>
@@ -263,7 +265,7 @@ export function LimitField({ label, value, presets, onChange, testid }: { label:
 				value={text}
 				onChange={(e) => (setText(e.target.value), setBad(false))}
 				onBlur={commit}
-				onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), commit())}
+				{...enter}
 			/>
 			{bad && <div className="text-[11px] text-red-600">填数字加单位（如 128k、1m），至少 1000</div>}
 		</div>

@@ -8,7 +8,7 @@ import { ArrowUp, AtSign, Crown, Loader2, Plus, Settings2, Square, Trash2, Users
 import { RoomCost } from "./Usage";
 import { RoomMembers } from "./MemberStatus"; import { JumpToLatest } from "./JumpToLatest";
 import { pendingCardOf } from "../member-status";
-import { groupRoom, type RRow } from "../room-group";
+import { groupRoom, isOffscreenMsgRow, type RRow } from "../room-group";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, uploadRoom } from "../api";
 import { AttachButton, AttachTray, pasteFiles, useAttachUploader } from "./Attachments";
@@ -16,7 +16,7 @@ import { useStore, ROOM_PAGE } from "../store";
 import type { Agent, Message, Room, RoomMember } from "../types";
 import { Activity, BotPart, SideToggle, SystemMsg, UserMsg } from "./Chat";
 import { Avatar, Button, Help, Modal, cx } from "./ui";
-import { useComposerKeys, COMPOSER_LABEL } from "../composer";
+import { useComposerKeys, COMPOSER_LABEL, isImeComposing } from "../composer";
 import { VoiceInput } from "./VoiceInput";
 import { buildReplyRef, draftSignature, liveMentions, newClientId, replyDraftKey, resolveRoomReplyTarget, roomSendBody } from "../replies";
 import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
@@ -169,17 +169,14 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 							</button>
 						</div>
 					)}
-					{rows.map((r) =>
-						r.kind === "day" ? (
-							<div key={r.id} className="pa-day">{r.label}</div>
-						) : r.kind === "user" ? (
-							<UserMsg key={r.m.id} m={r.m} onQuote={onQuote} onJump={jump} onRecall={onRecall} interaction={replyCtx.interactionOf(r.m)} />
-						) : r.kind === "system" ? (
-							<ProjectTagged key={r.m.id} m={r.m} room={room} center><SystemMsg m={r.m} canContinue={r.m.id === lastPause} onReedit={onReedit} /></ProjectTagged>
-						) : (
-							<RoomBotTurn key={r.id} row={r} room={room} agents={agents} list={list} live={speaking === r.agentId && r === lastRow} onAvatar={openAgentDetails} onQuote={onQuote} onJump={jump} interaction={replyCtx.interactionOf} />
-						),
-					)}
+					{rows.map((r, i) => {
+						const live = r.kind === "bot" && speaking === r.agentId && r === lastRow;
+						const offscreen = isOffscreenMsgRow(i, rows.length, r, live);
+						return r.kind === "day" ? <div key={r.id} className="pa-day">{r.label}</div>
+							: r.kind === "user" ? <UserMsg key={r.m.id} m={r.m} offscreen={offscreen} onQuote={onQuote} onJump={jump} onRecall={onRecall} interaction={replyCtx.interactionOf(r.m)} />
+							: r.kind === "system" ? <ProjectTagged key={r.m.id} m={r.m} room={room} center><SystemMsg m={r.m} canContinue={r.m.id === lastPause} offscreen={offscreen} onReedit={onReedit} /></ProjectTagged>
+							: <RoomBotTurn key={r.id} row={r} room={room} agents={agents} list={list} live={live} offscreen={offscreen} onAvatar={openAgentDetails} onQuote={onQuote} onJump={jump} interaction={replyCtx.interactionOf} />;
+					})}
 					{speaking && (lastRow?.kind !== "bot" || lastRow.agentId !== speaking) && <RoomBotTurn row={{ kind: "bot", id: "pending", agentId: speaking, parts: [] }} room={room} agents={agents} list={list} live onAvatar={openAgentDetails} />}
 					{roomWindow[roomId] && (
 						<div className="pa-history-window" data-testid="history-window">
@@ -219,7 +216,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	);
 }
 
-function RoomBotTurn({ row, room, agents, list, live, onAvatar, onQuote, onJump, interaction }: { row: Extract<RRow, { kind: "bot" }>; room: Room; agents: Agent[]; list: Message[]; live: boolean; onAvatar: (id: string) => void; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
+function RoomBotTurn({ row, room, agents, list, live, offscreen, onAvatar, onQuote, onJump, interaction }: { row: Extract<RRow, { kind: "bot" }>; room: Room; agents: Agent[]; list: Message[]; live: boolean; offscreen?: boolean; onAvatar: (id: string) => void; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
 	const who = memberOf(room, agents, row.agentId);
 	const parts = row.parts.filter((p) => !(p.kind === "msg" && p.m.role === "card" && p.m.meta.kind === "subagent")); // 群里不展开帮手执行卡，免得只剩一行名字
 	const last = parts[parts.length - 1];
@@ -227,7 +224,7 @@ function RoomBotTurn({ row, room, agents, list, live, onAvatar, onQuote, onJump,
 	const streaming = last?.kind === "msg" && last.m.status === "streaming", waitingCard = last?.kind === "msg" && last.m.role === "card" && last.m.meta.status === "pending";
 	if (!parts.length && !live) return null;
 	return (
-		<div className="pa-msg bot" data-testid="room-bot" data-agent={who.name}>
+		<div className={cx("pa-msg bot", offscreen && !live && !streaming && "pa-msg-offscreen")} data-testid="room-bot" data-agent={who.name}>
 			<button className="pa-av-col shrink-0 self-start" onClick={() => onAvatar(row.agentId)} aria-label={who.name}>
 				<Avatar agentId={who.deleted ? undefined : who.id} text={who.avatar} color={who.color} size={26} />
 			</button>
@@ -350,7 +347,7 @@ function RoomComposer({ room, running, drag, ref, replyKey, onJump, jumpState, o
 		if (q && !sheet && options.length) {
 			if (e.key === "ArrowDown") return (e.preventDefault(), setHi((hi + 1) % options.length), true);
 			if (e.key === "ArrowUp") return (e.preventDefault(), setHi((hi - 1 + options.length) % options.length), true);
-			if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.nativeEvent.isComposing) return (e.preventDefault(), choose(options[hi]), true);
+			if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !isImeComposing(e)) return (e.preventDefault(), choose(options[hi]), true);
 		}
 		if (e.key === "Escape" && q) return (setQ(null), setSheet(false), true);
 		if (e.key === "Escape" && quote) return (e.preventDefault(), clearReplyDraft(replyKey), true);

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BrowserPageInfo, BrowserState } from "@pi-assistant/shared";
 import { api } from "../api";
 import { useBrowserView } from "../browser-view";
+import { isImeComposing } from "../composer";
 import { useStore } from "../store";
 import { useWorkspace } from "../workspace";
 import { Button, ErrorBox, Input, Select, useConfirm } from "./ui";
@@ -70,7 +71,7 @@ export function BrowserWorkspace({ agentIds, workspaceKey }: { agentIds: string[
 			<canvas ref={canvas} data-testid="browser-canvas" tabIndex={enabled ? 0 : -1} aria-label="当前网页画面" aria-disabled={!enabled}
 				onClick={event => { const box = event.currentTarget.getBoundingClientRect(); event.currentTarget.focus(); input({ kind: "click", x: (event.clientX - box.left) * event.currentTarget.width / box.width, y: (event.clientY - box.top) * event.currentTarget.height / box.height }); }}
 				onKeyDown={event => {
-					if (!enabled || event.nativeEvent.isComposing) return;
+					if (!enabled || isImeComposing(event)) return;
 					event.preventDefault(); event.stopPropagation();
 					const key = event.key === " " ? "Space" : event.key;
 					input({ kind: "key", key: `${event.ctrlKey ? "Control+" : ""}${event.metaKey ? "Meta+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${key}` });

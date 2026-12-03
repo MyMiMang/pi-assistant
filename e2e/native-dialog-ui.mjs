@@ -69,7 +69,7 @@ let pkgs = [{ id: 'p1', source: 'npm:demo-pkg', enabled: true, agents: null, sta
 let emailItems = [{ id: 'e1', agentId: null, name: '测试邮箱', address: 'me@example.com', preset: 'qq', oauth: false, imap: { host: 'imap.qq.com', port: 993, secure: true }, smtp: { host: 'smtp.qq.com', port: 465, secure: true } }];
 const emailPresets = [{ id: 'qq', label: 'QQ 邮箱' }];
 let memItems = [{ id: 'm1', text: '灯灯大王喜欢简洁回答', kind: 'fact', scope: 'user', createdAt: new Date(now).toISOString(), expiresAt: null, conversationId: null, source: null }];
-let skills = [{ name: 'demo-skill', description: '演示技能', builtin: false, updatedAt: now, size: 100 }];
+let skills = [{ id: 'demo-skill', name: 'demo-skill', description: '演示技能', builtin: false, updatedAt: now, size: 100 }];
 let convs = { current: 'c1', items: [{ id: 'c1', agent_id: 'a1', title: '第一段对话', created_at: now, updated_at: now, message_count: 3, last: '你好' }] };
 const desktopBase = () => ({
 	settings: { enabled: true, backend: 'auto', idleMinutes: 10, mirror: '', fileMirror: '', separate: [], resources: {} },
@@ -100,7 +100,7 @@ try {
 	let nativeDialogs = 0;
 	page.on('dialog', (d) => { nativeDialogs++; void d.dismiss(); });
 	const pageErrors = [];
-	page.on('pageerror', (e) => pageErrors.push(e.message));
+	page.on('pageerror', (e) => { pageErrors.push(e.message); console.error('页面异常：', e.message); });
 	page.setDefaultTimeout(15_000);
 
 	const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });

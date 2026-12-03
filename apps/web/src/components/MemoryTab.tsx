@@ -1,6 +1,7 @@
 import { Brain, Download, Pencil, Plus, Search, Sparkles, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, download } from "../api";
+import { useImeEnter } from "../composer";
 import { useStore } from "../store";
 import type { MemoryEntry, MemoryProviderInfo } from "../types";
 import { Badge, Button, cx, Help, Input, Select, useConfirm } from "./ui";
@@ -83,6 +84,7 @@ export function MemoryTab({ agentId }: { agentId: string }) {
 			setBusy(false);
 		}
 	};
+	const reflectEnter = useImeEnter(() => void reflect());
 	const items = (data?.items ?? []).filter((m) => !filter || m.kind === filter).filter((m) => !draftOnly || m.status === "draft").filter((m) => m.scope !== "conversation" || m.conversationId === conv);
 	const save = async () => {
 		if (!edit?.text.trim()) return;
@@ -144,7 +146,7 @@ export function MemoryTab({ agentId }: { agentId: string }) {
 			{data?.provider.capabilities.reflect && (
 				<div className="pa-card space-y-2 !p-3">
 					<div className="flex gap-2">
-						<Input placeholder="问问记忆（例如：我有哪些习惯？）" value={ask} onChange={(e) => setAsk(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void reflect()} />
+						<Input placeholder="问问记忆（例如：我有哪些习惯？）" value={ask} onChange={(e) => setAsk(e.target.value)} {...reflectEnter} />
 						<Button size="icon" variant="outline" aria-label="反思" disabled={busy} onClick={() => void reflect()}>
 							<Sparkles size={15} />
 						</Button>

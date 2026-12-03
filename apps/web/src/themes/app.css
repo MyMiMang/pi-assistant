@@ -65,7 +65,7 @@ body.pa-resizing .pa-chat, body.pa-resizing .pa-pane { pointer-events: none; }
 .pa-input { height: 38px; width: 100%; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: 0 12px; font-size: 14px; outline: none; transition: border-color .15s, box-shadow .15s; }
 .pa-input:focus { border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
 .pa-input[aria-invalid="true"] { border-color: #ef4444; }
-.pa-modal { background: var(--card); color: var(--fg); border-radius: calc(var(--r) + 6px); box-shadow: var(--comp-shadow, 0 20px 60px rgba(0,0,0,.25)); }
+.pa-modal { background: var(--card); color: var(--fg); border-radius: calc(var(--r) + 6px); box-shadow: var(--comp-shadow, 0 20px 60px rgba(0,0,0,.25)); overscroll-behavior: contain; }
 /* 弹窗：温和进入（透明度 + 轻微上移/缩小）。关闭 / 取消不做延迟动画，状态与关闭都是立即的。 */
 .pa-modal { animation: pa-modal-in var(--pa-dur, .18s) var(--pa-ease-out, cubic-bezier(.2,.8,.2,1)) both; }
 @keyframes pa-modal-in { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: none; } }
@@ -248,6 +248,9 @@ input[type="checkbox"].pa-switch:checked::after { transform: translateX(14px); }
 /* 跳回原消息时高亮几秒 */
 @keyframes pa-flash { 0%, 100% { background: transparent; } 20%, 60% { background: var(--acc-soft); } }
 .pa-msg-flash { animation: pa-flash 1.2s ease-in-out 2; border-radius: 10px; scroll-margin: 90px; }
+
+/* 长对话远离底部的历史消息屏幕外延迟渲染：auto 记忆真实高度防滚动跳动；不支持的旧版 Safari 自动忽略 */
+.pa-msg-offscreen { content-visibility: auto; contain-intrinsic-size: auto none auto 120px; }
 
 /* 跳转原消息的提示（无 draft 引用条时） */
 .pa-jump-hint { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 24px); padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel, var(--card)); box-shadow: var(--shadow); font-size: 12.5px; color: var(--mut); }

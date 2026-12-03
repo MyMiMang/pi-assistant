@@ -214,6 +214,84 @@ export function toComposerKeyEvent(e: ReactKeyboardEvent<HTMLTextAreaElement>): 
 	};
 }
 
+export interface ImeKeyLike {
+	key?: string;
+	shiftKey?: boolean;
+	ctrlKey?: boolean;
+	altKey?: boolean;
+	metaKey?: boolean;
+	repeat?: boolean;
+	defaultPrevented?: boolean;
+	isComposing?: boolean;
+	keyCode?: number;
+	timeStamp?: number;
+	nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}
+
+/** 统一判定输入法组合态（兼容 Chromium isComposing 与 Safari/WKWebView keyCode === 229）。 */
+export function isImeComposing(e: ImeKeyLike, guard?: CompositionGuard): boolean {
+	return !!guard?.composing() || !!e.nativeEvent?.isComposing || !!e.isComposing || e.nativeEvent?.keyCode === 229 || e.keyCode === 229;
+}
+
+/** 单行输入框回车提交判定：组合态（含 WebKit compositionend 后紧随的确认回车）绝不误提交。 */
+export function shouldSubmitImeEnter(e: ImeKeyLike, guard: CompositionGuard): boolean {
+	if (isImeComposing(e, guard)) {
+		if (e.key === "Enter") guard.noteConfirmKey();
+		return false;
+	}
+	if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.defaultPrevented || e.repeat) return false;
+	if (e.key !== "Enter") return false;
+	if (guard.isConfirmEnter(e.timeStamp)) return false;
+	return true;
+}
+
+export interface ImeEnterHandlers<T extends HTMLElement = HTMLInputElement> {
+	onKeyDown: (e: ReactKeyboardEvent<T>) => void;
+	onCompositionStart: () => void;
+	onCompositionEnd: (e: ReactCompositionEvent<T>) => void;
+}
+
+/** 单行输入框回车提交共用 Hook：与主聊天输入框共享同一套 CompositionGuard 边界逻辑。 */
+export function useImeEnter<T extends HTMLElement = HTMLInputElement>(
+	onEnter: () => void,
+	opts?: { preventDefault?: boolean; resetKey?: string | number | boolean | null },
+): ImeEnterHandlers<T> {
+	const guardRef = useRef<CompositionGuard | null>(null);
+	if (!guardRef.current) guardRef.current = createCompositionGuard();
+	const enterRef = useRef(onEnter);
+	enterRef.current = onEnter;
+	const preventDefault = opts?.preventDefault !== false;
+	useEffect(() => {
+		guardRef.current?.reset();
+	}, [opts?.resetKey]);
+	return useMemo<ImeEnterHandlers<T>>(
+		() => ({
+			onKeyDown: (e) => {
+				const guard = guardRef.current;
+				if (!guard) return;
+				const ev: ImeKeyLike = {
+					key: e.key,
+					shiftKey: e.shiftKey,
+					ctrlKey: e.ctrlKey,
+					altKey: e.altKey,
+					metaKey: e.metaKey,
+					repeat: e.repeat,
+					defaultPrevented: e.defaultPrevented,
+					isComposing: !!e.nativeEvent?.isComposing,
+					keyCode: e.nativeEvent?.keyCode,
+					timeStamp: e.timeStamp,
+				};
+				if (!shouldSubmitImeEnter(ev, guard)) return;
+				if (preventDefault) e.preventDefault();
+				enterRef.current();
+			},
+			onCompositionStart: () => guardRef.current?.compositionStart(),
+			onCompositionEnd: (e) => guardRef.current?.compositionEnd(e.timeStamp),
+		}),
+		[preventDefault],
+	);
+}
+
 /**
  * 输入栏按键的统一判定（单聊 / 群聊 / 子代理共用一处，避免三个页面各写一套条件）：
  *   - "send"   ：按偏好确实要发送 → 调用方 preventDefault 后发送
@@ -224,7 +302,7 @@ export function toComposerKeyEvent(e: ReactKeyboardEvent<HTMLTextAreaElement>): 
  */
 export function decideComposerKey(e: ComposerKeyEvent, shortcut: SendShortcut, guard: CompositionGuard): ComposerKeyAction {
 	// 1) 选字中：交给浏览器原生处理，绝不 preventDefault（否则会打断候选 / 丢掉这次选字）
-	if (guard.composing() || e.isComposing || e.keyCode === 229) {
+	if (isImeComposing(e, guard)) {
 		if (e.key === "Enter") guard.noteConfirmKey();
 		return "native";
 	}
@@ -276,9 +354,16 @@ export function useComposerKeys(onSend: () => void, ownKeyDown?: (e: ReactKeyboa
 	const handlers = useMemo<ComposerKeyHandlers>(
 		() => ({
 			onKeyDown: (e) => {
-				if (ownRef.current?.(e)) return;
 				const guard = guardRef.current;
 				if (!guard) return;
+				const ev = toComposerKeyEvent(e);
+				// 输入法优先于页面快捷键（包括 @ 选人），不阻止浏览器原生选词。
+				if (isImeComposing(ev, guard)) {
+					if (ev.key === "Enter") guard.noteConfirmKey();
+					return;
+				}
+				if (ev.key === "Enter" && guard.isConfirmEnter(ev.timeStamp)) return;
+				if (ownRef.current?.(e)) return;
 				const action = decideComposerKey(toComposerKeyEvent(e), shortcut, guard);
 				if (action === "block") e.preventDefault();
 				else if (action === "send") {

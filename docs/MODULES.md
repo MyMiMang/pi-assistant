@@ -281,10 +281,15 @@
 
 ## `apps/web/src`
 
+> **前端兼容性基线**：目标兼容 macOS 12+ WKWebView（Safari 15.4+）与现代 Chromium/Edge/Firefox。
+> 禁用无降级 ES2023+ 无拷贝数组方法（`toSorted`/`toReversed`/`with`）及未广泛支持的实验控件（`<input switch>`、`field-sizing` 等）。
+> 渐进增强特性必须有明确降级策略：`content-visibility: auto` 与 `overscroll-behavior: contain` 由不支持的旧版 Safari 自动忽略而不影响功能；IME 回车防误触统一走 `composer.ts` 的 `isComposing || keyCode === 229` 及 `CompositionGuard` 窗口。
+> 弹窗保持 `createPortal(..., document.body)` + `useModalLayer` / `modal-focus.ts` 栈与焦点锁（不改原生 `<dialog>.showModal()`，避免顶层遮挡设置内 portal 气泡）。
+
 | 文件 / 目录 | 负责 |
 |---|---|
 | `main.tsx` | 入口 |
-| `App.tsx` | 应用外壳 |
+| `App.tsx` | 应用外壳（Settings / Onboarding 按需 lazy 拆包） |
 | `api.ts` | 接口调用与连接管理 |
 | `upload.ts` | 单聊/群聊共用 32MB 顺序分块、已确认字节进度与失败/取消清理 |
 | `recall-api.ts` | 撤回的前端适配：canRecall、recallActions（气泡按钮 / 右键菜单共用） |
@@ -292,10 +297,10 @@
 | `types.ts` | 前端类型 |
 | `i18n.ts` | 极简多语言 |
 | `latest-write.ts` | 「最后一次为准」写入守卫（必须复用） |
-| `composer.ts` | 输入栏按钮标签规则 |
+| `composer.ts` | 输入栏按钮标签、发送快捷键偏好与共用 IME 防误触守卫（`useComposerKeys` / `useImeEnter` / `isImeComposing`） |
 | `slowStep.ts` | 一步跑太久时的提示文字（可能在等系统权限弹窗） |
 | `clock.ts` | 消息时间显示纯函数：`fmtClock(ts, todayPrefix)`（今天只显示时分 / 昨天 / M月D日 / 往年带年份）、`fmtFullTime`（悬停完整时间）；每条消息下方的时间（`MessageReply.tsx` 的 `MessageActions`）和单聊、群聊的日期分隔共用；单测 `test/clock.test.ts` |
-| `room-group.ts` | 群聊消息分组纯逻辑 `groupRoom`；`quietThinking`（单聊主界面不单独显示只有思考的一步，ChatMessages 的 `group(list, quiet)` 用；帮手详情传 false 看完整过程）（决策 0026：只有思考 / 工具步骤、没有文字的助理消息不单独显示，步骤并进同一成员下一条有文字的消息的折叠「N 个步骤」；正在发言的那位照旧显示过程）；`RoomChat.tsx` 使用，单聊仍用 `ChatMessages.tsx` 的 `group` |
+| `room-group.ts` | 群聊消息分组纯逻辑 `groupRoom`、`quietThinking` 及长对话屏幕外延迟渲染判定 `isOffscreenMsgRow`（决策 0026；`RoomChat.tsx` 与 `Chat.tsx` 共用） |
 | `member-status.ts` | 助理工作状态纯逻辑（群成员条和单聊顶部共用）：`memberActivity` 群成员（等你 > 在群里说话 > 在后台干活 > 帮手做任务 > 排队 > 空闲）、`agentActivity` 单聊、`roomSummary` 群总状态（几人在干活 / 有人等你 / 都停下了）、`pendingCardOf` 没处理的审批 / 提问卡 |
 | `composerDrafts.ts` | 输入框草稿 |
 | `replyDrafts.ts` | 引用草稿 |
@@ -314,7 +319,8 @@
 | `layout.ts` | 布局偏好（含文件预览侧栏 `PREVIEW` 宽度与 `previewDocked` 停靠判定；单测 `packages/server/test/layout.test.ts`） |
 | `viewport.ts` | 手机可视高度 |
 | `esc-layer.ts` | Esc 关闭顺序 |
-| `modal-stack.ts` | 全局弹窗 / 全屏覆盖层 Esc 栈（`useModalLayer`，`Modal` 与全屏 `SettingsShell` 共用） |
+| `modal-stack.ts` | 全局弹窗 / 全屏覆盖层 Esc 与顶层判定栈（`useModalLayer` / `isModalTop`，`Modal` 与全屏 `SettingsShell` 共用） |
+| `modal-focus.ts` | 弹窗初始聚焦、栈顶 Tab 焦点锁（豁免外部 portal 气泡）、关闭还焦与遮罩防拖拽误关共用工具 |
 | `externalLinks.ts` | 外链交给系统浏览器 |
 | `clipboard.ts` | 复制文字（带非安全上下文兜底）、右键前的选区 |
 | `macosWindow.ts` | macOS 标题栏 |

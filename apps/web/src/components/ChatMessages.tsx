@@ -291,7 +291,7 @@ function UsageLine({ u, model }: { u: MsgUsage; model: string }) {
 	);
 }
 
-export function BotTurn({ row, agent, live, renderSubagent, onQuote, onJump, interaction }: { row: Extract<Row, { kind: "bot" }> | null; agent: Pick<Agent, "id" | "avatar" | "color">; live: boolean; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
+export function BotTurn({ row, agent, live, offscreen, renderSubagent, onQuote, onJump, interaction }: { row: Extract<Row, { kind: "bot" }> | null; agent: Pick<Agent, "id" | "avatar" | "color">; live: boolean; offscreen?: boolean; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
 	const all = row?.parts ?? [];
 	// 子代理指令卡不再显示（任务走 header 的「子代理」入口）；整轮只有它时这一轮也不占位
 	const parts = renderSubagent ? all : all.filter((p) => !(p.kind === "msg" && p.m.role === "card" && p.m.meta.kind === "subagent"));
@@ -301,7 +301,7 @@ export function BotTurn({ row, agent, live, renderSubagent, onQuote, onJump, int
 	const waitingCard = last?.kind === "msg" && last.m.role === "card" && last.m.meta.status === "pending";
 	if (!parts.length && !live) return null;
 	return (
-		<div className="pa-msg bot">
+		<div className={cx("pa-msg bot", offscreen && !live && !streaming && "pa-msg-offscreen")}>
 			<div className="pa-av-col">
 				<Avatar agentId={agent.id} text={agent.avatar} color={agent.color} size={26} />
 			</div>
@@ -315,10 +315,10 @@ export function BotTurn({ row, agent, live, renderSubagent, onQuote, onJump, int
 	);
 }
 
-export function UserMsg({ m, reaction, onQuote, onFork, onJump, onRecall, interaction }: { m: Message; reaction?: "eyes" | "done"; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; onJump?: (id: string) => void; onRecall?: (m: Message) => void; interaction?: MessageInteraction }) {
+export function UserMsg({ m, reaction, offscreen, onQuote, onFork, onJump, onRecall, interaction }: { m: Message; reaction?: "eyes" | "done"; offscreen?: boolean; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; onJump?: (id: string) => void; onRecall?: (m: Message) => void; interaction?: MessageInteraction }) {
 	const quoted = onJump ? quotedBlock(m) : null;
 	return (
-		<div className="pa-msg user" data-mid={m.id} {...interaction}>
+		<div className={cx("pa-msg user", offscreen && m.status !== "streaming" && "pa-msg-offscreen")} data-mid={m.id} {...interaction}>
 			{quoted && <QuotedMessage block={quoted} onJump={onJump!} mine />}
 			{m.content && (
 				<div className="pa-bubble relative">
@@ -357,10 +357,11 @@ function Delivery({ state }: { state?: string }) {
 	);
 }
 
-export function SystemMsg({ m, canContinue = true, onReedit }: { m: Message; canContinue?: boolean; onReedit?: (text: string) => void }) {
+export function SystemMsg({ m, canContinue = true, offscreen, onReedit }: { m: Message; canContinue?: boolean; offscreen?: boolean; onReedit?: (text: string) => void }) {
+	const offCls = offscreen && m.status !== "streaming" && "pa-msg-offscreen";
 	if (m.meta.recalled)
 		return (
-			<div className="flex min-w-0 justify-center py-1" data-mid={m.id} data-testid="recalled">
+			<div className={cx("flex min-w-0 justify-center py-1", offCls)} data-mid={m.id} data-testid="recalled">
 				<div className="max-w-md min-w-0 break-words rounded-full px-3 py-1 text-center text-xs text-mut2">
 					{t("你撤回了一条消息")}
 					{onReedit && (
@@ -374,7 +375,7 @@ export function SystemMsg({ m, canContinue = true, onReedit }: { m: Message; can
 	const modelFailure = m.status === "error" && (m.meta.kind === "task-error" || m.meta.kind === "model-error");
 	const detail = modelFailure ? assistantErrorDetail(m.meta.error) : "";
 	return (
-		<div className="flex min-w-0 justify-center py-1" data-mid={m.id}>
+		<div className={cx("flex min-w-0 justify-center py-1", offCls)} data-mid={m.id}>
 			<div className={cx("max-w-md min-w-0 break-words px-3 py-1 text-center text-xs", m.meta.kind === "compaction" || modelFailure ? "rounded-xl" : "rounded-full", m.status === "error" ? "bg-red-500/10 text-red-600" : "bg-hover text-mut")}>
 				{modelFailure ? (
 					<div className="text-left" data-testid="system-model-error" data-kind={assistantErrorKind(m.meta.error)}>

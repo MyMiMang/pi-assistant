@@ -10,6 +10,24 @@ import { fmtClock } from "./clock.ts";
 export type Part = { kind: "msg"; m: Message } | { kind: "steps"; items: Message[] };
 export type RRow = { kind: "user"; m: Message } | { kind: "system"; m: Message } | { kind: "bot"; id: string; agentId: string; parts: Part[] } | { kind: "day"; label: string; id: string };
 
+/** 长对话仅对远离底部、非流式、非最后 N 行的历史消息启用屏幕外延迟渲染。 */
+export const OFFSCREEN_TAIL_ROWS = 8;
+
+export function isMsgRowLive(row: { kind: string; m?: Message; parts?: readonly Part[] }, live = false): boolean {
+	if (live) return true;
+	if (row.kind === "user" || row.kind === "system") return row.m?.status === "streaming";
+	if (row.kind === "bot" && row.parts) {
+		return row.parts.some((p) => (p.kind === "msg" ? p.m.status === "streaming" : p.items.some((s) => s.status === "running")));
+	}
+	return false;
+}
+
+export function isOffscreenMsgRow(index: number, totalRows: number, row: { kind: string; m?: Message; parts?: readonly Part[] }, live = false): boolean {
+	if (row.kind === "day") return false;
+	if (totalRows - index <= OFFSCREEN_TAIL_ROWS) return false;
+	return !isMsgRowLive(row, live);
+}
+
 /** 只有过程、没有文字的消息：工具步骤、只有思考的助理消息、帮手执行卡（失败的空消息要让用户看到，不算） */
 /**
  * 单聊用：只有思考、没有文字的一步（不是出错、不是还在生成、没带附件）不单独占一块（决策 0026 同一条规则用到单聊）。

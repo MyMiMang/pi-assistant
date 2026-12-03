@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { fetchBlob } from "../api";
 import { copyText } from "../clipboard";
 import { escLayers } from "../esc-layer";
+import { useBackdropDismiss, useModalFocus } from "../modal-focus";
 import { useModalLayer } from "../modal-stack";
 
 export function cx(...c: (string | false | null | undefined)[]) {
@@ -62,29 +63,37 @@ export function Avatar({ text, color, size = 36, running, agentId, src, testId }
 
 /** fixed：固定尺寸（不随内容变高/变宽、位置不跳），内部自己负责滚动。 */
 export function Modal({ open, onClose, title, children, wide, fixed, testId, ariaLabel, keepMounted }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; wide?: boolean; fixed?: boolean; testId?: string; ariaLabel?: string; keepMounted?: boolean }) {
-	useModalLayer(open, onClose);
+	const layerId = useModalLayer(open, onClose);
+	const titleId = useId();
+	const panelRef = useRef<HTMLDivElement>(null);
+	useModalFocus(open, layerId, panelRef);
+	const backdrop = useBackdropDismiss(onClose);
 	if (!open && !keepMounted) return null;
 	return createPortal(
-		<div className={cx("fixed inset-0 z-50 items-end justify-center bg-black/40 backdrop-blur-sm sm:items-center sm:p-4", open ? "flex" : "hidden")} onClick={onClose}>
+		<div className={cx("fixed inset-0 z-50 items-end justify-center overscroll-contain bg-black/40 backdrop-blur-sm sm:items-center sm:p-4", open ? "flex" : "hidden")} {...backdrop}>
 			<div
+				ref={panelRef}
+				tabIndex={-1}
 				className={cx(
 					"pa-modal flex w-full flex-col overflow-hidden max-sm:rounded-b-none",
 					fixed ? "h-[92dvh] shrink-0 sm:h-[min(720px,90dvh)]" : "max-h-[92dvh]",
 					wide ? (fixed ? "sm:w-[min(56rem,100%)]" : "sm:max-w-4xl") : "sm:max-w-md",
 				)}
 				data-testid={testId}
-				role={ariaLabel ? "dialog" : undefined} aria-label={ariaLabel}
-				onClick={(e) => e.stopPropagation()}
+				role={open ? "dialog" : undefined}
+				aria-modal={open ? true : undefined}
+				aria-label={open ? ariaLabel : undefined}
+				aria-labelledby={open && title !== undefined && !ariaLabel ? titleId : undefined}
 			>
 				{title !== undefined && (
 					<div className="flex items-center justify-between border-b border-line px-5 py-3">
-						<div className="font-semibold">{title}</div>
+						<div id={titleId} className="font-semibold">{title}</div>
 						<Button variant="ghost" size="icon" onClick={onClose} aria-label="关闭">
 							<X size={18} />
 						</Button>
 					</div>
 				)}
-				<div className={cx("min-h-0 flex-1", fixed ? "overflow-hidden" : "overflow-y-auto")}>{children}</div>
+				<div className={cx("min-h-0 flex-1 overscroll-contain", fixed ? "overflow-hidden" : "overflow-y-auto")}>{children}</div>
 			</div>
 		</div>,
 		document.body,
@@ -316,7 +325,7 @@ export function useConfirm(): [ReactNode, (o: { title: string; body?: ReactNode;
 	const ask = (o: { title: string; body?: ReactNode; ok?: string; danger?: boolean }) => new Promise<boolean>((done) => setSt({ ...o, done }));
 	const close = (v: boolean) => (st?.done(v), setSt(null));
 	const el = (
-		<Modal open={!!st} onClose={() => close(false)} testId="confirm-dialog">
+		<Modal open={!!st} onClose={() => close(false)} testId="confirm-dialog" ariaLabel={st?.title}>
 			<div className="space-y-3 p-5">
 				<div className="text-base font-semibold">{st?.title}</div>
 				{st?.body && <div className="text-sm text-mut">{st.body}</div>}

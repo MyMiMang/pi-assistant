@@ -2,6 +2,7 @@ import { Check, ChevronDown, Layers, MessageSquarePlus, Pencil, Trash2 } from "l
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
+import { useImeEnter } from "../composer";
 import { useStore } from "../store";
 import { Button, cx, fmtTime, Input, Modal, useConfirm } from "./ui";
 import { useCompactDialog } from "./CompactDialog";
@@ -73,6 +74,7 @@ export function ConversationMenu({ agentId }: { agentId: string }) {
 		}
 	};
 	const closeRename = () => (setRenaming(null), setRenameErr(""));
+	const renameEnter = useImeEnter(() => void submitRename(), { resetKey: renaming?.id ?? null });
 	return (
 		<>
 			{confirmDlg}
@@ -152,7 +154,7 @@ export function ConversationMenu({ agentId }: { agentId: string }) {
 						autoFocus
 						value={renaming?.value ?? ""}
 						onChange={(e) => setRenaming((r) => (r ? { ...r, value: e.target.value } : r))}
-						onKeyDown={(e) => e.key === "Enter" && void submitRename()}
+						{...renameEnter}
 						placeholder="对话名称"
 						data-testid="conv-rename-input"
 					/>

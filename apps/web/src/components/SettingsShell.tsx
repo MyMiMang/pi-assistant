@@ -92,7 +92,7 @@ export function SettingsShell({
 			role="dialog"
 			aria-modal="true"
 			aria-label={t("设置")}
-			className="pa-settings-page fixed inset-x-0 top-0 z-50 flex h-[var(--pa-vvh)] w-full flex-col overflow-hidden bg-bg text-fg sm:flex-row"
+			className="pa-settings-page fixed inset-x-0 top-0 z-50 flex h-[var(--pa-vvh)] w-full flex-col overflow-hidden overscroll-contain bg-bg text-fg sm:flex-row"
 		>
 			<aside className="pa-settings-side safe-top flex shrink-0 flex-col border-b border-line bg-side sm:h-full sm:w-60 sm:border-r sm:border-b-0">
 				<div className="flex h-12 shrink-0 items-center justify-between px-3 sm:h-auto sm:px-3 sm:pt-3.5 sm:pb-2">

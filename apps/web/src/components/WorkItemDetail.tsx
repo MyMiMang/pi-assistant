@@ -4,6 +4,7 @@ import { api, download } from "../api";
 import type { Room, WorkAsk } from "../types";
 import { WorkAsks } from "./RoomPeer";
 import { Badge, Help, Modal, Select, fmtTime } from "./ui";
+import { useImeEnter } from "../composer";
 
 /** 任务详情、新建任务与「等你决定」的回答框；看板本体在 WorkItems.tsx。 */
 export interface NeedsUser { question: string; options: string[]; reason: string; requestId: string | null; at: number }
@@ -74,7 +75,6 @@ export function DecisionBox({ item, onDone, compact }: { item: WorkSummary; onDo
 	const [busy, setBusy] = useState(false);
 	const [err, setErr] = useState("");
 	const nu = item.needsUser;
-	if (!nu) return null;
 	const answer = async (a: string) => {
 		if (busy || !a.trim()) return;
 		setBusy(true);
@@ -89,6 +89,8 @@ export function DecisionBox({ item, onDone, compact }: { item: WorkSummary; onDo
 			setBusy(false);
 		}
 	};
+	const enter = useImeEnter(() => void answer(text));
+	if (!nu) return null;
 	return (
 		<div className="pa-work-decision" data-testid="work-decision" data-work-item={item.id}>
 			<p className="pa-work-decision-q"><HelpCircle className="pa-ic" />{nu.question}</p>
@@ -97,7 +99,7 @@ export function DecisionBox({ item, onDone, compact }: { item: WorkSummary; onDo
 				{nu.options.map((o) => <button key={o} className="pa-chip sm" disabled={busy} onClick={() => void answer(o)} data-testid="work-decision-option">{o}</button>)}
 			</div>
 			<div className="pa-work-decision-free">
-				<input className="pa-input !h-8 text-sm" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void answer(text)} placeholder="或者写一句你的决定" aria-label="你的决定" data-testid="work-decision-text" />
+				<input className="pa-input !h-8 text-sm" value={text} onChange={(e) => setText(e.target.value)} {...enter} placeholder="或者写一句你的决定" aria-label="你的决定" data-testid="work-decision-text" />
 				<button className="pa-btn sm primary" disabled={busy || !text.trim()} onClick={() => void answer(text)} data-testid="work-decision-send">{busy ? <Loader2 className="pa-ic animate-spin" /> : "交给管理者"}</button>
 			</div>
 			{err ? <p className="pa-work-error" role="alert">{err}</p> : null}
