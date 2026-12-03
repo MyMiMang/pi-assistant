@@ -21,6 +21,9 @@ export class BrowserPages implements BrowserSessionPort {
 	private defaultContext: ContextRecord | null = null;
 	private switching: Promise<void> | null = null;
 	private selectionGeneration = 0;
+	private listeners = new Set<() => void>();
+	subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+	private changed() { for (const listener of this.listeners) { try { listener(); } catch { /* observer cannot break page/control changes */ } } }
 	constructor(readonly agentId: string, private deps: {
 		context(): Promise<{ ctx: BrowserContext; runtimeId: string }>;
 		isolated(): Promise<BrowserContext>;
@@ -43,6 +46,7 @@ export class BrowserPages implements BrowserSessionPort {
 			for (const [id, page] of this.owned) if (page.page.context() === ctx) this.owned.delete(id);
 			if (this.defaultContext === r) this.defaultContext = null;
 			if (this.isolated === r) this.isolated = null;
+			this.changed();
 		});
 		return record;
 	}
@@ -58,10 +62,11 @@ export class BrowserPages implements BrowserSessionPort {
 			r = { page, agentId: this.agentId, isolated: ctx.isolated, identity: { runtimeId: ctx.runtimeId, contextId: ctx.id, pageId: randomUUID(), generation: 1 }, control: new BrowserInputControl(this.deps.paused) };
 			this.owned.set(r.identity.pageId, r);
 			const ref = r;
-			page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) ref.identity.generation++; });
-			page.on("close", () => { this.owned.delete(ref.identity.pageId); if (this.current === ref.identity.pageId) this.current = null; });
+			page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) { ref.identity.generation++; this.changed(); } });
+			page.on("close", () => { this.owned.delete(ref.identity.pageId); if (this.current === ref.identity.pageId) this.current = null; this.changed(); });
 		}
 		if (select) { this.selectionGeneration++; this.current = r.identity.pageId; this.selectedByContext.set(ctx.ctx, r.identity.pageId); }
+		this.changed();
 		return r;
 	}
 	find(page: Page) { return [...this.owned.values()].find((r) => r.page === page); }
@@ -96,6 +101,7 @@ export class BrowserPages implements BrowserSessionPort {
 		this.current = r.identity.pageId;
 		this.selectedByContext.set(page.context(), r.identity.pageId);
 		this.activeIsolated = r.isolated;
+		this.changed();
 	}
 	async switchContext(mode: "shared" | "isolated") {
 		if (this.switching) throw new Error("浏览器环境正在切换");
@@ -117,7 +123,7 @@ export class BrowserPages implements BrowserSessionPort {
 			this.current = this.selectedByContext.get((await this.activeContext()).ctx) ?? null;
 			for (const control of controls) control.thaw();
 		})();
-		try { await this.switching; } finally { this.switching = null; }
+		try { await this.switching; } finally { this.switching = null; this.changed(); }
 	}
 	capture(page: Page): Lease {
 		const r = this.find(page);
@@ -138,14 +144,16 @@ export class BrowserPages implements BrowserSessionPort {
 	async takeover(page: Page, recover = false) {
 		if (this.switching) throw new Error("浏览器环境正在切换");
 		const r = this.find(page); if (!r) throw new Error("网页不属于这个助理");
-		await r.control.takeover(recover, () => snapshot(page, { withScreenshot: false }));
+		const taking = r.control.takeover(recover, () => snapshot(page, { withScreenshot: false })); this.changed();
+		try { await taking; } finally { this.changed(); }
 		return r.control.generation;
 	}
 	async giveBack(page: Page, expectedGeneration?: number) {
 		if (this.switching) throw new Error("浏览器环境正在切换");
 		const r = this.find(page); if (!r) throw new Error("网页不属于这个助理");
 		if (expectedGeneration !== undefined && r.control.generation !== expectedGeneration) throw new Error("这张接管卡片已过期，当前控制权保持不变");
-		if (r.control.state !== "agent") await r.control.giveBack(() => snapshot(page, { withScreenshot: false }));
+		try { if (r.control.state !== "agent") { const giving = r.control.giveBack(() => snapshot(page, { withScreenshot: false })); this.changed(); await giving; } }
+		finally { this.changed(); }
 	}
 	async info(): Promise<BrowserPageInfo[]> {
 		return Promise.all([...this.owned.values()].filter(r => !r.page.isClosed()).map(async (r) => ({ ...r.identity, title: await r.page.title().catch(() => ""), url: r.page.url(), isolated: r.isolated, control: r.control.state, controlGeneration: r.control.generation, error: r.control.error })));
@@ -155,5 +163,5 @@ export class BrowserPages implements BrowserSessionPort {
 		this.invalidate();
 		await isolated?.ctx.close().catch(() => {});
 	}
-	invalidate() { for (const r of this.owned.values()) r.identity.generation++; this.owned.clear(); this.contexts.clear(); this.selectedByContext.clear(); this.current = null; this.defaultContext = this.isolated = null; this.activeIsolated = false; }
+	invalidate() { for (const r of this.owned.values()) r.identity.generation++; this.owned.clear(); this.contexts.clear(); this.selectedByContext.clear(); this.current = null; this.defaultContext = this.isolated = null; this.activeIsolated = false; this.changed(); }
 }

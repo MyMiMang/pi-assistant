@@ -131,7 +131,9 @@
 | `pi-packages.ts` | Pi 扩展包（npm/git/本地） |
 | `pi-adapter/models-registry.ts`、`pi-adapter/session-fork.ts` | 模型 / 凭据 / 登录 / 分类器，与会话分支 / 消息读取；均由 `pi-adapter/index.ts` 保持原入口 |
 | `pi-adapter/fast-mode.ts` | 登录与本机 Codex 共用请求级 Fast 钩子和回显快照；均只标可请求、未核实，不把 default 回显当成已加速 |
-| `pi-adapter/cli-models/handle-store.ts` | 渠道句柄 SQLite 存储、旧 JSON 一次性迁移、过期淘汰及会话删除清理；主库复用，临时目录独立 WAL |
+| `pi-adapter/cli-models/handle-store.ts` | 渠道/会话/账号三元 SQLite 句柄、旧表与 JSON 幂等迁移；各账号独立淘汰、会话全账号删除；主库复用，临时目录独立 WAL |
+| `test/agy-account-handoff.test.ts` | 字符超限先免费紧缩、仍超限按需整理，假 AGY A→B→A 账号句柄隔离与旧表迁移 |
+| `test/browser-speed.test.ts`、`browser-route-speed.test.ts` | ACK滑窗/布局缓存失效/变更订阅与本地WS输入不阻塞标签标题读取 |
 | `test/channel-handle-store.test.ts`、`context-v2-matrix.test.ts` | 句柄迁移/重开/隔离与上下文 v2 跨渠道、断点整理、审批及记忆闭环离线矩阵 |
 | `pi-adapter/cli-models/channel-core.ts`、`codex.ts` | 将 service_tier 透传为本轮 serviceTierForTurn；不改 effort、线程默认档或续用指纹，开关不清投影缓存，单次摘要不附加 |
 | `cli-agents/codex-hub.ts` | 共用 app-server 生命周期与模型目录；只读 serviceTiers 声明，兼容旧 additionalSpeedTiers 及缺字段 |
@@ -143,7 +145,7 @@
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox，实时调用 WeakMap 中宿主注入的读取器（未绑定返回 undefined），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生能力、单聊/群聊容量与整理阈值、线路限额 |
-| `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算边界批量归档、超大旧历史临时投影、当前分支按 ID 回查原文 |
+| `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算水位归档、超限发送前 tight 免费紧缩（保护最近四组/锚点/新输入）、compact 全量折叠、当前分支按 ID 回查原文 |
 | `pi-adapter/tool-packs.ts` | 按组延迟声明、SDK 搜索、已完成回合闲置回收；CLI 目录提示沿用原审批 |
 | `pi-adapter/cli-models/tool-gateway.ts` | CLI 稳定工具投影与协议解包纯逻辑；目标调用交 Pi 原生审批执行 |
 | `pi-adapter/working-context-artifacts.ts` | 历史附件摘录和超巨结果的可回查预览，原文不变 |
@@ -236,9 +238,9 @@
 | `agy-tool-images.ts` | 只适配反重力实时工具回包：逐张总览、坐标换算和原图局部；复用 SDK 锁定图像库 |
 | `image-gen/` | 图片生成（providers / routes / extension） |
 | `browser.ts` | 助理浏览器会话与固定运行环境；browserPagesFor 为工具/UI 共用 registry 唯一入口，查看不启动浏览器 |
-| `browser-pages.ts` | 服务端 runtime/context/page 明确身份、owned/popup/isolated/current；共用输入租约与上下文切换屏障 |
+| `browser-pages.ts` | 服务端 runtime/context/page 明确身份、owned/popup/isolated/current；变更订阅推状态，共用输入租约与上下文切换屏障 |
 | `browser-control.ts` | 页级串行输入与接管有界 drain，超时锁定、显式重读恢复/交还 |
-| `browser-frames.ts` | 每Page单CDP流扇出、最新帧背压、绘制ACK、尺寸/文档代际失效；退订不关业务页 |
+| `browser-frames.ts` | 每Page单CDP流、最新帧背压、同尺寸8帧ACK滑窗；布局短窗复用遇尺寸/导航立即失效，退订不关业务页 |
 | `desktop.ts` | 助理电脑开关机、端口、截图；desktopStarting 只读暴露启动中状态 |
 | `desktop/` | backend（后端选择）、computers（谁用哪台，纯逻辑）、lima、wsl、names（容器名保护）、image、image-download、idle、resources、settings |
 | `desktop/image-download.ts` | 统一镜像进度；开机零唤醒快检、后台升级、升级临时唤醒且无人使用才休眠 |

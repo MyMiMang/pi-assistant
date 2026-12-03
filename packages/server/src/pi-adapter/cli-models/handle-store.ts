@@ -8,20 +8,36 @@ import type { SyncEntry } from "./sync-map.ts";
 export const MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 export const MAX_ENTRIES = 500;
 export interface HandleStore {
-	get(key: string): SyncEntry | undefined;
-	set(key: string, entry: SyncEntry): void;
-	delete(key: string): void;
+	get(key: string, scope?: string): SyncEntry | undefined;
+	set(key: string, entry: SyncEntry, scope?: string): void;
+	delete(key: string, scope?: string): void;
 	close?(): void;
 }
 export function ensureChannelHandlesSchema(database: DatabaseSync) {
 	database.exec(`
 		CREATE TABLE IF NOT EXISTS channel_handles (
-			channel TEXT NOT NULL, session_key TEXT NOT NULL, remote_id TEXT NOT NULL,
+			channel TEXT NOT NULL, session_key TEXT NOT NULL, account_scope TEXT NOT NULL DEFAULT '', remote_id TEXT NOT NULL,
 			last_seen TEXT NOT NULL, model TEXT NOT NULL, summary_hash TEXT, updated_at INTEGER NOT NULL,
-			PRIMARY KEY (channel, session_key));
-		CREATE INDEX IF NOT EXISTS channel_handles_updated ON channel_handles(channel, updated_at DESC);
+			PRIMARY KEY (channel, session_key, account_scope));
 		CREATE TABLE IF NOT EXISTS channel_handle_migrations (channel TEXT PRIMARY KEY, migrated_at INTEGER NOT NULL);
 	`);
+	if (!database.prepare("PRAGMA table_info(channel_handles)").all().some(c => c.name === "account_scope")) {
+		database.exec("SAVEPOINT channel_handle_scope");
+		try {
+			database.exec(`
+				CREATE TABLE channel_handles_scoped (
+					channel TEXT NOT NULL, session_key TEXT NOT NULL, account_scope TEXT NOT NULL DEFAULT '',
+					remote_id TEXT NOT NULL, last_seen TEXT NOT NULL, model TEXT NOT NULL, summary_hash TEXT,
+					updated_at INTEGER NOT NULL, PRIMARY KEY(channel, session_key, account_scope));
+				INSERT INTO channel_handles_scoped SELECT channel, session_key, '', remote_id, last_seen, model, summary_hash, updated_at FROM channel_handles;
+				DROP TABLE channel_handles;
+				ALTER TABLE channel_handles_scoped RENAME TO channel_handles;
+				CREATE INDEX channel_handles_updated ON channel_handles(channel, account_scope, updated_at DESC);
+				RELEASE channel_handle_scope;
+			`);
+		} catch (e) { database.exec("ROLLBACK TO channel_handle_scope; RELEASE channel_handle_scope"); throw e; }
+	}
+	database.exec("CREATE INDEX IF NOT EXISTS channel_handles_updated ON channel_handles(channel, account_scope, updated_at DESC)");
 }
 type Row = { remote_id: string; last_seen: string; model: string; summary_hash: string | null; updated_at: number };
 function legacyEntries(file: string | undefined): [string, SyncEntry][] {
@@ -41,7 +57,7 @@ function migrate(database: DatabaseSync, channel: string, file?: string) {
 	database.exec("SAVEPOINT channel_handle_migration");
 	try {
 		if (!database.prepare("SELECT 1 FROM channel_handle_migrations WHERE channel = ?").get(channel)) {
-			const insert = database.prepare("INSERT OR IGNORE INTO channel_handles VALUES(?,?,?,?,?,?,?)");
+			const insert = database.prepare("INSERT OR IGNORE INTO channel_handles(channel,session_key,remote_id,last_seen,model,summary_hash,updated_at) VALUES(?,?,?,?,?,?,?)");
 			for (const [key, e] of legacyEntries(file)) insert.run(channel, key, e.claudeSessionId, e.lastSeen, e.model, e.summaryHash ?? null, e.updatedAt);
 			database.prepare("INSERT INTO channel_handle_migrations VALUES(?,?)").run(channel, Date.now());
 		}
@@ -65,33 +81,35 @@ export function openChannelHandleStore(opts: { dataDir: string; channel: string;
 	let closed = false;
 	// Preserve SyncStore entry identity for the channel core\'s ephemeral WeakMap baseline.
 	const entries = new Map<string, SyncEntry>();
-	const remove = (key: string) => { entries.delete(key); if (closed) return; database.prepare("DELETE FROM channel_handles WHERE channel = ? AND session_key = ?").run(opts.channel, key); };
+	const cacheKey = (key: string, scope: string) => JSON.stringify([key, scope]);
+	const remove = (key: string, scope = "") => { entries.delete(cacheKey(key, scope)); if (closed) return; database.prepare("DELETE FROM channel_handles WHERE channel = ? AND session_key = ? AND account_scope = ?").run(opts.channel, key, scope); };
 	return {
-		get(key) {
+		get(key, scope = "") {
+			const ck = cacheKey(key, scope);
 			if (closed) {
 				if (owned) { database = new DatabaseSync(join(opts.dataDir, "cli-models", "channel-handles.sqlite")); database.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000"); }
 				closed = false; // Existing channel objects may be reused after disposing their processes.
 			}
-			const r = database.prepare("SELECT * FROM channel_handles WHERE channel = ? AND session_key = ?").get(opts.channel, key) as Row | undefined;
-			if (!r) { entries.delete(key); return; }
-			if (Date.now() - r.updated_at >= MAX_AGE_MS) { remove(key); return; }
-			const cached = entries.get(key);
+			const r = database.prepare("SELECT * FROM channel_handles WHERE channel = ? AND session_key = ? AND account_scope = ?").get(opts.channel, key, scope) as Row | undefined;
+			if (!r) { entries.delete(ck); return; }
+			if (Date.now() - r.updated_at >= MAX_AGE_MS) { remove(key, scope); return; }
+			const cached = entries.get(ck);
 			if (cached && cached.claudeSessionId === r.remote_id && cached.lastSeen === r.last_seen && cached.model === r.model && cached.updatedAt === r.updated_at && cached.summaryHash === (r.summary_hash ?? undefined)) return cached;
 			const entry = { claudeSessionId: r.remote_id, lastSeen: r.last_seen, model: r.model, updatedAt: r.updated_at, ...(r.summary_hash === null ? {} : { summaryHash: r.summary_hash }) };
 			if (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value!);
-			entries.set(key, entry);
+			entries.set(ck, entry);
 			return entry;
 		},
-		set(key, e) {
+		set(key, e, scope = "") {
 			if (closed) return; // A disposed channel may still drain its aborted stream.
 			if (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value!);
-			entries.set(key, e);
-			database.prepare(`INSERT INTO channel_handles VALUES(?,?,?,?,?,?,?) ON CONFLICT(channel, session_key) DO UPDATE SET
+			entries.set(cacheKey(key, scope), e);
+			database.prepare(`INSERT INTO channel_handles VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(channel, session_key, account_scope) DO UPDATE SET
 				remote_id=excluded.remote_id, last_seen=excluded.last_seen, model=excluded.model, summary_hash=excluded.summary_hash, updated_at=excluded.updated_at`)
-				.run(opts.channel, key, e.claudeSessionId, e.lastSeen, e.model, e.summaryHash ?? null, e.updatedAt);
-			database.prepare("DELETE FROM channel_handles WHERE channel = ? AND updated_at <= ?").run(opts.channel, Date.now() - MAX_AGE_MS);
-			database.prepare(`DELETE FROM channel_handles WHERE channel = ? AND session_key NOT IN
-				(SELECT session_key FROM channel_handles WHERE channel = ? ORDER BY updated_at DESC, session_key DESC LIMIT ?)`).run(opts.channel, opts.channel, MAX_ENTRIES);
+				.run(opts.channel, key, scope, e.claudeSessionId, e.lastSeen, e.model, e.summaryHash ?? null, e.updatedAt);
+			database.prepare("DELETE FROM channel_handles WHERE channel = ? AND account_scope = ? AND updated_at <= ?").run(opts.channel, scope, Date.now() - MAX_AGE_MS);
+			database.prepare(`DELETE FROM channel_handles WHERE channel = ? AND account_scope = ? AND session_key NOT IN
+				(SELECT session_key FROM channel_handles WHERE channel = ? AND account_scope = ? ORDER BY updated_at DESC, session_key DESC LIMIT ?)`).run(opts.channel, scope, opts.channel, scope, MAX_ENTRIES);
 		},
 		delete: remove,
 		close() { if (!closed) { closed = true; entries.clear(); if (owned) database.close(); } },

@@ -50,6 +50,8 @@ export interface LaunchRequest {
 /** 一个进行中的运行（进程 / 线程）。各家在此基础上加自己的字段。 */
 export interface CliLive {
 	key?: string;
+	/** Captured at launch; never read a later account when settling an old run. */
+	accountScope?: string;
 	/** 原生事件队列；骨架自己会往里放 `{type:"aborted"}` */
 	queue: { push(item: { type: string }): void; next(): Promise<{ type: string }> };
 	dead: boolean;
@@ -163,13 +165,13 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			const item = await l.queue.next();
 			if (l.modelSelection?.aborted) {
 				if (!l.dead) { backend.abort(l); finish(l); }
-				if (l.key) store.delete(l.key);
+				if (l.key) store.delete(l.key, l.accountScope);
 				b.fail("aborted", "模型已切换，旧轮次已停止。");
 				return;
 			}
 			if (item.type === "aborted") {
 				if (!l.dead) finish(l);
-				if (l.key) store.delete(l.key);
+				if (l.key) store.delete(l.key, l.accountScope);
 				b.fail("aborted", "已停止");
 				return;
 			}
@@ -220,12 +222,12 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 							const entry = makeSyncEntry(s.sessionId, l.composite, ctx.messages, b.message, undefined, l.summaryHash);
 							const accepted = pendingState.get(l)?.(s.sessionId);
 							if (accepted) threadState.set(entry, accepted);
-							store.set(l.key, entry);
+							store.set(l.key, entry, l.accountScope);
 						}
 						return;
 					case "fail":
 						finish(l);
-						if (l.key && (b.message.content.length || s.resumeFailed || s.reason === "aborted")) store.delete(l.key);
+						if (l.key && (b.message.content.length || s.resumeFailed || s.reason === "aborted")) store.delete(l.key, l.accountScope);
 						if (s.resumeFailed && ctx.canRetryFresh && !b.message.content.length) return "retry-fresh";
 						if (s.fallbackUsage) b.useFallbackUsage(s.fallbackUsage);
 						if (s.remainderUsage) b.addUsage(s.remainderUsage);
@@ -239,6 +241,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 	function prepare(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined) {
 		const piTools = getCurrentTools(context.messages);
 		const account = backend.accountScope?.();
+		const scope = account && account !== "legacy" ? account : "";
 		const messages = conversationOf(context.messages);
 		const oneShot = piTools.length === 0;
 		const key = oneShot ? undefined : (options?.sessionId ?? `h:${messages[0] ? messageHash(messages[0]) : "empty"}`);
@@ -249,7 +252,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
 		const intent = options;
 		const recovery = intent?.piaContextRecovery;
-		const previous = key ? store.get(key) : undefined;
+		const previous = key ? store.get(key, scope) : undefined;
 		const summaryHash = capabilities.tracksCompactionEntry ? channelSummaryHash(messages, intent?.piaCompactionEntry) : undefined;
 		const hasSummary = !!summaryOf(messages);
 		const summaryChanged = Boolean(summaryHash && summaryHash !== previous?.summaryHash);
@@ -284,7 +287,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				if (inputChars(input) > backend.freshInputMaxChars) return input;
 			}
 		};
-		return { gateway, piTools, account, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
+		return { gateway, piTools, account, scope, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
 	}
 
 	function predictFrame(model: Model<Api>, context: TranscriptContext, options?: CliFrameOptions): CliFramePrediction | undefined {
@@ -306,7 +309,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 
 	async function drive(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined, stream: AssistantMessageEventStream): Promise<void> {
 		const p = prepare(model, context, options);
-		const { piTools, account, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading } = p;
+		const { piTools, account, scope, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading } = p;
 		const b = new SegmentBuilder(model, stream, new Set(piTools.map(t => t.name)), p.gateway ? resolveGatewayCall : undefined);
 		if (account === null) return b.fail("error", "Antigravity 当前账号尚未核对，暂不能启动任务。");
 		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
@@ -404,7 +407,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);
 				if (!recovery && plan.mode === "resume" && attempt === 0 && backend.isResumeFailure(msg)) {
-					if (key) store.delete(key);
+					if (key) store.delete(key, scope);
 					plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: freshInput() };
 					continue;
 				}
@@ -422,6 +425,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				}
 				return projection.hashes ?? unknownTurnState;
 			});
+			l.accountScope = scope;
 			l.summary = summaryOf(messages);
 			l.summaryHash = summaryHash;
 			l.recoveryGeneration = recovery;

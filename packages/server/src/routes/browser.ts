@@ -59,12 +59,17 @@ export function upgradeBrowserViewer(req: IncomingMessage, socket: Duplex, head:
 		let viewer: string | undefined, alive = true, pending = false;
 		const send = (data: unknown) => { if (ws.readyState === 1) ws.send(JSON.stringify(data)); };
 		const authorized = () => { if (ticket.deviceId && getDevice(ticket.deviceId)?.status !== "active") { ws.close(4401, "revoked"); throw new Error("设备授权已撤销"); } };
-		const state = async () => send({ type: "state", pages: await registry.info(), current: registry.selected()?.identity.pageId ?? null, mode: browserRuntimeMode(ticket.agentId), paused: desktopPause.isPaused(ticket.agentId) });
-		void stream.subscribe((frame) => { try { authorized(); send(frame); } catch { /* connection closed */ } }).then((id) => { viewer = id; if (!alive) stream.unsubscribe(id); else { send({ type: "ready" }); void state(); } }).catch((e) => { send({ type: "error", error: String(e) }); ws.close(); });
+		const state = async () => { if (!alive) return; authorized(); send({ type: "state", pages: await registry.info(), current: registry.selected()?.identity.pageId ?? null, mode: browserRuntimeMode(ticket.agentId), paused: desktopPause.isPaused(ticket.agentId) }); };
+		let stateTimer: ReturnType<typeof setTimeout> | undefined;
+		const unsubscribe = registry.subscribe(() => {
+			if (!alive || stateTimer) return;
+			stateTimer = setTimeout(() => { stateTimer = undefined; void state().catch(() => {}); }, 80);
+		});
+		void stream.subscribe((frame) => { try { authorized(); send(frame); } catch { /* connection closed */ } }).then((id) => { viewer = id; if (!alive) stream.unsubscribe(id); else { send({ type: "ready" }); void state().catch(() => {}); } }).catch((e) => { send({ type: "error", error: String(e) }); ws.close(); });
 		const timer = setInterval(() => { try { authorized(); if (ws.readyState !== 1) return; if (ws.bufferedAmount > 4 * 1024 * 1024) ws.close(4408, "slow_viewer"); else ws.ping(); } catch { /* revoked */ } }, 15_000);
 		let lastPong = Date.now(); ws.on("pong", () => { lastPong = Date.now(); });
 		const heartbeat = setInterval(() => { if (Date.now() - lastPong > 45_000) ws.terminate(); }, 15_000);
-		ws.on("close", () => { alive = false; clearInterval(timer); clearInterval(heartbeat); if (viewer) stream.unsubscribe(viewer); });
+		ws.on("close", () => { alive = false; unsubscribe(); clearTimeout(stateTimer); clearInterval(timer); clearInterval(heartbeat); if (viewer) stream.unsubscribe(viewer); });
 		ws.on("error", () => ws.close());
 		ws.on("message", (raw) => {
 			let m: BrowserInput & { type: string; requestId?: string; width?: number; height?: number };
@@ -77,6 +82,7 @@ export function upgradeBrowserViewer(req: IncomingMessage, socket: Duplex, head:
 			if (pending) return send({ type: "result", requestId: m.requestId, error: "上一步仍在进行，请等待；不要重放操作" });
 			pending = true;
 			void (async () => {
+				let pushState = m.type !== "input" || m.kind === "navigate";
 				try {
 					authorized();
 					if (m.type !== "select" && !sameBrowserIdentity(m, pageRecord.identity)) throw new Error("网页已变化，请重新读取");
@@ -93,14 +99,14 @@ export function upgradeBrowserViewer(req: IncomingMessage, socket: Duplex, head:
 						const pauseVersion = desktopPause.version(ticket.agentId);
 						const check = () => { authorized(); if (pauseVersion !== desktopPause.version(ticket.agentId)) throw new Error("暂停前的操作已取消"); stream.check(viewer!, m, m.seq); };
 						await pageRecord.control.run("user", m.controlGeneration, check, async (checkAgain) => {
-							await stream.validateLayout(); checkAgain();
+							await stream.validateLayout({ maxAgeMs: 400 }); checkAgain();
 							const frame = stream.check(viewer!, m, m.seq);
 							await executeViewerInput(pageRecord.page, m, frame.width, frame.height);
 						});
 					} else throw new Error("不支持的网页操作");
 					send({ type: "result", requestId: m.requestId });
-				} catch (e) { send({ type: "result", requestId: m.requestId, error: e instanceof Error ? e.message : String(e) }); }
-				finally { pending = false; await state(); }
+				} catch (e) { pushState = true; send({ type: "result", requestId: m.requestId, error: e instanceof Error ? e.message : String(e) }); }
+				finally { pending = false; if (pushState) await state().catch(() => {}); }
 			})();
 		});
 	});

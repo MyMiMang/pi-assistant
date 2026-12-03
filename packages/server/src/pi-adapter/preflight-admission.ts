@@ -16,7 +16,7 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 	if (!model || s.isStreaming || s.isCompacting) return !cancelled();
 	const caps = channelCapabilities(model);
 	archiveIdleWorkingContext(s, model.contextWindow);
-		const overBudget = () => {
+	const overBudget = () => {
 		const content = [{ type: "text" as const, text: input.text }, ...input.images ?? []];
 		const timestamp = Date.now();
 		const messages = convertToLlm([...s.sessionManager.buildSessionProjection().messages, input.customType
@@ -34,6 +34,8 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 		return (cli?.tokens ?? estimateContextTokens(frame, model)) > tokenBudget
 			|| (cli?.mode !== "continuation" && Number.isFinite(charBudget) && (cli?.chars ?? inputChars(renderFreshInput(messages))) > charBudget);
 	};
+	if (!overBudget()) return !cancelled();
+	archiveIdleWorkingContext(s, model.contextWindow, { mode: "tight" });
 	if (!overBudget()) return !cancelled();
 	if (!caps.supportsSummary) throw new Error("当前原生编程工具渠道不支持自动整理摘要，且工作视图瘦身后历史仍超出模型容量（原历史已完整保留）；请先切换到其他支持整理的模型完成一次整理，再切回继续。");
 	return compactSession(s, undefined, undefined, { trigger: "preflight" }).then(

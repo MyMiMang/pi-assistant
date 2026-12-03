@@ -4,10 +4,10 @@ import { registerHistoryTool } from "@pi-assistant/ext-delivery";
 import { HISTORY_TOOL, readHistoryRecord, workingContextPlan, workingMessages } from "./working-context.ts";
 
 /** Measure effective LLM context after persisting recoverable archival edits. */
-export function archiveIdleWorkingContext(session: AgentSession, contextWindow: number): number {
+export function archiveIdleWorkingContext(session: AgentSession, contextWindow: number, opts?: { mode?: "watermark" | "tight" }): number {
 	const manager = session.sessionManager;
 	if (session.getActiveToolNames().includes(HISTORY_TOOL)) {
-		const { edits } = workingContextPlan(manager.buildSessionProjection().entries, contextWindow);
+		const { edits } = workingContextPlan(manager.buildSessionProjection().entries, contextWindow, opts);
 		for (const edit of edits) manager.appendContextEdit(edit.targetId, edit.replacement);
 		if (edits.length) session.refreshContext();
 	}

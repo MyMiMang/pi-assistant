@@ -12,7 +12,7 @@ export const ARCHIVE_NOTE = "[Archived tool records: history_read]";
 type Group = { entry: ProjectedSessionEntry; message: Assistant; results: { entry: ProjectedSessionEntry; message: Result }[]; tokens: number };
 
 /** Complete call/result groups only. Pending, ambiguous and recent tool exchanges stay intact. */
-export function workingContextPlan(entries: readonly ProjectedSessionEntry[], contextWindow: number, { mode = "watermark" }: { mode?: "watermark" | "compact" } = {}) {
+export function workingContextPlan(entries: readonly ProjectedSessionEntry[], contextWindow: number, { mode = "watermark" }: { mode?: "watermark" | "tight" | "compact" } = {}) {
 	const positions = new Map(entries.map((e, i) => [e, i]));
 	const boundary = Math.max(entries.findLastIndex(e => e.messages.some(m => m.role === "user")), -1);
 	const anchor = entries.findLastIndex(e => e.messages.some(m => m.role === "assistant"));
@@ -35,10 +35,11 @@ export function workingContextPlan(entries: readonly ProjectedSessionEntry[], co
 	}
 	const low = Math.max(4000, Math.min(16000, Math.floor(contextWindow / 6)));
 	let tokens = groups.reduce((n, g) => n + g.tokens, 0), count = groups.length;
-	const triggered = mode === "compact" || tokens > low * 2 || (count > 24 && tokens > low);
+	const triggered = mode !== "watermark" || tokens > low * 2 || (count > 24 && tokens > low);
 	const archived: Group[] = [];
 	const protectedGroup = (g: Group, i: number) => positions.get(g.entry) === anchor || i >= groups.length - 4;
 	if (mode === "compact") archived.push(...groups);
+	else if (mode === "tight") archived.push(...groups.filter((g, i) => !protectedGroup(g, i)));
 	else if (triggered) {
 		// A: prefer settled older turns. B: only under remaining pressure, complete earlier groups in this turn.
 		for (const phase of ["old", "current"] as const) {
@@ -63,7 +64,7 @@ export function workingContextPlan(entries: readonly ProjectedSessionEntry[], co
 		if ((mode !== "compact" && i >= boundary) || entry.messages.length !== 1 || entry.sourceEntry.type !== "message") continue;
 		replaceMessage(entry, entry.messages[0], archiveAttachmentExcerpt(entry.messages[0], entry.sourceEntry.id));
 	}
-	if (mode === "watermark" && tokens > low * 2) for (const [i, group] of groups.entries()) {
+	if (mode === "tight" || (mode === "watermark" && tokens > low * 2)) for (const [i, group] of groups.entries()) {
 		if (i < groups.length - 4 || i >= groups.length - 1 || positions.get(group.entry) === anchor) continue;
 		for (const r of group.results) replaceMessage(r.entry, r.message, archiveLargeResult(r.message, r.entry.sourceEntry.id));
 	}
@@ -91,7 +92,7 @@ export function workingContextPlan(entries: readonly ProjectedSessionEntry[], co
 }
 
 /** Also used before the first request/explicit compaction of a legacy session, before a boundary can persist edits. */
-export function workingMessages(messages: readonly Message[], entries: readonly ProjectedSessionEntry[], contextWindow: number, options?: { mode?: "watermark" | "compact" }): Message[] {
+export function workingMessages(messages: readonly Message[], entries: readonly ProjectedSessionEntry[], contextWindow: number, options?: { mode?: "watermark" | "tight" | "compact" }): Message[] {
 	const index = new Map<string, { entries: ProjectedSessionEntry[]; next: number }>();
 	const key = (m: Message) => {
 		const ids = m.role === "assistant" ? m.content.flatMap(b => b.type === "toolCall" ? [b.id] : []) : [];

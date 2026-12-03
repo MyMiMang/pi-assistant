@@ -94,7 +94,7 @@ async function processPhase(phase: "seed" | "restart", dir: string, scenario: Sc
 			assert.ok(launch?.event === "launch" && input?.event === "turn");
 			assert.equal(launch.conversation, null);
 			assert.ok(input.text.includes(String(original.content)));
-			assert.equal(channel.store.get("same-pi-session")?.claudeSessionId, launch.conversationId);
+			assert.equal(channel.store.get("same-pi-session", scope)?.claudeSessionId, launch.conversationId);
 			await writeFile(snapshotPath, JSON.stringify({ pid: process.pid, scope, reply, conversation: launch.conversationId }));
 			// Recreate the precise durable boundary left by an interrupted switch. Neither
 			// the live identity nor the journal gets changed by shutting down this worker.
@@ -133,7 +133,7 @@ async function processPhase(phase: "seed" | "restart", dir: string, scenario: Sc
 		if (resume) assert.equal(scope, seed.scope);
 		else assert.notEqual(scope, seed.scope);
 		// The stale entry and its matching history are really present on restart.
-		assert.equal(channel.store.get("same-pi-session")?.claudeSessionId, seed.conversation);
+		assert.equal(channel.store.get("same-pi-session", seed.scope)?.claudeSessionId, seed.conversation);
 		const result = await turn(messages);
 		assert.equal(result.stopReason, "stop", result.errorMessage ?? "fixture restart turn failed");
 		const events = await trace();

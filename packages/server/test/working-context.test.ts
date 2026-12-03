@@ -26,6 +26,22 @@ function group(i: number, size: number) {
  return [user(i*3), entry(`a${i}`, assistant), entry(`r${i}`, { role: "toolResult", toolCallId: `call${i}`, toolName: "read", content: [{ type: "text", text: "x".repeat(size) }], timestamp: i*3 + 2, isError: i === 1 })];
 }
 
+test("tight 忽略高水位但保护最近四组/锚点/当前附件及未配对组", () => {
+ const attachment = "<<<文件内容 large.txt\n" + "a".repeat(5000) + "\n文件内容>>>";
+ const old = entry("old-attachment", { role: "user", content: attachment, timestamp: 1 });
+ const current = entry("current-attachment", { role: "user", content: attachment, timestamp: 100 });
+ const entries = [old, ...Array.from({length:8}, (_, i) => group(i,9000).slice(1)).flat(), ...group(99,0).slice(1,2), current];
+ assert.equal(workingContextPlan(entries,200000).triggered,false);
+ const plan = workingContextPlan(entries,200000,{mode:"tight"});
+ assert.equal(plan.omitted.size,4);assert.ok(plan.edits.some(e=>e.targetId==="old-attachment"));
+ for(const id of ["current-attachment","a99",...Array.from({length:4},(_,i)=>"a"+(i+4)),...Array.from({length:4},(_,i)=>"r"+(i+4))])
+  assert.ok(!plan.edits.some(e=>e.targetId===id),id);
+ const huge = [user(0), ...Array.from({length:4},(_,i)=>group(i,i===1?100000:100).slice(1)).flat()];
+ const preview = workingContextPlan(huge,1000000,{mode:"tight"});
+ assert.equal(preview.omitted.size,0);assert.ok(preview.edits.some(e=>e.targetId==="r1"));
+ assert.ok(!preview.edits.some(e=>e.targetId==="a1" || e.targetId==="a3" || e.targetId==="r3"));
+});
+
 test("正常水位不改写，超水位按整组归档，当前回合及最近四组保留", () => {
  const short = Array.from({length: 8}, (_, i) => group(i, 12)).flat();
  assert.deepEqual(workingContextPlan(short, 24000).edits, []);

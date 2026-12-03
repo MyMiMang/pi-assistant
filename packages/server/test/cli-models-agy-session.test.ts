@@ -22,7 +22,7 @@ import { createPiSession, defineTool, disposeSession, lastAssistantText, PiModel
 import type { Env } from "../src/routes/common.ts";
 import { mountToolBridgeRoutes } from "../src/routes/tool-bridge.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
-import { setActiveAgyRtAccount } from "../src/cli-agents/agy-account-journal.ts";
+import { accountScope, setActiveAgyRtAccount } from "../src/cli-agents/agy-account-journal.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-agy.mjs");
 const dataDir = mkdtempSync(join(tmpdir(), "pia-agy-session-"));
@@ -142,7 +142,7 @@ test("切账号及已保存摘要后，超过用户入口字符数的工具结�
 	const session = await createAgyTestSession("agy-account-tool-return", ran, large);
 	try {
 		await promptSession(session, "账号 A 已完成的前序任务");
-		const first = channel.store.get(session.sessionId)?.claudeSessionId;
+		const first = channel.store.get(session.sessionId, accountScope() ?? "")?.claudeSessionId;
 		assert.ok(first);
 		const entry = session.sessionManager.getBranch().find(e => e.type === "message" && e.message.role === "user")!;
 		session.sessionManager.appendCompaction("前序任务已完成，继续核验当前任务。", entry.id, 100_000);
@@ -156,7 +156,7 @@ test("切账号及已保存摘要后，超过用户入口字符数的工具结�
 		setScenario("meta");
 		await promptSession(session, "继续新账号的同一对话");
 		const second = JSON.parse(lastAssistantText(session));
-		assert.notEqual(channel.store.get(session.sessionId)?.claudeSessionId, first, "账号隔离，不串用旧账号会话");
+		assert.notEqual(channel.store.get(session.sessionId, accountScope() ?? "")?.claudeSessionId, first, "账号隔离，不串用旧账号会话");
 		assert.equal(second.seq, 2, "新账号线程后续仍可增量续接");
 	} finally { await disposeSession(session); channel.disposeAll(); setActiveAgyRtAccount(null); }
 });

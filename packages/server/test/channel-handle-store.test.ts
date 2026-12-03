@@ -52,7 +52,7 @@ test("损坏 JSON 标记完成不崩；迁移保留最新500条且不覆盖已�
 	const reopened = openChannelHandleStore({ dataDir: dir, channel: "bad", legacyJson: file });
 	assert.equal(reopened.get("revive"), undefined); reopened.close!();
 	const database = new DatabaseSync(":memory:"); ensureChannelHandlesSchema(database); ensureChannelHandlesSchema(database);
-	database.prepare("INSERT INTO channel_handles VALUES(?,?,?,?,?,?,?)").run("many", "k500", "existing", "a", "m", null, Date.now());
+	database.prepare("INSERT INTO channel_handles(channel,session_key,remote_id,last_seen,model,summary_hash,updated_at) VALUES(?,?,?,?,?,?,?)").run("many", "k500", "existing", "a", "m", null, Date.now());
 	writeFileSync(file, JSON.stringify(Object.fromEntries(Array.from({ length: 510 }, (_, i) => ["k" + i, entry("r" + i, Date.now() - 1000 + i)]))));
 	const many = openChannelHandleStore({ dataDir: dir, channel: "many", legacyJson: file, db: database });
 	assert.equal(many.get("k0"), undefined); assert.equal(many.get("k500")?.claudeSessionId, "existing");
@@ -78,7 +78,7 @@ test("删除对话按 Pi header id 清全部渠道，坏/缺失/非session头安
 	db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES('handles-agent','x','x','x',0)").run();
 	for (const channel of ["claude-code", "codex"]) {
 		const store = openChannelHandleStore({ dataDir: config.dataDir, channel });
-		store.set("pi-header", entry()); store.set("other", entry()); store.close!();
+		store.set("pi-header", entry()); store.set("pi-header", entry("account-A"), "rt:A"); store.set("pi-header", entry("account-B"), "rt:B"); store.set("other", entry()); store.close!();
 	}
 	const c = createConversation("handles-agent"); setConversationSession(c.id, file); deleteConversation(c.id);
 	assert.equal(db.prepare("SELECT count(*) n FROM channel_handles WHERE session_key = 'pi-header'").get()!.n, 0);

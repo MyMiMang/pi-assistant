@@ -74,6 +74,7 @@ const MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 /** 内存 + 小 JSON 文件。文件坏了 / 读不到当作空表（只是少了续用，不影响对话）。 */
 export class SyncStore {
 	private map = new Map<string, SyncEntry>();
+	private scopes = new Map<string, Map<string, SyncEntry>>();
 	private loaded = false;
 
 	constructor(private readonly file: string | null) {}
@@ -83,38 +84,46 @@ export class SyncStore {
 		this.loaded = true;
 		if (!this.file || !existsSync(this.file)) return;
 		try {
-			const raw = JSON.parse(readFileSync(this.file, "utf8")) as Record<string, SyncEntry>;
-			for (const [k, v] of Object.entries(raw)) if (v && typeof v.claudeSessionId === "string" && typeof v.lastSeen === "string") this.map.set(k, v);
+			const raw = JSON.parse(readFileSync(this.file, "utf8"));
+			const read = (values: Record<string, SyncEntry>) => new Map(Object.entries(values).filter(([, v]) => v && typeof v.claudeSessionId === "string" && typeof v.lastSeen === "string"));
+			this.map = read(raw.version === "scoped-v1" ? raw.entries : raw);
+			if (raw.version === "scoped-v1") for (const [scope, entries] of raw.scopes) this.scopes.set(scope, read(entries));
 		} catch {
 			// 坏文件：忽略
 		}
 	}
 
-	get(key: string): SyncEntry | undefined {
-		this.load();
-		return this.map.get(key);
+	private scoped(scope: string) {
+		if (!scope) return this.map;
+		let map = this.scopes.get(scope); if (!map) this.scopes.set(scope, map = new Map()); return map;
 	}
 
-	set(key: string, entry: SyncEntry): void {
+	get(key: string, scope = ""): SyncEntry | undefined {
 		this.load();
-		this.map.set(key, entry);
+		return this.scoped(scope).get(key);
+	}
+
+	set(key: string, entry: SyncEntry, scope = ""): void {
+		this.load();
+		this.scoped(scope).set(key, entry);
 		this.save();
 	}
 
-	delete(key: string): void {
+	delete(key: string, scope = ""): void {
 		this.load();
-		if (this.map.delete(key)) this.save();
+		if (this.scoped(scope).delete(key)) this.save();
 	}
 
 	private save(): void {
 		if (!this.file) return;
 		const now = Date.now();
-		const live = [...this.map].filter(([, v]) => now - v.updatedAt < MAX_AGE_MS).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, MAX_ENTRIES);
-		this.map = new Map(live);
+		const prune = (map: Map<string, SyncEntry>) => new Map([...map].filter(([, v]) => now - v.updatedAt < MAX_AGE_MS).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, MAX_ENTRIES));
+		this.map = prune(this.map);
+		for (const [scope, map] of this.scopes) this.scopes.set(scope, prune(map));
 		try {
 			mkdirSync(dirname(this.file), { recursive: true });
 			const tmp = `${this.file}.${process.pid}.tmp`;
-			writeFileSync(tmp, JSON.stringify(Object.fromEntries(live)));
+			writeFileSync(tmp, JSON.stringify(this.scopes.size ? { version: "scoped-v1", entries: Object.fromEntries(this.map), scopes: [...this.scopes].map(([s, m]) => [s, Object.fromEntries(m)]) } : Object.fromEntries(this.map)));
 			renameSync(tmp, this.file);
 		} catch {
 			// 写不了不影响对话，下次重开会话而已

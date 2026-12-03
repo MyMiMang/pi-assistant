@@ -31,6 +31,7 @@ test("工作区真实Page：工具/画面同页、ACK/单流背压、断线保�
 	try {
 		const nav = await call("browser_navigate", { url });
 		const page = await session.page(), record = session.find(page)!;
+		let changes = 0; const offChanges = session.subscribe(() => changes++);
 		stream = browserFrames(record);
 		assert.strictEqual(stream.record.page, page);
 		const frames: BrowserFrame[] = [], slowFrames: BrowserFrame[] = [];
@@ -46,7 +47,8 @@ test("工作区真实Page：工具/画面同页、ACK/单流背压、断线保�
 		assert.match(await call("browser_type", { ref: textbox, text: "工具同页" }), /工具同页/);
 		assert.equal(await page.locator("#name").inputValue(), "工具同页");
 		await page.context().addCookies([{ name: "sid", value: "keep", url }]);
-		await session.takeover(page); assert.equal(record.control.state, "user");
+		const beforeTakeover = changes;
+		await session.takeover(page); assert.equal(record.control.state, "user"); assert.ok(changes > beforeTakeover);
 		assert.match(await call("browser_type", { ref: textbox, text: "不应输入" }), /控制权/);
 		assert.match(await call("browser_snapshot", { screenshot: false }), /工具同页/, "接管仍允许读取");
 		stream.unsubscribe(viewer); stream.unsubscribe(slow); assert.equal(record.control.state, "user"); assert.equal(page.isClosed(), false);
@@ -57,7 +59,8 @@ test("工作区真实Page：工具/画面同页、ACK/单流背压、断线保�
 		assert.throws(() => stream!.check(viewer, first, first.seq), /尚未确认/);
 		stream.ack(nextViewer, nextFrame, nextFrame.seq, nextFrame.width, nextFrame.height);
 		await record.control.run("user", record.control.generation, () => stream!.check(nextViewer, nextFrame, nextFrame.seq), () => page.locator("#name").fill("用户同页"));
-		await session.giveBack(page); assert.equal(record.control.state, "agent");
+		const beforeGiveBack = changes;
+		await session.giveBack(page); assert.equal(record.control.state, "agent"); assert.ok(changes > beforeGiveBack);
 		assert.match(await call("browser_snapshot", { screenshot: false }), /用户同页/);
 		const old = { ...record.identity };
 		await stream.resize(1000, 700); assert.throws(() => stream!.check(nextViewer, old, nextFrame.seq), /尚未确认/);
@@ -101,5 +104,6 @@ test("工作区真实Page：工具/画面同页、ACK/单流背压、断线保�
 		assert.match(await call("browser_context", { mode: "shared" }), /控制权/); await session.giveBack(isolated);
 		await call("browser_context", { mode: "shared" }); assert.strictEqual(await session.page(), opened);
 		stream.unsubscribe(nextViewer);
+		offChanges(); const finalChanges = changes; session.select(opened); assert.equal(changes, finalChanges);
 	} finally { await stream?.dispose(); await closeAllBrowsers(); await new Promise<void>(r => site.close(() => r())); }
 });
