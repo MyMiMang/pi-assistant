@@ -16,7 +16,8 @@ import type { TokenUsage } from "../../cli-agents/events.ts";
 import type { Tool } from "../../cli-agents/tool-bridge.ts";
 import { conversationOf, matchContinuation, renderFreshInput, thinkingToEffort, toolDefOf, userMessagesToClaude, type ClaudeBlock, type Continuation } from "./convert.ts";
 import { SegmentBuilder, type SegmentEvent } from "./segment.ts";
-import { channelSummaryHash, makeSyncEntry, messageHash, planTurn, type SyncEntry, type SyncStore, type TurnPlan } from "./sync-map.ts";
+import type { HandleStore } from "./handle-store.ts";
+import { channelSummaryHash, makeSyncEntry, messageHash, planTurn, type SyncEntry, type TurnPlan } from "./sync-map.ts";
 
 /** 发给命令行工具的用户输入：纯文字或统一的内容块（文字 / base64 图片） */
 export type CliInput = string | ClaudeBlock[];
@@ -106,7 +107,7 @@ export interface CliBackend<L extends CliLive> {
 	dispose?(): void;
 }
 
-export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, store: SyncStore) {
+export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, store: HandleStore) {
 	const live = new Map<string, L>();
 	// The exact sync entry scopes state to a confirmed thread/composite/anchor. Never persist
 	// these hashes or inherit them across a reopen (even if a backend reuses an ID).
@@ -446,7 +447,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 	/** 结束全部进行中的运行（服务关闭 / 测试收尾） */
 	function disposeAll(): void {
 		for (const key of [...live.keys()]) kill(key);
-		backend.dispose?.();
+		try { backend.dispose?.(); } finally { store.close?.(); }
 	}
 
 	return { streamSimple, predictFrame, disposeAll, liveCount: () => live.size, store };

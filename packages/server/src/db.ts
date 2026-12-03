@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
+import { ensureChannelHandlesSchema } from "./pi-adapter/cli-models/handle-store.ts";
 import { migrateMemoryCategories } from "./memory/category-schema.ts";
 
 export const db = new DatabaseSync(config.dbPath);
@@ -199,6 +200,7 @@ for (const [table, col, ddl] of [
 	if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
 }
 migrateMemoryCategories(db);
+ensureChannelHandlesSchema(db);
 db.exec("CREATE INDEX IF NOT EXISTS messages_conv ON messages(conversation_id, created_at)");
 db.exec("CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id)");
 

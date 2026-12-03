@@ -1,5 +1,6 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -310,5 +311,8 @@ test("临时文件不残留：每次运行的私有目录都删掉了", async ()
 	const leftover = () => readdirSync(tmpdir()).filter((n) => n.startsWith("pia-claude-") && !before.includes(n));
 	await until(() => leftover().length === 0, "私有目录被删掉（前面测试里被结束的进程可能还在收尾）", 3000).catch(() => {});
 	assert.deepEqual(leftover(), []);
-	assert.ok(existsSync(join(dataDir, "cli-models", "claude-sessions.json")), "对照表写进了数据目录");
+	const database = new DatabaseSync(join(dataDir, "cli-models", "channel-handles.sqlite"), { readOnly: true });
+	try { assert.ok(database.prepare("SELECT 1 FROM channel_handles WHERE channel = ? AND session_key = ?").get("claude-code", "tmp-1")); }
+	finally { database.close(); }
+	assert.equal(existsSync(join(dataDir, "cli-models", "claude-sessions.json")), false, "不再创建旧 JSON");
 });

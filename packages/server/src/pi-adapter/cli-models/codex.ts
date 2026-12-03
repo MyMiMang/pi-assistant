@@ -20,7 +20,7 @@ import { createCliChannel, type CliBackend, type CliLive, type LaunchRequest, ty
 import { blocksToCodexInput, toolResultToCodex, toolsPromptComposite, userMessagesToClaude } from "./convert.ts";
 import { EventQueue } from "./event-queue.ts";
 import { describeCliError, registerCliProvider, thinkingMapOf } from "./provider.ts";
-import { SyncStore } from "./sync-map.ts";
+import { openChannelHandleStore, type HandleStore } from "./handle-store.ts";
 
 export const CODEX_PROVIDER = "codex";
 /** Pi 的 `api` 字段：自定义流式实现的名字 */
@@ -39,7 +39,7 @@ export interface CodexDeps {
 	idleMs?: number;
 	/** 测试可换成独立的 hub / 对照表 */
 	hub?: CodexHub;
-	store?: SyncStore;
+	store?: HandleStore;
 }
 
 type Item = CodexEvent | { type: "exit"; exit: RpcExit };
@@ -188,7 +188,7 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 export function createCodexChannel(deps: CodexDeps) {
 	const cwdOf = deps.cwd ?? (() => join(deps.dataDir, "cli-models", "work"));
 	const hub = deps.hub ?? new CodexHub({ command: deps.command, commandArgs: deps.commandArgs, cwd: () => (mkdirSync(cwdOf(), { recursive: true }), cwdOf()), baseEnv: managedCliEnv(deps.dataDir, "codex", { baseEnv: deps.baseEnv }), extraEnv: deps.extraEnv, idleMs: deps.idleMs });
-	return { ...createCliChannel(codexBackend(deps, hub), deps.store ?? new SyncStore(join(deps.dataDir, "cli-models", "codex-threads.json"))), hub };
+	return { ...createCliChannel(codexBackend(deps, hub), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: "codex", legacyJson: join(deps.dataDir, "cli-models", "codex-threads.json") })), hub };
 }
 
 export type CodexChannel = ReturnType<typeof createCodexChannel>;

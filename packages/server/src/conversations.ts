@@ -3,6 +3,7 @@
  * agents.conversation_id 记录“当前对话”（新消息默认进入这里）。
  */
 import { bus } from "./bus.ts";
+import { deleteChannelHandlesBySession, readSessionIdFromFile } from "./pi-adapter/cli-models/handle-store.ts";
 import { db, now, uid } from "./db.ts";
 
 export interface ConversationRow {
@@ -91,6 +92,8 @@ export function renameConversation(id: string, title: string) {
 export function deleteConversation(id: string) {
 	const c = getConversation(id);
 	if (!c) return null;
+	const sessionKey = readSessionIdFromFile(c.session_file);
+	if (sessionKey) deleteChannelHandlesBySession(sessionKey);
 	db.prepare("DELETE FROM messages WHERE conversation_id = ?").run(id);
 	db.prepare("DELETE FROM conversations WHERE id = ?").run(id);
 	// 这个对话的单聊项目（表由 chat-projects/store.ts 建；没加载过就没有这张表）

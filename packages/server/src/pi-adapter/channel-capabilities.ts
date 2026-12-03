@@ -10,7 +10,7 @@ export function channelCapabilities(model: Route | undefined) {
 	const ownsContext = !!model && (nativeExecution || CLI_PROVIDER_IDS.includes(model.provider));
 	return {
 		ownsContext, nativeExecution, supportsSummary: !nativeExecution,
-		rawEffort: model?.api === "antigravity-cli",
+		rawEffort: model?.provider === "antigravity" && model.api === "antigravity-cli",
 		freshInputMaxChars: model?.api === "antigravity-cli" ? AGY_INPUT_MAX_CHARS : undefined,
 		tracksCompactionEntry: ownsContext && !nativeExecution, abortsOnModelSwitch: ownsContext,
 	};

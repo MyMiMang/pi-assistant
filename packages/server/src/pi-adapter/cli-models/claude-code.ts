@@ -22,7 +22,7 @@ import { createCliChannel, type CliBackend, type CliLive, type LaunchRequest, ty
 import { toolResultToMcp, userMessagesToClaude, toolsPromptComposite } from "./convert.ts";
 import { EventQueue } from "./event-queue.ts";
 import { describeCliError, registerCliProvider, thinkingMapOf } from "./provider.ts";
-import { SyncStore } from "./sync-map.ts";
+import { openChannelHandleStore, type HandleStore } from "./handle-store.ts";
 
 export const CLAUDE_CODE_PROVIDER = "claude-code";
 /** Pi 的 `api` 字段：自定义流式实现的名字 */
@@ -46,7 +46,7 @@ export interface ClaudeCodeDeps {
 	/** 测试可换成独立的工具桥登记表 */
 	bridge?: ToolBridge;
 	/** 对照表（默认放数据目录的小 JSON） */
-	store?: SyncStore;
+	store?: HandleStore;
 }
 
 type Item = ClaudeEvent | { type: "exit"; exit: ClaudeExit };
@@ -136,7 +136,7 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 
 /** 本渠道一个实例 = 一张进行中运行表 + 一张对照表（带上 deps，重新检测时刷新模型列表要用） */
 export function createClaudeCodeChannel(deps: ClaudeCodeDeps) {
-	return { ...createCliChannel(claudeBackend(deps), deps.store ?? new SyncStore(join(deps.dataDir, "cli-models", "claude-sessions.json"))), deps };
+	return { ...createCliChannel(claudeBackend(deps), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: "claude-code", legacyJson: join(deps.dataDir, "cli-models", "claude-sessions.json") })), deps };
 }
 
 export type ClaudeCodeChannel = ReturnType<typeof createClaudeCodeChannel>;

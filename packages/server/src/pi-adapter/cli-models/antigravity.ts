@@ -24,7 +24,7 @@ import { AGY_IMAGE_HINT, blocksToPlainText, toolsPromptComposite } from "./conve
 import { EventQueue } from "./event-queue.ts";
 import { ProcessPool, releaseProc, resolveToolResults } from "./process-pool.ts";
 import { describeCliError, registerCliProvider } from "./provider.ts";
-import { SyncStore } from "./sync-map.ts";
+import { openChannelHandleStore, type HandleStore } from "./handle-store.ts";
 
 export const ANTIGRAVITY_PROVIDER = "antigravity";
 /** Pi 的 `api` 字段：自定义流式实现的名字 */
@@ -62,7 +62,7 @@ export interface AntigravityDeps {
 	idleMs?: number;
 	/** 测试可换成独立的工具桥登记表 / 对照表 */
 	bridge?: ToolBridge;
-	store?: SyncStore;
+	store?: HandleStore;
 }
 
 type Item = AgyItem | { type: "exit"; exit: AgyExit };
@@ -193,7 +193,7 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 /** 本渠道一个实例 = 一张进行中运行表 + 一个进程池 + 一张对照表 */
 export function createAntigravityChannel(deps: AntigravityDeps) {
 	const state = { families: deps.families ?? [] };
-	const core = createCliChannel(antigravityBackend(deps, state), deps.store ?? new SyncStore(join(deps.dataDir, "cli-models", "agy-conversations.json")));
+	const core = createCliChannel(antigravityBackend(deps, state), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: "antigravity", legacyJson: join(deps.dataDir, "cli-models", "agy-conversations.json") }));
 	return { ...core, setFamilies: (families: AgyFamily[]) => void (state.families = families) };
 }
 

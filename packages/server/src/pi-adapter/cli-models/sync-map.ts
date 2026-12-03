@@ -2,7 +2,7 @@
  * 跨轮续用 claude 会话（方案 §4.4）：按 Pi 会话记一张对照表，
  * 每项 = 工具会话 id + 最后看到的消息标识 + 当时的模型/工具/系统规则。
  * 再切回来只补发锚点之后的对话；锚点已被整理时补发期间摘要。
- * 对照表放内存，同时写一份小 JSON 到数据目录（服务重启后还能续上）。
+ * 生产持久化由 handle-store 的 SQLite 承担；本文件保留纯内存与旧 JSON 契约供兼容测试。
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

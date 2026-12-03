@@ -21,7 +21,7 @@ import { blocksToAcpPrompt, toolsPromptComposite } from "./convert.ts";
 import { EventQueue } from "./event-queue.ts";
 import { ProcessPool, releaseProc, resolveToolResults } from "./process-pool.ts";
 import { describeCliError, type CliErrorStyle } from "./provider.ts";
-import { SyncStore } from "./sync-map.ts";
+import { openChannelHandleStore, type HandleStore } from "./handle-store.ts";
 import { getNativeSessionContext, addNativeSessionCleanup } from "./session-context.ts";
 
 /** 每家 ACP 命令行的配置 */
@@ -56,7 +56,7 @@ export interface AcpDeps {
 	idleMs?: number;
 	/** 测试可换成独立的工具桥登记表 / 对照表 */
 	bridge?: ToolBridge;
-	store?: SyncStore;
+	store?: HandleStore;
 }
 
 type Item = AcpItem | { type: "exit"; exit: AcpExit };
@@ -209,5 +209,5 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 
 /** 一个 ACP 渠道实例 = 一张进行中运行表 + 一个进程池 + 一张对照表 */
 export function createAcpChannel(cfg: AcpChannelConfig, deps: AcpDeps) {
-	return createCliChannel(acpBackend(cfg, deps), deps.store ?? new SyncStore(join(deps.dataDir, "cli-models", `${cfg.name}-sessions.json`)));
+	return createCliChannel(acpBackend(cfg, deps), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: cfg.name, legacyJson: join(deps.dataDir, "cli-models", `${cfg.name}-sessions.json`) }));
 }

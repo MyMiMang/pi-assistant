@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channelCapabilities } from "./channel-capabilities.ts";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { cleanEndpoint, scopedProtocol } from "./relay-capabilities.ts";
@@ -60,7 +61,7 @@ export function attachSendIntent(session: AgentSession, lookup: (model: Model<Ap
 	agent.streamFunction = (model, context, options) => {
 		const { capability, effort } = setting(model);
 		// agy 以目录中的完整模型 ID 选档，不能使用 SDK 收敛后的 reasoning。
-		if (model.provider === "antigravity" && model.api === "antigravity-cli") {
+		if (channelCapabilities(model).rawEffort) {
 			const agyEffort = thinking.kind === "unset" ? undefined : thinking.level;
 			options = { ...options, agyEffort } as typeof options;
 		}

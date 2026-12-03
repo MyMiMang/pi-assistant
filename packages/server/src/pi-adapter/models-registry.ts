@@ -1,5 +1,6 @@
 /** Pi 模型目录、登录、凭据和分类器；由 index.ts 转发稳定接口。 */
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { channelCapabilities } from "./channel-capabilities.ts";
 import type { ClassifierAnswer, ClassifierContext, CredentialStore } from "@earendil-works/pi-ai";
 // 官方公开子路径：原生 System One 传输实现（与内建 typesafe / openrouter classifier 同一实现）。
 import { classify as systemOneClassify } from "@earendil-works/pi-ai/api/typesafe-system-one";
@@ -28,7 +29,7 @@ export const classifierProtocols = (): string[] => Object.keys(CLASSIFIER_PROTOC
 export const isClassifierProtocol = (v: unknown): v is string => typeof v === "string" && Object.prototype.hasOwnProperty.call(CLASSIFIER_PROTOCOLS, v);
 
 /** Pi 元数据里某个模型支持的思考档位（唯一能力来源：模型目录、界面下拉、clamp 都用这一份）。 */
-const supportedThinkingLevels = (m: Model<Api>): string[] => m.api === "antigravity-cli" && m.provider === "antigravity" ? getSupportedThinkingLevels(m).filter((level) => typeof m.thinkingLevelMap?.[level] === "string") : getSupportedThinkingLevels(m);
+const supportedThinkingLevels = (m: Model<Api>): string[] => channelCapabilities(m).rawEffort ? getSupportedThinkingLevels(m).filter((level) => typeof m.thinkingLevelMap?.[level] === "string") : getSupportedThinkingLevels(m);
 
 /** 一个自定义服务声明的 classifier：协议 + 对端模型 id（只含公开元数据，不含 baseUrl / 凭据）。 */
 export interface ClassifierDeclaration {
