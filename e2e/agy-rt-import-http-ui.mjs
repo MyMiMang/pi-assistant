@@ -159,7 +159,7 @@ try {
 	const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 	const text = (scope, value) => scope.getByText(value, { exact: true }).waitFor();
 	const card = page.getByTestId("antigravity-card");
-	const dialog = page.getByRole("dialog", { name: "管理账号" });
+	const dialog = page.getByTestId("agy-accounts-section");
 	const row = account => dialog.getByRole("listitem").filter({ hasText: account.email });
 	const current = (scope, account) => text(scope, `当前账号：${account.email}`);
 	const observed = pending => {
@@ -187,9 +187,8 @@ try {
 	await page.goto(base);
 	await checkHttp(get, 200, status(a, [a]));
 	await current(card, a);
-	get = response(base);
+	assert.equal(await button(card, "管理账号").count(), 0);
 	await button(card, "用 RT 导入账号").click();
-	await checkHttp(get, 200, status(a, [a]));
 	await current(dialog, a);
 	assert.equal(await dialog.locator("input").count(), 1);
 	const token = dialog.getByLabel("刷新令牌（RT）");
@@ -295,9 +294,8 @@ try {
 	evidence.push({ step: "switch B and reload", post: success, readback: afterSwitch, active: await read(active), uiCurrent: b.email, reload });
 	console.log("PASS switch B: HTTP 200, actual B confirmed by browser readback, fixture file and reload");
 
-	get = response(base);
-	await button(card, "管理账号").click();
-	await checkHttp(get, 200, status(b, [a, b]));
+	await dialog.waitFor();
+	assert.equal(await button(row(b), "移除").isDisabled(), true);
 	await button(row(a), "移除").click();
 	const removal = mutation("/remove");
 	await text(page.getByTestId("confirm-dialog"), "移除账号？");
@@ -312,9 +310,6 @@ try {
 	get = response(disabledBase);
 	await page.goto(disabledBase);
 	const unavailable = { available: false, current: null, accounts: [] };
-	await checkHttp(get, 200, unavailable);
-	get = response(disabledBase);
-	await button(card, "管理账号").click();
 	const gated = await checkHttp(get, 200, unavailable);
 	await text(dialog, "此版本暂不支持多账号管理，请使用原来的登录方式。");
 	assert.equal(await button(page, "用 RT 导入账号").count(), 0);

@@ -419,8 +419,9 @@
 | `RelayCapabilityScope.tsx` | 渠道高级设置的能力范围、默认值及精确例外表单 |
 | `ChannelAddWizard.tsx` | 统一「+ 添加渠道」引导弹窗（自定义中转 2 步向导、常用服务商快捷模板、官方登录与独立生图入口，Onboarding 共用） |
 | `ChannelAddModels.tsx` | 模型能力预览胶囊与已有自定义渠道追加/获取模型弹窗 |
-| `CliAgentCard.tsx` | 本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`cliTitle`、`useCliStatuses`、`CLI_KINDS` 供左侧渠道栏分组） |
-| `AgyQuotaPanel.tsx` | Antigravity 多账号实时额度按需读取与手动刷新（卡片摘要 `AgyQuotaSummary`、多账号弹窗单号额度 `AgyAccountQuotaCard`、`useAgyQuota`、本机守卫及共用额度时间/进度条配色工具） |
+| `AgyAccountsSection.tsx` | 本机 Antigravity 内联多账号管理、Google/RT 添加、切换与移除确认；复用额度卡片，当前额度不重复展示 |
+| `CliAgentCard.tsx` | 复用 AgyAccountsSection 平铺账号管理；本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`cliTitle`、`useCliStatuses`、`CLI_KINDS` 供左侧渠道栏分组） |
+| `AgyQuotaPanel.tsx` | Antigravity 多账号实时额度按需读取与手动刷新（卡片摘要 `AgyQuotaSummary`、内联账号区单号额度 `AgyAccountQuotaCard`、`useAgyQuota`、本机守卫及共用额度时间/进度条配色工具） |
 | `ProviderQuotaSection.tsx` | 聊天上下文弹窗与 Codex 卡片共用的多渠道额度/限额展示区块（active 实时刷新/折叠，passive 最近对话限额，unsupported 隐藏） |
 | `CustomProvider.tsx` | 自定义渠道共用工具：常用服务商兜底预设、`useCustomProviders`、原子批量更新 `patchCustomModels`、`LimitField` 与 `deleteImpact` |
 | `provider-icons.ts` | 自动生成的服务图标（勿手改） |
@@ -486,6 +487,7 @@
 | `native-launch-env.mjs` | 原生启动环境测试 helper |
 | `native-acp-package.mjs` | 离线原生 ACP e2e 本地假 npm / binary 包、认证与一次性审批程序；native-acp-ui / native-acp-binary-ui 共用 |
 | `csp-probe.mjs` | CSP 探测 |
+| `agy-inline-accounts.mjs` | 设置工作台内联账号隔离 UI 回归、额度去重与浅深色/窄屏截图；context-ring-quota-ui 复用 |
 | `context-ring-quota-instant.mjs` | `context-ring-quota-ui.mjs` 复用的首帧直出、冷加载占位、内存缓存秒显及 running 切换不卸载验证段 |
 | `demo-pi-package` | 示例 Pi 扩展包 |
 | `chat-generated-image.png` | 图片查看器测试用的示例图 |

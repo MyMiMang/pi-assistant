@@ -1,6 +1,6 @@
 /**
  * Antigravity（反重力）多账号实时额度展示与按需刷新（消费 /api/agy-rt-import/quota 与 /refresh）。
- * 严禁定时轮询；仅在挂载展开、打开管理弹窗、账号变更及用户手动点刷新时按需请求，且仅限本机页面调用。
+ * 严禁定时轮询；仅在挂载展开、账号变更及用户手动点刷新时按需请求，且仅限本机页面调用。
  */
 import type { AgyAccountQuota, AgyQuotaBucket, AgyQuotaGroup, AgyQuotaMapResponse } from "@pi-assistant/shared";
 import { RefreshCw } from "lucide-react";
@@ -259,7 +259,7 @@ export function AgyQuotaSummary({ quota, currentSubject, disabled }: { quota: Ag
 	);
 }
 
-/** 管理账号弹窗里，单个账号下的紧凑实时额度区块。 */
+/** 内联账号管理中，单个账号下的紧凑实时额度区块。 */
 export function AgyAccountQuotaCard({
 	item,
 	loading,

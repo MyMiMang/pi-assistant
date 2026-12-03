@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { chromium } from "playwright-core";
 import { stableShot, waitStable } from "./fixtures/stable-shot.mjs";
+import { checkInlineAccounts } from "./fixtures/agy-inline-accounts.mjs";
 import { runInstantLoadingChecks } from "./fixtures/context-ring-quota-instant.mjs";
 
 // 上下文圆圈多渠道额度 UI 专项测试（纯前端 fixture）：
@@ -457,6 +458,8 @@ try {
 	await page.waitForFunction(() => document.querySelector('[data-testid="agy-quota-summary"]')?.textContent?.includes("5 小时额度"));
 	const agySummaryText = await agySummary.innerText();
 	assert.ok(agySummaryText.indexOf("5 小时额度") < agySummaryText.indexOf("周额度"), "AgyQuotaPanel 渲染 buckets 时 5 小时额度应排在周额度前面");
+
+	await checkInlineAccounts(page, base, root);
 
 	// 3) passive 模式：empty 态安静中文说明 & ok 态限额进度条 + 更新于 HH:mm（均无刷新按钮）
 	await selectAgent(agents[2]);
