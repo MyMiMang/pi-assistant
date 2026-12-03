@@ -3,7 +3,7 @@
  * 临时数据 + Mock + 假 agy（packages/server/test/fixtures/fake-agy.mjs 包一层脚本），绝不调用真实 agy。
  * 覆盖：模型服务页卡片（没装 → 未登录 → 已登录，重新检测不用重启）、模型选择里出现 agy models 按家族去重的 Antigravity 模型
  * （没有 Fast）、单聊选 Claude Sonnet 5.5 发消息看到假 agy 的回答（用量行不显示钱）、
- * 假 agy 调 bash 出现审批卡、批准后回答继续、390 宽不横向溢出。
+ * 假 agy 模拟 headless MCP 权限，Pi 普通档审批/拒绝、完全权限免审批、暂停恢复审批，390 宽不横向溢出。
  */
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -25,7 +25,7 @@ const base = `http://127.0.0.1:${port}`;
 const scenarioFile = join(run.runDir, "scenario");
 writeFileSync(scenarioFile, "text");
 const fixture = makeManagedAgyPreload(root, join(run.runDir, "managed-agy"), scenarioFile);
-const server = startTempServer({ root, port, run, extra: { NODE_OPTIONS: `--import tsx --import ${JSON.stringify(fixture.preload)}` } });
+const server = startTempServer({ root, port, run, extra: { PIA_HOST_CONTROL_DRY_RUN: "1", NODE_OPTIONS: `--import tsx --import ${JSON.stringify(fixture.preload)}` } });
 const j = async (path, method = "GET", body) => { const r = await fetch(base + path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }); assert.ok(r.ok, `${method} ${path} ${r.status}`); return r.json(); };
 const wait = async (fn, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 100)); } throw new Error("condition timed out"); };
 const noOverflow = async (page, label) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `${label}：页面不横向溢出`);
@@ -125,6 +125,26 @@ try {
 	const finalReply = page.locator("main").getByText("got:", { exact: false }).last();
 	await finalReply.scrollIntoViewIfNeeded();
 	await stableShot(page, finalReply, join(OUT, "07-approved-reply.png"));
+	await wait(async () => (await j("/api/agents")).find(a => a.id === agent.id)?.status === "idle");
+
+	// 同一渠道完全权限时交由 Pi 自动放行；暂停后仍要审批且能真正拒绝。
+	const replies = page.locator("main").getByText("got:", { exact: false });
+	const beforeFull = await replies.count();
+	const approvalCount = await page.locator("main").getByText("需要你的批准", { exact: false }).count();
+	assert.equal((await j(`/api/host-control/tier/${agent.id}`, "PUT", { tier: "full", acknowledged: true, confirmFull: true })).ok, true);
+	await send("完全权限下清理旧笔记");
+	await wait(async () => await replies.count() > beforeFull);
+	await wait(async () => (await j("/api/agents")).find(a => a.id === agent.id)?.status === "idle");
+	assert.match(await replies.last().innerText(), /已删除 old-notes\.txt/);
+	assert.equal(await page.locator("main").getByText("需要你的批准", { exact: false }).count(), approvalCount, "完全权限没有新审批卡");
+	await j("/api/host-control/pause", "POST", { paused: true });
+	const beforeDeny = await replies.count();
+	await send("暂停后再次清理旧笔记");
+	await page.getByRole("button", { name: "拒绝", exact: true }).waitFor();
+	await page.getByRole("button", { name: "拒绝", exact: true }).click();
+	await wait(async () => await replies.count() > beforeDeny);
+	assert.match(await replies.last().innerText(), /拒绝/);
+	assert.doesNotMatch(await replies.last().innerText(), /已删除 old-notes\.txt/);
 
 	// ---- 5) 390 宽
 	await page.setViewportSize({ width: 390, height: 844 });

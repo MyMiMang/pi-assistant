@@ -40,6 +40,8 @@ if (argv[0] === "models") {
 	process.exit(0);
 }
 const flag = (f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : null);
+// 按真实 CLI 的 headless 规则：未预先允许的 MCP 在到桥之前被软拒绝，result 仍为 SUCCESS。
+const permissions = JSON.parse(flag("--settings") ?? "{}").permissions ?? {};
 const conversationArg = flag("--conversation");
 const conversationId = conversationArg ?? `fake-conv-${process.pid}-${Date.now().toString(36)}`;
 const scenarioOf = () => {
@@ -95,10 +97,15 @@ function startTool(name, args) {
 	const idx = step++;
 	stepUpdate({ step_index: idx, state: "ACTIVE", step_type: "tool", tool_name: toolName(name), tool_info: { name: toolName(name), parameters: args } });
 	const rid = ++rpcId;
+	if (!permissions.allow?.some(rule => ["mcp(pia_pia/*)", `mcp(pia_pia/${name})`].includes(rule))) {
+		const error = `permission check failed for mcp "pia_pia/${name}": user denied permission for mcp(pia_pia/${name})`;
+		stepUpdate({ step_index: idx, state: "ERROR", step_type: "tool", tool_name: toolName(name), tool_info: { name: toolName(name), parameters: args, error: { type: "permission", message: error } } });
+		return { idx, rid, name, args, denied: true, promise: Promise.resolve({ result: { isError: true, content: [{ type: "text", text: error }] } }) };
+	}
 	const promise = rpc("tools/call", { name, arguments: args, _meta: { progressToken: `00000000-aaaa-bbbb-cccc-dddddddddddd:${idx}`, "antigravity.google/conversation_id": conversationId } }, { id: rid });
 	return { idx, rid, name, args, promise };
 }
-const finishTool = (t, r) => stepUpdate({ step_index: t.idx, state: "DONE", step_type: "tool", tool_name: toolName(t.name), duration_seconds: 0.1, tool_info: { name: toolName(t.name), parameters: t.args, output: textOfResult(r) } });
+const finishTool = (t, r) => !t.denied && stepUpdate({ step_index: t.idx, state: "DONE", step_type: "tool", tool_name: toolName(t.name), duration_seconds: 0.1, tool_info: { name: toolName(t.name), parameters: t.args, output: textOfResult(r) } });
 
 process.on("SIGINT", () => {
 	resultErr("interrupted");

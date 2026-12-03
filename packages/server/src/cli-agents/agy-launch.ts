@@ -59,6 +59,9 @@ export interface AgyArgsInput {
  */
 export function buildAgyArgs(input: AgyArgsInput): string[] {
 	const args = ["--input-format", "stream-json", "--output-format", "stream-json", "--model", input.model, "--agent", AGY_AGENT];
+	// headless 无法交互审批，会把未允许的 MCP 软拒绝并误称「用户拒绝」。只按次放行 Pi 桥，
+	// 实际工具仍由 Pi 的 ext-approval / requests 按档位审批；不启用 CLI 自带工具、不改持久配置。
+	args.push("--settings", JSON.stringify({ permissions: { allow: [`mcp(${AGY_AGENT}_${AGY_AGENT}/*)`] } }));
 	if (input.conversationId) args.push("--conversation", input.conversationId);
 	args.push("-p", "");
 	return args;

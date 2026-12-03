@@ -40,7 +40,7 @@ async function until(cond: () => boolean, what: string, ms = 8000) {
 test("启动参数：-p 空串在最后；续用带 --conversation；环境只留白名单", (t) => {
 	const dataDir = mkdtempSync(join(tmpdir(), "agy-env-"));
 	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
-	assert.deepEqual(buildAgyArgs({ model: "claude-sonnet-5-5-high" }), ["--input-format", "stream-json", "--output-format", "stream-json", "--model", "claude-sonnet-5-5-high", "--agent", "pia", "-p", ""]);
+	assert.deepEqual(buildAgyArgs({ model: "claude-sonnet-5-5-high" }), ["--input-format", "stream-json", "--output-format", "stream-json", "--model", "claude-sonnet-5-5-high", "--agent", "pia", "--settings", JSON.stringify({ permissions: { allow: ["mcp(pia_pia/*)"] } }), "-p", ""]);
 	const resumed = buildAgyArgs({ model: "m", conversationId: "c-1" });
 	assert.deepEqual(resumed.slice(-4), ["--conversation", "c-1", "-p", ""]);
 	const env = buildAgyEnv({ dataDir, baseEnv: { HOME: "/Users/x", PATH: "/bin", GEMINI_API_KEY: "secret", GOOGLE_API_KEY: "k", ANTHROPIC_API_KEY: "a", HTTPS_PROXY: "http://p" }, realHome: "/Users/x" });
@@ -218,6 +218,8 @@ test("命令行参数：--model / --agent / 续用的 --conversation；token 不
 	assert.equal(info.first, "第一句");
 	assert.equal(info.model, "unit-neon-hydrogen-max");
 	assert.equal(info.agent, "pia");
+	assert.deepEqual(JSON.parse(info.argv[info.argv.indexOf("--settings") + 1]), { permissions: { allow: ["mcp(pia_pia/*)"] } }, "续接同样仅允许 Pi 桥，不放开其他 MCP、命令或文件权限");
+	assert.ok(!info.argv.includes("--dangerously-skip-permissions"));
 	assert.deepEqual(info.tools, ["echo"]);
 	assert.equal(info.alwaysLoad, true, "tools/list 带 alwaysLoad");
 	assert.ok(!info.argv.join(" ").includes(proc.bridgeRun.token), "令牌不进命令行");

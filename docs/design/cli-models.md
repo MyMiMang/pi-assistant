@@ -244,6 +244,8 @@ claude -p --input-format stream-json --output-format stream-json --include-parti
     - 并行：一个回复里发两个工具调用时，两个 `tools/call` 几乎同时到（间隔 10 毫秒），agy 同时等着两个结果（不像 Codex 串行）。一条助理消息有几个调用事先不知道，建议收到第一个 `tools/call` 后短暂等待（如 300 毫秒）收齐，再一并交给 Pi。**这个等待时间没有依据，需实现时调。**
 
 ### 5b.2 建议做法
+
+**2026-12-03 权限适配修复（已实现，待本轮发布）**：1.5.23 的后台调用记录显示 `permission check failed for mcp "pia_pia/bash": user denied permission for mcp(pia_pia/bash)`，看图、搜索同样失败，Pi 没收到 `tools/call`，也没有生成审批请求。[官方 headless 文档](https://antigravity.google/docs/cli/headless/#permissions-in-headless-mode) 说明无法交互批准的动作会软拒绝且仍以成功结束；这不能解释成用户点击拒绝。复用 `buildAgyArgs` 给新开、续接、切号等所有启动统一传 `--settings '{"permissions":{"allow":["mcp(pia_pia/*)"]}}'`，只允许 Pi 桥到达 `tool-bridge`，后续仍走 `ext-approval` / `requests.ts` / `hostFileAccess`。不传全局跳过权限，不改私有 HOME 的持久设置，不启用 CLI 自带工具。固定基线 1.5.4 与用户安装的 1.5.23 均以临时空 HOME 的 `--help` 核对支持此公开参数；真实模型未验证。假 agy 补齐缺规则时软拒绝行为，原 Pi 会话用例修复前复现工具未执行、修复后恢复；浏览器回归覆盖普通档批准、完全权限免审批及暂停后拒绝。
 - 渠道 `antigravity`（`pi-adapter/cli-models/antigravity.ts`）；`cli-agents/` 新增 `agy-process.ts`（起进程、写 stdin、读 NDJSON）、`agy-events.ts`（事件→Pi 事件）、`agy-detect.ts`（`agy models`）。**工具桥复用**（`tool-bridge.ts`）：只需 (1) `tools/list` 每个工具补 `_meta.antigravity/alwaysLoad`；(2) 配对键从 `claudecode/toolUseId` 改成「`progressToken` 末段的 `step_index`」，再用 `step_update` 里 `tool` 步骤的 `tool_name`、`parameters` 对上；(3) 为 agy 另外处理 `server/discover` 和 `GET`。
 - 每个 Pi 会话一个长驻的 agy 进程（`--input-format stream-json … -p ""`），因为每次启动要 35 秒；系统提示、工具集、模型变了就重开进程和新会话（带历史文字）。
 - 系统提示写进运行目录里的 `pia.md`，令牌写进 `mcp_config.json`；运行结束删目录。运行目录建在助理数据目录下（不是 agy 的全局配置）。
@@ -258,7 +260,7 @@ claude -p --input-format stream-json --output-format stream-json --include-parti
 - **风险**：(a) 每次启动约 35 秒、一次续用约 45 秒，慢；(b) 没有思考内容；(c) 插话不能并入当轮；(d) 系统提示定死在会话开始；(e) 自定义代理 / 插件 / `alwaysLoad` 都是 1.4.x 的较新功能，版本升级可能变；(f) 全局规则、`GEMINI.md`、全局 MCP 会不会泄漏进来没法验证；(g) 会话文件留在用户的 Antigravity 历史里；(h) 地区限制，Gemini 模型可能用不了；(i) 残留 `list_resources` / `read_resource` / `manage_task` 三个自带工具（无害但不是 100% 纯）；(j) 并行调用的收齐时间没依据。
 - **真实调用次数**：agy 约 25 次真实模型请求（claude-sonnet-5-5 为主，含两次 200 秒的挂起测试）；其余用假 MCP 服务。
 
-- **实现状态（2026-10-26，未提交，待审查）**：已按上面「审查定稿」实现为「实验性」渠道 `antigravity`：`cli-agents/agy-{launch,models,events,process}.ts`、`pi-adapter/cli-models/antigravity.ts`，复用 `channel-core` / `tool-bridge`（加 `_meta alwaysLoad` 和可换配对键）；假 agy 单测、Pi 会话端到端单测和 `e2e/agy-ui.mjs` 通过。与建议做法的差别：(1) 工具什么时候交给 Pi、参数和名字都取自工具桥收到的 `tools/call`（stdout 的 `tool` 步骤只当旁证，二者靠 `step_index` 对得上；Pi 的 toolCall id 是 `agy-<会话 id 前 8 位>-<step_index>`）；(2) 思考强度变了只换进程、用 `--conversation` 续用同一会话（系统提示 / 工具集 / 模型家族变了才新开会话）；(3) 模型不声明能看图（图片经 stdin 没验证过），输入里的图片退化成「[图片]」占位；(4) `server/discover` 回「方法不存在」、`GET` 回 405 沿用工具桥原有行为。未验证：真实 agy 下的并行收齐窗口、`--conversation` 找不到时的报错文字（现按「conversation … not found」匹配）、`--dangerously-skip-permissions` 是否需要（实测的 MCP 调用没有被权限询问挡住）。
+- **实现状态（2026-10-26，未提交，待审查）**：已按上面「审查定稿」实现为「实验性」渠道 `antigravity`：`cli-agents/agy-{launch,models,events,process}.ts`、`pi-adapter/cli-models/antigravity.ts`，复用 `channel-core` / `tool-bridge`（加 `_meta alwaysLoad` 和可换配对键）；假 agy 单测、Pi 会话端到端单测和 `e2e/agy-ui.mjs` 通过。与建议做法的差别：(1) 工具什么时候交给 Pi、参数和名字都取自工具桥收到的 `tools/call`（stdout 的 `tool` 步骤只当旁证，二者靠 `step_index` 对得上；Pi 的 toolCall id 是 `agy-<会话 id 前 8 位>-<step_index>`）；(2) 思考强度变了只换进程、用 `--conversation` 续用同一会话（系统提示 / 工具集 / 模型家族变了才新开会话）；(3) 模型不声明能看图（图片经 stdin 没验证过），输入里的图片退化成「[图片]」占位；(4) `server/discover` 回「方法不存在」、`GET` 回 405 沿用工具桥原有行为。未验证：真实 agy 下的并行收齐窗口、`--conversation` 找不到时的报错文字（现按「conversation … not found」匹配）；权限衔接已按 §5b.2 修复为按次允许 Pi 桥。
 
 ## 6. 第三期：当帮手（让它用自己的工具干活）
 
