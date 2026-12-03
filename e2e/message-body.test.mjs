@@ -78,6 +78,14 @@ test("区分鉴权 / 超时 / 网络 / 上下文 / 服务端 / 未知", () => {
 	assert.equal(assistantErrorKind(""), "unknown");
 });
 
+test("本地上下文拦截：先引导就地整理继续，详情保留原文", () => {
+	const raw = "本次发送上下文超出模型容量，尚未发送。";
+	const v = view({ status: "error", error: raw });
+	assert.equal(v.errorKind, "context");
+	assert.equal(v.errorText, "上下文超出模型上限：可以先点输入框旁的上下文圆环整理后再继续，或换支持更长上下文的模型（必要时再开新对话）");
+	assert.equal(v.errorDetail, raw);
+});
+
 test("对象 / 数组错误取受控可读字段，绝不出现 [object Object]", () => {
 	assert.equal(assistantErrorKind({ message: "insufficient_quota" }), "quota");
 	assert.equal(assistantErrorKind({ error: { message: "Request timed out." } }), "timeout");
@@ -261,12 +269,12 @@ test("意外上下文溢出被自动整理接管：柔和过渡且不提示开�
 	assert.equal(plain.compactionNote, "");
 	assert.equal(plain.showError, true);
 	assert.equal(plain.errorKind, "context");
-	assert.match(plain.errorText, /^上下文超出模型上限：开个新对话再试/);
+	assert.match(plain.errorText, /^上下文超出模型上限：可以先点输入框旁的上下文圆环整理后再继续/);
 
 	// 未被整理接管时，compactionOutcome 单独出现不得抑制红框报错
 	const plainWithOutcome = view({ ...overflow, compactionOutcome: "handed_off" });
 	assert.equal(plainWithOutcome.compactionState, null);
-	assert.match(plainWithOutcome.errorText, /^上下文超出模型上限：开个新对话再试/);
+	assert.match(plainWithOutcome.errorText, /^上下文超出模型上限：可以先点输入框旁的上下文圆环整理后再继续/);
 });
 
 test("兼容旧版（beta.93）无 supersededByCompaction 的历史溢出红框：仅紧跟整理卡片或系统整理消息时柔和推断", () => {

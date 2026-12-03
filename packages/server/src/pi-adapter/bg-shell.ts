@@ -9,7 +9,7 @@
  */
 import { createBashToolDefinition, createLocalBashOperations, type AgentSession, type BashOperations, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { hasActiveContextRun } from "./context-ownership.ts";
+import { hasActiveContextRun, runWithContextRecovery } from "./context-ownership.ts";
 import { BgDetached, type BgOwner, bgLimits, getJob, jobLine, killJob, killOwner, listJobs, tailOf, waitJob, withBackground } from "../bg-jobs.ts";
 
 const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], details: undefined, ...(isError ? { isError } : {}) });
@@ -89,5 +89,6 @@ export async function sendBgResult(session: AgentSession, content: string) {
 		session.agent.steer({ role: "custom", customType: BG_CUSTOM_TYPE, content, display: false, timestamp: Date.now() });
 		return;
 	}
-	return session.sendCustomMessage({ customType: BG_CUSTOM_TYPE, content, display: false }, { triggerTurn: true });
+	const send = () => session.sendCustomMessage({ customType: BG_CUSTOM_TYPE, content, display: false }, { triggerTurn: true });
+	return session.isStreaming ? send() : runWithContextRecovery(session, send, { text: content, customType: BG_CUSTOM_TYPE });
 }

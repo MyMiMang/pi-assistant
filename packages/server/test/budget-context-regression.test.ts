@@ -6,6 +6,7 @@ import { convertToLlm } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens, estimateMessageTokens, estimatePayloadTokens, estimateUnifiedTokens } from "../src/pi-adapter/budget-meter.ts";
 import { requestSize } from "../src/pi-adapter/compaction-budget.ts";
 import { contextUsage } from "../src/pi-adapter/context-ownership.ts";
+import { toolResultToCodex } from "../src/pi-adapter/cli-models/convert.ts";
 import { admitTurn } from "../src/pi-adapter/preflight-admission.ts";
 
 const model: Model<"openai-completions"> = { id: "future-synthetic", provider: "fixture", api: "openai-completions", name: "fixture", baseUrl: "https://fixture.invalid/v1", reasoning: true, input: ["text", "image"], contextWindow: 272_000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
@@ -55,6 +56,16 @@ test("image 按每张1200计量，与 base64 长度无关；payload 四种图片
  for (const image of [{ type: "image", data: huge }, { type: "image_url", image_url: { url: huge } }, { type: "input_image", image_url: huge }, { inlineData: { mimeType: "image/png", data: huge } }]) {
   assert.equal(estimatePayloadTokens(image), 1200 + estimateUnifiedTokens("null"));
  }
+});
+
+test("Codex 多图回包与 Gemini inline_data 不按 base64 文本计量", () => {
+ const content = Array.from({ length: 3 }, () => ({ type: "image" as const, data: "A".repeat(400_000), mimeType: "image/png" }));
+ const payload = toolResultToCodex({ content, isError: false });
+ assert.equal(estimatePayloadTokens(payload), 3600 + estimatePayloadTokens({ success: true, contentItems: [null, null, null] }));
+ for (const data of ["A", "A".repeat(1_200_000)]) {
+  assert.equal(estimatePayloadTokens({ inline_data: { mime_type: "image/png", data } }), 1200 + estimateUnifiedTokens("null"));
+ }
+ assert.ok(estimatePayloadTokens({ inline_data: { mime_type: "text/plain", data: huge } }) > 100_000);
 });
 
 function systemHistory(): Message[] {

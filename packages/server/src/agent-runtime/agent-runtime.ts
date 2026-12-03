@@ -164,8 +164,10 @@ export class AgentRuntime {
 		setAgentStatus(this.id, "running");
 		try {
 			await sendBgResult(s, text);
-		} catch {
-			if (!isSessionBusy(s)) settleAgent(this.id);
+		} catch (e) {
+			const error = modelErrorMessage(e);
+			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error } });
+			if (!isSessionBusy(s)) { this.touch(); settleAgent(this.id); }
 		}
 	}
 

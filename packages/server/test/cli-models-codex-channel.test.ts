@@ -126,6 +126,29 @@ test("工具结果里的图片用 inputImage 回填；出错的结果 success=fa
 	assert.deepEqual(resp.result.contentItems[1], { type: "inputImage", imageUrl: "data:image/png;base64,QUJD" });
 });
 
+test("整理后 protectedContinuation：多图超过1MB仍回填，真实超大文本仍拒绝", async () => {
+ const summary = convertToLlm([{ role: "compactionSummary", summary: "已完成旧步骤", tokensBefore: 1000, timestamp: 0 }])[0];
+ for (const images of [true, false]) {
+  setScenario("image-tool");
+  const options = { sessionId: images ? "protected-images" : "protected-text" };
+  const history = [summary, user("继续看图")];
+  const first = await run(ctx(history), options);
+  assert.equal(first.message.stopReason, "toolUse");
+  const content: ToolResultMessage["content"] = images
+   ? Array.from({ length: 3 }, () => ({ type: "image", data: "A".repeat(400_000), mimeType: "image/png" }))
+   : [{ type: "text", text: "超".repeat(250_000) }];
+  const next = await run(ctx([...history, first.message, toolResult(callsOf(first.message)[0].id, "", { content })]), options);
+  if (images) {
+   assert.equal(next.message.stopReason, "stop", next.message.errorMessage ?? "");
+   const response = logLines().filter(l => "response" in l).at(-1)!;
+   assert.equal(response.result.contentItems.filter((b: { type: string }) => b.type === "inputImage").length, 3);
+  } else {
+   assert.equal(next.message.stopReason, "error");
+   assert.match(next.message.errorMessage ?? "", /上下文超出模型容量/);
+  }
+ }
+});
+
 test("插话：随结果一起，先 turn/steer 再回包", async () => {
 	setScenario("steer");
 	const first = await run(ctx([user("干活")]), { sessionId: "steer-1" });

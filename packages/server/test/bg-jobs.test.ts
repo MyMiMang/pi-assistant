@@ -303,6 +303,41 @@ test("会话里的 bash 工具审批仍然拦截", async () => {
 	s.dispose();
 });
 
+test("空闲后台唤醒先准入整理；失败落系统错误并恢复空闲", async (t) => {
+ const { createConversation } = await import("../src/conversations.ts");
+ const { db, now } = await import("../src/db.ts");
+ const { listMessages } = await import("../src/messages.ts");
+ const { runtime, disposeConversationRuntime } = await import("../src/runtime.ts");
+ let content = "中".repeat(20_000), compactions = 0, sends = 0;
+ const s = {
+  model: { api: "openai-completions", provider: "fixture", id: "fixture", contextWindow: 8192, maxTokens: 1024 },
+  sessionId: "bg-admission", isStreaming: false, messages: [], state: { tools: [] }, systemPrompt: "fixture",
+  settingsManager: { setCompactionEnabled() {} }, subscribe: () => () => {},
+  getActiveToolNames: () => [],
+  sessionManager: { buildSessionProjection: () => ({ messages: [{ role: "user", content, timestamp: 1 }] }) },
+  compact: async () => { compactions++; content = "已整理"; return { summary: content, tokensBefore: 30_000 }; },
+  sendCustomMessage: async (message: { content: string; customType: string }, options: { triggerTurn: boolean }) => {
+   assert.equal(content, "已整理", "必须先完成准入整理");
+   assert.equal(message.customType, "pia_bg_job"); assert.equal(options.triggerTurn, true); sends++;
+  },
+ } as unknown as Parameters<typeof sendBgResult>[0];
+ await sendBgResult(s, "后台结果");
+ assert.equal(compactions, 1); assert.equal(sends, 1);
+ const id = "bg-admission-error";
+ db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(id, id, "B", "#000", now());
+ const conversationId = createConversation(id, id).id;
+ const r = runtime(id, conversationId);
+ t.after(() => disposeConversationRuntime(conversationId));
+ t.mock.method(r, "ensure", async () => s);
+ t.mock.method(s, "sendCustomMessage", async () => { throw new Error("合成后台发送失败"); });
+ await r.deliverBgResult("后台结果");
+ const errors = listMessages(id, { conversationId }).filter(m => m.status === "error");
+ assert.equal(errors.length, 1);
+ assert.equal(errors[0].role, "system");
+ assert.equal(errors[0].content, "出错了：合成后台发送失败");
+ assert.deepEqual(errors[0].meta, { kind: "model-error", error: "合成后台发送失败" });
+});
+
 test("后台输出按流解码：一个汉字拆在两块输出里也不乱码", async () => {
 	const { withBackground, tailOf, BgDetached } = await import("../src/bg-jobs.ts");
 	const bytes = Buffer.from("第1秒\n");

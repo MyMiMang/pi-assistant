@@ -21,7 +21,7 @@ export function estimatePayloadTokens(value: unknown): number {
 	const encoded = JSON.stringify(value, function (key, item) {
 		if (["thinkingSignature", "textSignature", "thoughtSignature", "encrypted_content"].includes(key)) return undefined;
 		if ((this?.type === "thinking" && key === "signature") || (this?.type === "redacted_thinking" && key === "data")) return undefined;
-		if (!["image", "image_url", "input_image"].includes(item?.type) && !/^image\//.test(item?.inlineData?.mimeType ?? "")) return item;
+		if (!["image", "image_url", "input_image", "inputImage"].includes(item?.type) && !/^image\//.test(item?.inlineData?.mimeType ?? item?.inline_data?.mime_type ?? "")) return item;
 		images++;
 		return null;
 	});
