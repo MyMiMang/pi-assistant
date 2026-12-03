@@ -248,7 +248,8 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const capabilities = channelCapabilities(model);
 		const effort = capabilities.rawEffort ? options && "agyEffort" in options ? (options as SimpleStreamOptions & { agyEffort?: string }).agyEffort : options?.reasoning : thinkingToEffort(options?.reasoning);
 		const gateway = capabilities.ownsContext && !capabilities.nativeExecution && piTools.some(t => t.name === "activate_tools");
-		const tools = gateway ? projectCliTools(piTools.map(toolDefOf)) : piTools.map(toolDefOf);
+		const deferred = options?.piaDeferredTools;
+		const tools = gateway ? projectCliTools(piTools.map(toolDefOf), deferred) : piTools.map(toolDefOf);
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
 		const intent = options;
 		const recovery = intent?.piaContextRecovery;
@@ -265,7 +266,17 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const cont = existing && existing.composite === composite && (existing.summary ?? "") === summaryOf(messages) && existing.summaryHash === summaryHash ? matched : null;
 		const protectedSend = () => recovery || summaryChanged || toolPackHandoff || intent?.piaContextSummary === true;
 		const trimLimit = () => protectedSend() || hasSummary ? undefined : backend.freshInputMaxChars;
+		let tightened: ClaudeBlock[] | undefined;
+		const tightenFresh = (): boolean => {
+			if (tightened || oneShot || intent?.piaContextSummary || backend.freshInputMaxChars === undefined || !options?.piaTightenFreshMessages) return Boolean(tightened);
+			const full = withTurnMemory(renderFreshInput(messages, undefined, toolPackHandoff), memory);
+			if (inputChars(full) <= backend.freshInputMaxChars) return Boolean(tightened);
+			const tight = withTurnMemory(renderFreshInput(options.piaTightenFreshMessages(messages), undefined, toolPackHandoff), memory);
+			if (inputChars(tight) <= backend.freshInputMaxChars) tightened = tight;
+			return Boolean(tightened);
+		};
 		const freshInput = () => {
+			if (tightened) return tightened;
 			const limit = trimLimit();
 			return withTurnMemory(renderFreshInput(messages, limit === undefined ? undefined : Math.max(0, limit - memory.length), toolPackHandoff), memory);
 		};
@@ -282,12 +293,13 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		};
 		const payloadFor = (plan: TurnPlan, input: CliInput): Payload => ({ model: model.id, effort, systemPrompt, resumeSessionId: plan.mode === "resume" ? plan.claudeSessionId : undefined, input, tools: tools.map(t => t.name) });
 		const oversizedFresh = () => {
+			if (tightened) return;
 			if (!oneShot && !hasSummary && backend.freshInputMaxChars !== undefined) {
 				const input = withTurnMemory(renderFreshInput(messages, undefined, toolPackHandoff), memory);
 				if (inputChars(input) > backend.freshInputMaxChars) return input;
 			}
 		};
-		return { gateway, piTools, account, scope, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
+		return { deferred, tightenFresh, gateway, piTools, account, scope, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
 	}
 
 	function predictFrame(model: Model<Api>, context: TranscriptContext, options?: CliFrameOptions): CliFramePrediction | undefined {
@@ -310,7 +322,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 	async function drive(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined, stream: AssistantMessageEventStream): Promise<void> {
 		const p = prepare(model, context, options);
 		const { piTools, account, scope, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading } = p;
-		const b = new SegmentBuilder(model, stream, new Set(piTools.map(t => t.name)), p.gateway ? resolveGatewayCall : undefined);
+		const b = new SegmentBuilder(model, stream, new Set(piTools.map(t => t.name)), p.gateway ? (args, active) => resolveGatewayCall(args, active, p.deferred) : undefined);
 		if (account === null) return b.fail("error", "Antigravity 当前账号尚未核对，暂不能启动任务。");
 		if (options?.signal?.aborted) return b.fail("aborted", "已停止");
 		if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，未向旧模型发送请求。");
@@ -369,6 +381,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		let plan = choosePlan();
 		let started = false;
 		for (let attempt = 0; attempt < 2; attempt++) {
+			const tightenedFresh = plan.mode === "fresh" && p.tightenFresh();
 			if (plan.mode === "fresh" && oversizedFresh()) return b.fail("error", `重开会话的历史超过 ${backend.freshInputMaxChars} 字，先整理上下文再继续（context window exceeded）`);
 			const projection = project(plan);
 			const base = payloadFor(plan, projection.input);
@@ -384,7 +397,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				const fresh = freshInput();
 				if (payload.resumeSessionId && backend.checkContinuationComposite) freshHashes = projectCliTurnState(fresh, leading).hashes;
 				intent?.piaModelSelection?.throwIfAborted();
-				if (protectedSend() || protectProjection) {
+				if (protectedSend() || protectProjection || tightenedFresh) {
 					if (originalInput !== undefined && (payload.resumeSessionId !== undefined || JSON.stringify(payload.input) !== originalInput))
 						throw new Error("请求改动了整理后的历史，尚未发送。");
 					if (payload.model !== model.id) throw new Error("请求目标已变化，尚未发送。");
@@ -402,7 +415,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						memory: before.memory === after.memory ? before.memory : null,
 					} : unknownTurnState);
 				}
-				l = await backend.launch({ key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
+				l = await backend.launch({ key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);

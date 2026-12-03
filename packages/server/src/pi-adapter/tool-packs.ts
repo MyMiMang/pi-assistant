@@ -1,6 +1,7 @@
 import { createToolSearchExtension, type ExtensionAPI, type ExtensionFactory, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { setTimeout as delay } from "node:timers/promises";
+import { collectDeferredTools, gatewayTarget } from "./cli-models/tool-gateway.ts";
 import { channelCapabilities } from "./channel-capabilities.ts";
 
 const packNames = ["browser", "hostpc", "computer", "automation", "skills", "email", "wechat", "image_gen", "themes"] as const;
@@ -83,7 +84,12 @@ export function toolPacksExtension(packs: readonly Pack[] = [], needs: readonly 
   });
   const onTool = (e: { toolName: string }) => { const pack = toolPackOf(e.toolName); if (pack) touch(pack); };
   pi.on("tool_call", onTool);
-  pi.on("tool_result", onTool);
+  pi.on("tool_result", (event, ctx) => {
+   onTool(event);
+   if (event.toolName !== "tool_search" || event.isError || !gateway(ctx.model) || event.content.some(b => b.type === "text" && b.text.includes("run_pack_tool"))) return;
+   const deferred = collectDeferredTools(pi.getAllTools());
+   if (pi.getActiveTools().some(name => gatewayTarget(name, deferred))) return { content: [...event.content, { type: "text", text: instruction }] };
+  });
   pi.on("agent_before_settle", event => {
    if (event.outcome !== "completed") return;
    turn++;
@@ -119,7 +125,8 @@ export function toolPacksExtension(packs: readonly Pack[] = [], needs: readonly 
     const active = pi.getActiveTools();
     if (found) for (const name of active) { const pack = toolPackOf(name); if (pack && !beforeSearch.has(name)) touch(pack); }
     if (gateway(ctx.model)) {
-     const names = active.filter(name => name !== "computer_open" && (requested.includes(toolPackOf(name)!) || !!found && !beforeSearch.has(name) && !!toolPackOf(name)));
+     const deferred = collectDeferredTools(pi.getAllTools());
+     const names = active.filter(name => gatewayTarget(name, deferred) && (requested.includes(toolPackOf(name)!) || !!found && !beforeSearch.has(name)));
      if (names.length) text.push(directory(names), instruction);
     }
     return {content:[{type:"text",text:text.join("\n\n") || "未找到已配置的能力。"}], details:undefined};

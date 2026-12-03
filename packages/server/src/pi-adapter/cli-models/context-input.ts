@@ -94,7 +94,7 @@ export function projectCliTurnState(input: ClaudeBlock[], leading: string | unde
 	return { input: [...input.slice(0, index), ...replacement, ...input.slice(index + 1)], hashes };
 }
 
-export type CliFrameOptions = SimpleStreamOptions & { piaSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'; piaContextRecovery?: object; piaContextSummary?: boolean; piaModelSelection?: AbortSignal; piaCompactionEntry?: string };
+export type CliFrameOptions = SimpleStreamOptions & { piaDeferredTools?: ReadonlySet<string>; piaTightenFreshMessages?: (messages: readonly Message[]) => Message[]; piaSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'; piaContextRecovery?: object; piaContextSummary?: boolean; piaModelSelection?: AbortSignal; piaCompactionEntry?: string };
 export interface CliFramePrediction {
 	mode: "fresh" | "resume" | "continuation";
 	chars: number;

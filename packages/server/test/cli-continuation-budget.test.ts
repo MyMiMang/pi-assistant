@@ -7,7 +7,61 @@ import { estimatedSummaryTokens, inputBudget } from "../src/pi-adapter/compactio
 import { createCliChannel, type CliBackend, type CliLive, type LaunchRequest, type Step } from "../src/pi-adapter/cli-models/channel-core.ts";
 import { EventQueue } from "../src/pi-adapter/cli-models/event-queue.ts";
 import { SyncStore } from "../src/pi-adapter/cli-models/sync-map.ts";
+import { workingMessages } from "../src/pi-adapter/working-context.ts";
+import { convertToLlm, type ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
+import { renderFreshInput } from "../src/pi-adapter/cli-models/convert.ts";
+import { inputChars, type CliFrameOptions } from "../src/pi-adapter/cli-models/context-input.ts";
 import { resolveToolResults } from "../src/pi-adapter/cli-models/process-pool.ts";
+
+test("字符受限 resume 丢失后 fresh 免费折叠，仍超限保持拦截与原文", async () => {
+ for (const hasSummary of [false,true]) for (const oversized of [false,true]) {
+  const requests: LaunchRequest[] = [];
+  const backend: CliBackend<CliLive> = {
+   label:"假 AGY",freshInputMaxChars:60000,composite:()=>"same",abort(){},resume:async()=>{},
+   isResumeFailure:()=>false,
+   async launch(req) { requests.push(req);const queue=new EventQueue<{type:string}>();queue.push({type:req.resumeSessionId?"missing":"ok"});
+    return {key:req.key,queue,dead:false,offs:[],pendingIds:new Set(),composite:req.composite}; },
+   step:(_l,e)=>e.type==="missing"?[{type:"fail",reason:"error",message:"conversation not found",resumeFailed:true}]:[{type:"finish",reason:"stop",sessionId:"fresh-thread"}],
+  };
+  const channel=createCliChannel(backend,new SyncStore(null));
+  const target={...model,contextWindow:200000};
+  const history:Message[]=[...(hasSummary ? convertToLlm([{ role: "compactionSummary", summary: "前置整理摘要：保留项目目标", tokensBefore: 1000, timestamp: 0 }]) : []), user("旧请求")];
+  if (oversized) history.push(user("历史不可折叠正文".repeat(10000)));
+  for(let i=0;i<36;i++) {
+   history.push({role:"assistant",api:"fake",provider:"codex",model:"fake-cli",content:[{type:"toolCall",id:"call"+i,name:"echo",arguments:{marker:"recent-"+i}}],stopReason:"toolUse",timestamp:20+i*2,usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}});
+   history.push({role:"toolResult",toolCallId:"call"+i,toolName:"echo",content:[{type:"text",text:"x".repeat(10000)}],isError:false,timestamp:21+i*2});
+  }
+  const anchor=history.at(-2)!;
+  const {messageAnchor, channelSummaryHash}=await import("../src/pi-adapter/cli-models/sync-map.ts");
+  channel.store.set("fold",{claudeSessionId:"old-thread",lastSeen:messageAnchor(anchor),model:"same",summaryHash:channelSummaryHash(history),updatedAt:Date.now()});
+  history.push(user("当前用户输入"));
+  const entries:ProjectedSessionEntry[]=history.map((message,i)=>({sourceEntry:{type:"message",id:"entry"+i,parentId:null,timestamp:new Date().toISOString(),message},messages:[message]}));
+  const original=structuredClone(history);let folds=0;
+  const options:CliFrameOptions={sessionId:"fold",piaTightenFreshMessages:messages=>{folds++;const view = convertToLlm(workingMessages(messages,entries,target.contextWindow,{mode:"tight"}));
+   for (const recent of history.slice(-9)) assert.ok(view.some(m => JSON.stringify(m) === JSON.stringify(recent)), "最近四组及当前输入完整保留");
+   return view;}};
+  const stream=channel.streamSimple(target,normalizeContext({messages:history,tools:[tool]}),options);
+  for await(const _ of stream){} const result=await stream.result();
+  assert.ok(folds>0);
+  assert.deepEqual(history,original);
+  assert.equal(requests[0].resumeSessionId,"old-thread", "先续接旧会话，再回退 fresh");
+  if(oversized) {
+   assert.equal(result.stopReason,"error");
+   assert.match(result.errorMessage ?? "", /context window exceeded/);
+   assert.equal(requests.length, 1, "超限 fresh 不发送");
+  }
+  else {
+   assert.equal(result.stopReason,"stop",result.errorMessage??"");
+   assert.equal(requests.length,2);assert.equal(requests[0].resumeSessionId,"old-thread");
+   const input=requests[1].input;assert.ok(typeof input!=="string");
+   assert.ok(inputChars(input)<=60000);
+   assert.match(JSON.stringify(input),/当前用户输入|entry/);
+   for(let i=32;i<36;i++) assert.ok(JSON.stringify(input).includes("recent-"+i));
+   assert.ok(inputChars(renderFreshInput(history))>60000);
+  }
+  channel.disposeAll();
+ }
+});
 
 const model = { id: "fake-cli", api: "fake", provider: "codex", contextWindow: 32_000, maxTokens: 4_000,
  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<Api>;

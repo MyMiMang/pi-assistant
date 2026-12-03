@@ -1,8 +1,11 @@
 import { channelCapabilities } from "./channel-capabilities.ts";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { observeInputLimit } from "./compaction-budget.ts";
 import { cliOwnsContext, cliRecoveryGeneration } from "./context-ownership.ts";
 
+import { collectDeferredTools } from "./cli-models/tool-gateway.ts";
+import { HISTORY_TOOL, workingMessages } from "./working-context.ts";
+import type { Message } from "@earendil-works/pi-ai";
 import type { CliFrameOptions } from "./cli-models/context-input.ts";
 
 type CodexSandbox = NonNullable<CliFrameOptions["piaSandbox"]>;
@@ -25,8 +28,13 @@ export function attachContextSendBudget(session: AgentSession, modelSelectionSig
 		// is not a normal-send token count. CLI adapters keep their own channel limits.
 		const recovery = cliOwnsContext(model) ? cliRecoveryGeneration(session) : undefined;
 		const capabilities = channelCapabilities(model);
-		const guarded = cliOwnsContext(model) ? {
-			...options, piaSandbox: sessionCodexSandbox(session), piaContextRecovery: recovery, piaModelSelection: capabilities.abortsOnModelSwitch ? modelSelectionSignal?.() : undefined,
+		const guarded: CliFrameOptions = cliOwnsContext(model) ? {
+			...options,
+			piaDeferredTools: typeof session.getAllTools === "function" ? collectDeferredTools(session.getAllTools()) : undefined,
+			piaTightenFreshMessages: capabilities.freshInputMaxChars === undefined ? undefined : (messages: readonly Message[]) =>
+				typeof session.getActiveToolNames === "function" && session.getActiveToolNames().includes(HISTORY_TOOL)
+					? convertToLlm(workingMessages(messages, session.sessionManager.buildSessionProjection().entries, model.contextWindow, { mode: "tight" })) : [...messages],
+			piaSandbox: sessionCodexSandbox(session), piaContextRecovery: recovery, piaModelSelection: capabilities.abortsOnModelSwitch ? modelSelectionSignal?.() : undefined,
 			piaCompactionEntry: capabilities.tracksCompactionEntry ? session.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id : undefined,
 		} : {
 			...options,

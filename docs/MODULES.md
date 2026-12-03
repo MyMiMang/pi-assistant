@@ -142,14 +142,14 @@
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；active run 同步占位覆盖 Pi 异步 preflight/准入/恢复忙状态；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `test/prompt-preflight.test.ts`、`test/cache-warming.test.ts` | Pi 1.7 离线回归：发送即忙、preflight 插话 FIFO/撤回与隐藏/后台队列；主/群对话 idle 保活、其他默认 streaming，公开 usage 事件经既有账本落账且不延长空闲寿命 |
-| `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox，实时调用 WeakMap 中宿主注入的读取器（未绑定返回 undefined），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
+| `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox 与完整延迟工具集合（`piaDeferredTools`），并在字符受限渠道提供仅作用于内存的 fresh `tight` 工作视图折叠回调（不改写 JSONL），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生能力、单聊/群聊容量与整理阈值、线路限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算水位归档、超限发送前 tight 免费紧缩（保护最近四组/锚点/新输入）、compact 全量折叠、当前分支按 ID 回查原文 |
-| `pi-adapter/tool-packs.ts` | 按组延迟声明、SDK 搜索、已完成回合闲置回收；CLI 目录提示沿用原审批 |
-| `pi-adapter/cli-models/tool-gateway.ts` | CLI 稳定工具投影与协议解包纯逻辑；目标调用交 Pi 原生审批执行 |
+| `pi-adapter/tool-packs.ts` | 按组延迟声明、SDK 搜索、已完成回合闲置回收；CLI 启用包或 `query`/`tool_search` 新启用非包延迟工具时附目录与 `run_pack_tool` 指引，沿用原审批 |
+| `pi-adapter/cli-models/tool-gateway.ts` | CLI 稳定工具投影与协议解包纯逻辑（能力包与非包 `deferred`/`codemode` 工具统一收口至 `run_pack_tool`，保留 `computer_open` 为核心工具）；目标调用交 Pi 原生审批执行 |
 | `pi-adapter/working-context-artifacts.ts` | 历史附件摘录和超巨结果的可回查预览，原文不变 |
-| `test/cli-tool-gateway.test.ts`、`test/fixtures/gateway-flow.mjs` | 三家假 CLI 的透明网关、原生审批与闲置后同线程回归 |
+| `test/cli-tool-gateway.test.ts`、`test/fixtures/gateway-flow.mjs` | 三家假 CLI 的透明网关（含非包延迟工具 `query` 启用）、原生审批与闲置后同线程回归 |
 | `test/working-context-phase1-session.test.ts`、`test/tool-packs-lifecycle.test.ts` | 单轮归档原文回查、包闲置回收与稳定目录提示 |
 | `pi-adapter/turn-context.ts` | 将动态提供者的回合快照附到起始消息的发送视图，不改系统提示和原始记录 |
 | `pi-adapter/compaction-tail.ts` | 整理前后按持久化尾部核验，AGY 按实际文字和图片占位核验；保护最终用户入口和完整工具组，只从原始分支附加已成功配对的文件事实 |

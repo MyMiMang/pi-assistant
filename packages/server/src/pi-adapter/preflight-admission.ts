@@ -1,3 +1,4 @@
+import { collectDeferredTools } from "./cli-models/tool-gateway.ts";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { convertToLlm, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens } from "./budget-meter.ts";
@@ -29,6 +30,7 @@ export function admitTurn(s: AgentSession, input: AdmissionInput, cancelled: () 
 		// prompt would duplicate it and change the CLI thread's composite fingerprint.
 		const transcript = normalizeContext(messages.some(message => message.role === "system") ? { messages } : frame);
 		const cli = caps.ownsContext ? predictCliFrame(model, transcript, {
+			piaDeferredTools: typeof s.getAllTools === "function" ? collectDeferredTools(s.getAllTools()) : undefined,
 			sessionId: s.sessionId, piaSandbox: sessionCodexSandbox(s), piaCompactionEntry: s.sessionManager.getBranch().findLast(e => e.type === "compaction")?.id,
 		}) : undefined;
 		return (cli?.tokens ?? estimateContextTokens(frame, model)) > tokenBudget

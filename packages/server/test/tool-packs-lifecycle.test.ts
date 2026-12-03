@@ -76,6 +76,18 @@ test("query 只追加本次新启用工具目录，不重复此前其他包",asy
  assert.doesNotMatch(JSON.stringify(await f.search("email_lookup")),/run_pack_tool|browser_fixture/);
 });
 
+test("非能力包延迟工具搜索目录与 tool_search 指引仅附给 CLI", async () => {
+ const f = await fixture(); f.add("list_mcp_resources");
+ const result = await f.search("list_mcp_resources");
+ assert.match(JSON.stringify(result), /list_mcp_resources\(url/);
+ assert.match(JSON.stringify(result), /run_pack_tool/);
+ const event = { toolName: "tool_search", isError: false, content: [{ type: "text", text: "found" }] };
+ assert.match(JSON.stringify(await f.emit("tool_result", event)), /run_pack_tool/);
+ assert.deepEqual(await f.emit("tool_result", { ...event, isError: true }), [undefined]);
+ assert.deepEqual(await f.emit("tool_result", { ...event, content: [{ type: "text", text: "run_pack_tool" }] }), [undefined]);
+ assert.deepEqual(await f.emit("tool_result", event, {model:{provider:"openai",api:"openai-completions"}}), [undefined]);
+});
+
 test("仅 CLI 附目录与稳定预置提示，必填标记及隐藏工具隔离",async()=>{
  const f=await fixture(true);
  const [a]=await f.emit("before_agent_start",{systemPrompt:"stable"});
