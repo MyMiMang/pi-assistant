@@ -3,6 +3,12 @@
  * 数据都来自已有的推送 / 接口：群发言状态（room.state）、帮手列表（/api/subagents）、消息里没处理的审批 / 提问卡、助理 status。
  * 优先级：等你 > 在群里说话 > 帮手在做任务 > 排队 > 空闲。
  */
+import type { Agent, Room } from "./types.ts";
+/** 成员显示信息：助理删除后仍使用群里的快照。 */
+export function memberOf(room: Room | undefined, agents: Agent[], agentId: string): { id: string; name: string; avatar: string; color: string; deleted: boolean } {
+	const a = agents.find((x) => x.id === agentId), m = room?.members.find((x) => x.agentId === agentId);
+	return { id: agentId, name: a?.name ?? m?.name ?? "助理", avatar: a?.avatar ?? m?.avatar ?? "?", color: a?.color ?? m?.color ?? "#888", deleted: !a || !!m?.deleted };
+}
 export type ActState = "work" | "wait" | "idle";
 export interface Activity { state: ActState; text: string }
 /** 帮手的精简信息（标题已经过 taskTitle 去前缀；live = 排队 / 运行 / 卡住都算在跑） */

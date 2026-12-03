@@ -4,7 +4,7 @@ import { contrastFgForColor } from "./themes/manifest";
 import { bindAppearanceBridge, handleThemeEvent } from "./themes/live-preview";
 import { api } from "./api";
 import { loadLayout, type LayoutPrefs, saveLayout } from "./layout";
-import { loadSelection, mergeMessages, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
+import { loadSelection, mergeMessages, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
 import type { Agent, AgentFolder, Conversation, Device, Helper, Message, Room, SystemInfo } from "./types";
 
 type Theme = "light" | "dark" | "system";
@@ -13,15 +13,11 @@ export interface SubagentTab { id: string; task: string; agent_id: string; conve
 interface State {
 	conn: "connecting" | "open" | "closed" | "unauthorized";
 	system: SystemInfo | null;
-	agents: Agent[];
-	agentFolders: AgentFolder[] | null;
-	agentFoldersError: boolean;
+	agents: Agent[]; agentFolders: AgentFolder[] | null; agentFoldersError: boolean;
 	desktopVersion: number;
 	cloudflareSteps: { step: string; state: "running" | "ok" | "error"; detail?: string }[];
 	tunnelSteps: { step: string; state: "running" | "ok" | "error"; detail?: string }[];
-	current: string | null;
-	subagent: string | null;
-	subagentTabs: SubagentTab[];
+	current: string | null; subagent: string | null; subagentTabs: SubagentTab[];
 	openSubagent: (r: Omit<SubagentTab, "roomId">) => void;
 	closeSubagent: (id: string) => void;
 	/** 群聊 */
@@ -58,19 +54,15 @@ interface State {
 	hindsightVersion: number;
 	/** 统一下载状态的实时更新（id → 最新状态，来自 downloads.changed 事件） */
 	downloads: Record<string, import("./components/Downloads").DownloadInfo>;
-	hostVersion: number;
-	actionsVersion: number;
-	channelsVersion: number;
-	proactiveVersion: number;
+	hostVersion: number; actionsVersion: number;
+	channelsVersion: number; proactiveVersion: number;
 	inbox: boolean;
 	routinesVersion: number;
 	/** 长期任务看板版本：每次服务端 work.items 事件 +1，面板只按事件刷新，不轮询 */
 	workVersion: number;
-	skillsVersion: number;
-	extVersion: number;
+	skillsVersion: number; extVersion: number;
 	tasks: Record<string, Helper[]>;
-	pendingDevices: Device[];
-	loginEvents: Record<string, any[]>;
+	pendingDevices: Device[]; loginEvents: Record<string, any[]>;
 	drawer: boolean;
 	layout: LayoutPrefs;
 	setLayout: (p: Partial<LayoutPrefs>) => void;
@@ -97,6 +89,12 @@ interface State {
 	loadMoreMessages: (agentId: string) => Promise<void>;
 	switchConversation: (agentId: string, convId: string) => Promise<void>;
 	newConversation: (agentId: string) => Promise<void>;
+	addOptimisticAgentMessage: (agentId: string, convId: string | null, msg: Message) => void;
+	reconcileAgentMessage: (agentId: string, clientId: string, real: Message) => void;
+	removeOptimisticAgentMessage: (agentId: string, clientId: string) => void;
+	addOptimisticRoomMessage: (roomId: string, msg: Message) => void;
+	reconcileRoomMessage: (roomId: string, clientId: string, real: Message) => void;
+	removeOptimisticRoomMessage: (roomId: string, clientId: string) => void;
 	handle: (e: any) => void;
 }
 
@@ -110,11 +108,8 @@ export interface HistoryWindow {
 
 /** 消息加载状态；conv = 当前这批消息属于哪个对话（用于判断能不能和迟到的 history 合并） */
 export interface MsgState {
-	loading: boolean;
-	error: string | null;
-	loaded: boolean;
-	conv: string | null;
-	hasMore: boolean;
+	loading: boolean; error: string | null; loaded: boolean;
+	conv: string | null; hasMore: boolean;
 	/** 非空 = 当前显示的是引用跳转打开的历史窗口（不贴实时末尾，新消息只计数不合入） */
 	window: HistoryWindow | null;
 }
@@ -158,42 +153,20 @@ const isVisible = () => document.visibilityState === "visible";
 let readTimer: number | undefined;
 
 export const useStore = create<State>((set, get) => ({
-	conn: "connecting",
-	system: null,
-	agents: [],
-	agentFolders: null,
-	agentFoldersError: false,
-	current: null,
-	subagent: null,
-	subagentTabs: [],
+	conn: "connecting", system: null,
+	agents: [], agentFolders: null, agentFoldersError: false,
+	current: null, subagent: null, subagentTabs: [],
 	openSubagent: (r) => set((s) => ({ subagent: r.id, subagentTabs: s.subagentTabs.some((t) => t.id === r.id) ? s.subagentTabs : [...s.subagentTabs, { id: r.id, task: r.task, agent_id: r.agent_id, conversation_id: r.conversation_id, roomId: s.room }], drawer: false })),
 	closeSubagent: (id) => set((s) => ({ subagentTabs: s.subagentTabs.filter((t) => t.id !== id), subagent: s.subagent === id ? null : s.subagent })),
 	rooms: [],
 	room: new URLSearchParams(location.search).get("room"),
-	roomMsgs: {},
-	roomWindow: {},
-	messages: {},
-	convs: {},
-	msgState: {},
-	selKey: "",
-	memoryVersion: 0,
-	hindsightVersion: 0,
-	downloads: {},
-	hostVersion: 0,
-	actionsVersion: 0,
-	channelsVersion: 0,
-	proactiveVersion: 0,
-	inbox: false,
-	routinesVersion: 0,
-	workVersion: 0,
-	skillsVersion: 0,
-	extVersion: 0,
-	tasks: {},
-	pendingDevices: [],
-	loginEvents: {},
-	cloudflareSteps: [],
-	tunnelSteps: [],
-	desktopVersion: 0,
+	roomMsgs: {}, roomWindow: {},
+	messages: {}, convs: {}, msgState: {}, selKey: "",
+	memoryVersion: 0, hindsightVersion: 0, downloads: {},
+	hostVersion: 0, actionsVersion: 0, channelsVersion: 0, proactiveVersion: 0,
+	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0,
+	tasks: {}, pendingDevices: [], loginEvents: {},
+	cloudflareSteps: [], tunnelSteps: [], desktopVersion: 0,
 	drawer: false,
 	layout: loadLayout(),
 	settings: new URLSearchParams(location.search).get("settings"),
@@ -233,14 +206,17 @@ export const useStore = create<State>((set, get) => ({
 		set({ room: id, drawer: false, ...(get().room !== id ? { subagent: null } : {}) });
 		// 首屏只拉最近一批：群历史可能很长，一次性 200 条 + 大 meta 在手机网络上很慢。更早的消息由「更早的消息」按需加载。
 		const msgs = await api<Message[]>(`/api/rooms/${id}/messages?limit=${ROOM_PAGE}`);
-		set((s) => ({ roomMsgs: { ...s.roomMsgs, [id]: msgs }, rooms: s.rooms.map((r) => (r.id === id ? { ...r, unread: 0 } : r)) }));
+		set((s) => ({ roomMsgs: { ...s.roomMsgs, [id]: s.roomWindow[id] ? msgs : mergeMessages(msgs, s.roomMsgs[id]) }, rooms: s.rooms.map((r) => (r.id === id ? { ...r, unread: 0 } : r)) }));
 		void api(`/api/rooms/${id}/read`, { method: "POST" }).catch(() => {});
 	},
 	async selectAgent(id) {
 		set((s) => ({ current: id, drawer: false, room: null, ...(s.current !== id || s.room ? { subagent: null } : {}) }));
 		persistSelection(get().selKey, { agentId: id });
 		const req = newRequest(id);
-		set((s) => ({ msgState: { ...s.msgState, [id]: { ...MSG_BASE, ...(s.msgState[id] ?? {}), loading: true, error: null, loaded: false } } }));
+		const knownConv = get().convs[id]?.current ?? get().agents.find((a) => a.id === id)?.conversation_id ?? storedConversation(loadSelection(get().selKey), id);
+		const hasCached = (get().messages[id]?.length ?? 0) > 0 && get().msgState[id]?.conv === knownConv && !get().msgState[id]?.window;
+		set((s) => ({ msgState: { ...s.msgState, [id]: { ...MSG_BASE, ...(s.msgState[id] ?? {}), loading: true, error: null, loaded: hasCached } } }));
+		const messages = knownConv ? get().loadMessages(id, knownConv, req) : null;
 		try {
 			const c = await get().loadConversations(id);
 			if (reqGen[id] !== req.gen) return; // 期间又切走了：丢弃这次结果
@@ -251,10 +227,11 @@ export const useStore = create<State>((set, get) => ({
 				set((s) => ({ convs: { ...s.convs, [id]: { ...c, current: target } } }));
 				void api(`/api/agents/${id}/conversations/${target}/select`, { method: "POST" }).catch(() => {});
 			}
-			await get().loadMessages(id, target, req);
+			if (target && target !== knownConv) await get().loadMessages(id, target, knownConv ? newRequest(id) : req);
+			else await messages;
 		} catch (e) {
 			if (reqGen[id] !== req.gen) return;
-			set((s) => ({ msgState: { ...s.msgState, [id]: { ...MSG_BASE, ...(s.msgState[id] ?? {}), loading: false, error: errText(e), loaded: false } } }));
+			set((s) => ({ msgState: { ...s.msgState, [id]: { ...MSG_BASE, ...(s.msgState[id] ?? {}), loading: false, error: errText(e), loaded: s.msgState[id]?.loaded ?? false } } }));
 		}
 		void get().loadTasks(id);
 		void api(`/api/agents/${id}/read`, { method: "POST" }).catch(() => {});
@@ -266,7 +243,8 @@ export const useStore = create<State>((set, get) => ({
 	},
 	async loadMessages(agentId, convId, req, replace) {
 		const r = req ?? newRequest(agentId);
-		set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: true, error: null, loaded: false } } }));
+		const cached = !replace && get().msgState[agentId]?.conv === convId && !get().msgState[agentId]?.window && !!get().messages[agentId]?.length;
+		set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: true, error: null, loaded: cached } } }));
 		try {
 			const msgs = await api<Message[]>(`/api/agents/${agentId}/messages?limit=${PAGE}&conversation=${convId}`, { signal: r.signal });
 			if (reqGen[agentId] !== r.gen) return; // 晚返回的旧请求不覆盖新目标
@@ -279,7 +257,7 @@ export const useStore = create<State>((set, get) => ({
 			});
 		} catch (e) {
 			if (reqGen[agentId] !== r.gen) return;
-			set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: false, error: errText(e), loaded: false } } }));
+			set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: false, error: errText(e), loaded: cached } } }));
 		}
 	},
 	async retryMessages(agentId) {
@@ -404,6 +382,27 @@ export const useStore = create<State>((set, get) => ({
 		const rows = await api<Helper[]>(`/api/subagents?agent=${encodeURIComponent(id)}`);
 		set((s) => ({ tasks: { ...s.tasks, [id]: rows.filter(backgroundHelper) } }));
 	},
+	addOptimisticAgentMessage(id, convId, msg) {
+		set((s) => {
+			const st = s.msgState[id] ?? MSG_BASE;
+			if (st.window?.hasNewer || (st.conv && st.conv !== convId)) return {};
+			return { messages: { ...s.messages, [id]: reconcileMessage(s.messages[id] ?? [], msg.clientId, msg) },
+				msgState: { ...s.msgState, [id]: { ...st, conv: convId, loaded: true } } };
+		});
+	},
+	reconcileAgentMessage(id, clientId, real) {
+		set((s) => {
+			const st = s.msgState[id], list = s.messages[id] ?? [];
+			if (st?.window?.hasNewer || (real?.conversation_id && st?.conv && real.conversation_id !== st.conv)) return {};
+			// 切会话后的旧响应不能插入新会话；无 clientId 的旧服务仅在占位或真实 id 仍在时确认。
+			if (!list.some((m) => m.clientId === clientId || m.id === real?.id)) return {};
+			return { messages: { ...s.messages, [id]: reconcileMessage(list, clientId, real) } };
+		});
+	},
+	removeOptimisticAgentMessage: (id, clientId) => set((s) => ({ messages: { ...s.messages, [id]: (s.messages[id] ?? []).filter((m) => !(m.meta?.optimistic && m.clientId === clientId)) } })),
+	addOptimisticRoomMessage: (id, msg) => set((s) => s.roomWindow[id]?.hasNewer ? {} : { roomMsgs: { ...s.roomMsgs, [id]: reconcileMessage(s.roomMsgs[id] ?? [], msg.clientId, msg) } }),
+	reconcileRoomMessage: (id, clientId, real) => set((s) => s.roomWindow[id]?.hasNewer ? {} : { roomMsgs: { ...s.roomMsgs, [id]: reconcileMessage(s.roomMsgs[id] ?? [], clientId, real) } }),
+	removeOptimisticRoomMessage: (id, clientId) => set((s) => ({ roomMsgs: { ...s.roomMsgs, [id]: (s.roomMsgs[id] ?? []).filter((m) => !(m.meta?.optimistic && m.clientId === clientId)) } })),
 	handle(e) {
 		const s = get();
 		const patchMsgs = (agentId: string, fn: (l: Message[]) => Message[]) => {
@@ -431,7 +430,7 @@ export const useStore = create<State>((set, get) => ({
 						// 历史窗口且窗口外还有更新的消息：不跨 gap 追加（会让中段历史不可达），只计数提示
 						const w = get().roomWindow[rid];
 						if (w?.hasNewer) set((s) => ({ roomWindow: { ...s.roomWindow, [rid]: { ...w, newCount: w.newCount + 1 } } }));
-						else patchRooms((l) => (l.some((x) => x.id === m.id) ? l : [...l, m]), rid);
+						else patchRooms((l) => reconcileMessage(l, m.clientId, m), rid);
 					}
 					const viewing = get().room === rid && isVisible();
 					set({ rooms: get().rooms.map((r) => (r.id === rid ? { ...r, unread: viewing ? 0 : r.unread + (m.role === "assistant" || m.role === "card" ? 1 : 0), last: (m.role === "user" || m.role === "assistant") && m.content ? { content: m.content, role: m.role, agent_id: m.agent_id, created_at: m.created_at } : r.last, updated_at: m.created_at } : r)) });
@@ -447,7 +446,7 @@ export const useStore = create<State>((set, get) => ({
 					// 历史窗口且窗口外还有更新的消息：不跨 gap 追加（会让中段历史不可达），只计数提示
 					const w = get().msgState[m.agent_id]?.window;
 					if (w?.hasNewer) set((s) => ({ msgState: { ...s.msgState, [m.agent_id]: { ...(s.msgState[m.agent_id] ?? MSG_BASE), window: { ...w, newCount: w.newCount + 1 } } } }));
-					else patchMsgs(m.agent_id, (l) => (l.some((x) => x.id === m.id) ? l : [...l, m]));
+					else patchMsgs(m.agent_id, (l) => reconcileMessage(l, m.clientId, m));
 				}
 				set({
 					agents: get().agents.map((a) =>
@@ -488,12 +487,8 @@ export const useStore = create<State>((set, get) => ({
 				patchRooms((l) => (l.some((m) => m.id === e.id) ? l.filter((m) => m.id !== e.id) : l));
 				if (!e.taskId) patchMsgs(e.agentId, (l) => l.filter((m) => m.id !== e.id));
 				break;
-			case "rooms.changed":
-				void get().loadRooms();
-				break;
-			case "work.items":
-				set({ workVersion: get().workVersion + 1 });
-				break;
+			case "rooms.changed": void get().loadRooms(); break;
+			case "work.items": set({ workVersion: get().workVersion + 1 }); break;
 			case "room.state":
 				set({ rooms: get().rooms.map((r) => (r.id === e.roomId ? { ...r, state: e.state } : r)) });
 				break;
@@ -513,9 +508,7 @@ export const useStore = create<State>((set, get) => ({
 				if (backgroundHelper(t)) set({ tasks: { ...get().tasks, [t.agent_id]: list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list] } });
 				break;
 			}
-			case "file.created":
-				set({ fileVersion: get().fileVersion + 1 });
-				break;
+			case "file.created": set({ fileVersion: get().fileVersion + 1 }); break;
 			case "device.pending":
 				if (get().system?.local) set({ pendingDevices: [...get().pendingDevices, e.device] });
 				break;
@@ -525,9 +518,7 @@ export const useStore = create<State>((set, get) => ({
 			case "tunnel.status":
 				if (get().system) set({ system: { ...get().system!, tunnel: e.status } });
 				break;
-			case "desktop.changed":
-				set({ desktopVersion: get().desktopVersion + 1 });
-				break;
+			case "desktop.changed": set({ desktopVersion: get().desktopVersion + 1 }); break;
 			case "cloudflare.progress": {
 				const cur = get().cloudflareSteps.filter((x) => x.step !== e.step);
 				set({ cloudflareSteps: [...cur, { step: e.step, state: e.state, detail: e.detail }] });
@@ -538,9 +529,7 @@ export const useStore = create<State>((set, get) => ({
 				set({ tunnelSteps: [...cur, { step: e.step, state: e.state, detail: e.detail }] });
 				break;
 			}
-			case "settings.changed":
-				void get().loadSystem();
-				break;
+			case "settings.changed": void get().loadSystem(); break;
 			case "conversations.changed": {
 				const prev = get().convs[e.agentId]?.current;
 				if (!get().convs[e.agentId] && e.agentId !== get().current) break;

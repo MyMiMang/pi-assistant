@@ -93,7 +93,7 @@ async function makePage(browser, viewport, { stored } = {}) {
 		if (path === '/api/agents') {
 			count('agents');
 			if (S.agentsDelay) await sleep(S.agentsDelay);
-			return json(AGENTS);
+			return json(S.knownConversations ? AGENTS.map((a) => ({ ...a, conversation_id: S.convs[a.id].current })) : AGENTS);
 		}
 		if (path === '/api/rooms') return json([]);
 		if (path === '/api/subagents') return json([]);
@@ -107,7 +107,11 @@ async function makePage(browser, viewport, { stored } = {}) {
 		if (/^\/api\/conversations\/[^/]+\/context$/.test(path)) return json({ tokens: null, contextWindow: null, percent: null, model: null, session: null });
 		if (path.startsWith('/api/proactive/inbox')) return json({ items: [], count: 0, defaultLevel: 'normal' });
 		let m = path.match(/^\/api\/agents\/([^/]+)\/conversations$/);
-		if (m) return json(S.convs[m[1]] ?? { current: 'cx', items: [] });
+		if (m) {
+			count('conversations:' + m[1]);
+			if (S.convsGate) await S.convsGate;
+			return json(S.convs[m[1]] ?? { current: 'cx', items: [] });
+		}
 		m = path.match(/^\/api\/agents\/([^/]+)\/conversations\/([^/]+)\/select$/);
 		if (m) return json({ ok: true });
 		m = path.match(/^\/api\/agents\/([^/]+)\/tasks$/);
@@ -231,6 +235,29 @@ try {
 		const { page, context } = await makePage(browser, { width: 1280, height: 900 }, { stored: { agentId: 'a1', convs: { a1: 'c_empty' } } });
 		await page.getByTestId('thread-empty').waitFor();
 		assert.equal(await page.getByTestId('thread-loading').count(), 0);
+		await context.close();
+	});
+
+	await step('[桌面] 已知会话并行加载；切回缓存助理不闪骨架', async () => {
+		S = reset(); S.knownConversations = true;
+		let release;
+		S.convsGate = new Promise((r) => { release = r; });
+		const { page, context } = await makePage(browser, { width: 1280, height: 900 });
+		// 对话列表仍被门闩扣住，消息请求已经完成并上屏；串行实现会在这里超时。
+		await thread(page, '旧对话消息').waitFor({ timeout: 5000 });
+		assert.ok(S.requests['conversations:a1'] >= 1);
+		assert.equal(S.requests['messages:c1'], 1);
+		release(); S.convsGate = null;
+		await page.getByTestId('sidebar-agent').filter({ hasText: '乙' }).click();
+		await thread(page, '乙的消息').waitFor();
+		S.convsGate = new Promise((r) => { release = r; });
+		S.msgDelay.c1 = 1000;
+		await page.getByTestId('sidebar-agent').filter({ hasText: '甲' }).click();
+		assert.equal(await thread(page, '旧对话消息').count(), 1);
+		assert.equal(await page.getByTestId('thread-loading').count(), 0);
+		release(); S.convsGate = null;
+		await sleep(1200);
+		assert.equal(S.requests['messages:c1'], 2, '同一目标只刷新一次');
 		await context.close();
 	});
 

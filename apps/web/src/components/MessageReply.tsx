@@ -43,12 +43,13 @@ export function CopyButton({ text, title = "复制这条消息", testId = "copy-
 /** 每条消息底部的一行：发送时间（每条都有）+「复制」「引用」文字常显（不只 hover）；「另开新对话」只出现在用户消息上。 */
 export function MessageActions({ m, onQuote, onFork, side = "left" }: { m: Message; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; side?: "left" | "right" }) {
 	const quoteOk = !!onQuote && isQuotable(m);
-	const forkOk = !!onFork && m.role === "user";
+	const forkOk = !!onFork && m.role === "user" && !m.meta?.optimistic;
 	const text = isQuotable(m) ? copyTextOf(m) : "";
 	if (!quoteOk && !forkOk && !text && !m.created_at) return null;
 	return (
 		<div className={cx("pa-msg-actions", side)} data-testid="msg-actions">
 			{Number.isFinite(m.created_at) && m.created_at > 0 && <time className="pa-msg-time" title={fmtFullTime(m.created_at)} data-testid="msg-time">{fmtClock(m.created_at)}</time>}
+			{m.meta?.optimistic && <span className="text-mut2" role="status">发送中</span>}
 			{text && <CopyButton text={text} />}
 			{quoteOk && (
 				<button type="button" className="pa-quote-btn" onClick={() => onQuote!(m)} title="引用这条消息" aria-label="引用这条消息" data-testid="quote-btn">

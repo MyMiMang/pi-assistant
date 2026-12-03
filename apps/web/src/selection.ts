@@ -12,6 +12,23 @@
  * - 群聊（room）不是助理，回退时只在用户自己的助理里挑。
  */
 
+/** HTTP / WS 共用：按幂等键原位确认，迟到响应不重复，也不覆盖已经推进的真实消息。 */
+export function reconcileMessage<T extends { id: string; clientId?: string | null; meta?: Record<string, any> }>(list: T[], clientId: string | null | undefined, real: T): T[] {
+	if (!real?.id) return list; // 旧 Mock 空响应：等待推送或刷新
+	if (real.meta?.optimistic && clientId && list.some((m) => !m.meta?.optimistic && m.clientId === clientId)) return list;
+	const confirmed = list.some((m) => m.id === real.id && !m.meta?.optimistic);
+	if (confirmed && !list.some((m) => m.meta?.optimistic && clientId && m.clientId === clientId)) return list;
+	let inserted = confirmed;
+	const next: T[] = [];
+	for (const m of list) {
+		if (m.meta?.optimistic && clientId && m.clientId === clientId) {
+			if (!inserted) { next.push(real); inserted = true; }
+		} else next.push(m);
+	}
+	if (!inserted) next.push(real);
+	return next;
+}
+
 export interface Selection {
 	agentId: string | null;
 	/** agentId → 最近明确打开的对话 id */
@@ -98,10 +115,11 @@ export function storedConversation(sel: Selection, agentId: string): string | nu
  * 不会被迟到的 history 覆盖，后台刷新也不会清空已显示内容。
  * 只在同一对话内合并；调用方负责在不同对话之间清空。
  */
-export function mergeMessages<T extends { id: string; created_at: number; seq?: number | null }>(fetched: T[], existing: T[] | undefined): T[] {
+export function mergeMessages<T extends { id: string; created_at: number; seq?: number | null; clientId?: string | null; meta?: Record<string, any> }>(fetched: T[], existing: T[] | undefined): T[] {
 	if (!existing?.length) return fetched;
 	const seen = new Set(fetched.map((m) => m.id));
-	const extra = existing.filter((m) => !seen.has(m.id));
+	const confirmed = new Set(fetched.filter((m) => !m.meta?.optimistic && m.clientId).map((m) => m.clientId));
+	const extra = existing.filter((m) => !seen.has(m.id) && !(m.meta?.optimistic && m.clientId && confirmed.has(m.clientId)));
 	if (!extra.length) return fetched;
 	return [...fetched, ...extra].sort((a, b) => a.created_at - b.created_at || (a.seq ?? 0) - (b.seq ?? 0));
 }

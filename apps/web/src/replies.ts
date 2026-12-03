@@ -8,7 +8,7 @@
  * - 工具步骤、卡片、系统消息（含隐藏）不可作为引用候选，避免把工具结果 / 密钥 / 隐藏 system 曝露到引用。
  */
 import { splitThinking } from "./thinking";
-import type { Message } from "./types";
+import type { Attachment, Message } from "./types";
 
 /** 引用条摘录上限（字符）；UI 再用 CSS 截成 1–2 行。 */
 export const REPLY_EXCERPT_MAX = 240;
@@ -47,7 +47,7 @@ type Quotable = Pick<Message, "role"> & { meta?: Record<string, any>; status?: s
 export function isQuotable(m: Quotable): boolean {
 	if (m.role !== "user" && m.role !== "assistant") return false;
 	const meta = m.meta ?? {};
-	if (meta.hidden || meta.visible === false) return false;
+	if (meta.optimistic || meta.hidden || meta.visible === false) return false;
 	if (meta.kind === "hidden" || meta.kind === "system") return false;
 	return true;
 }
@@ -122,7 +122,20 @@ export function quotedBlock(m: Pick<Message, "reply">): QuotedBlock | null {
 	};
 }
 
-// ------------------------------------------------------------------ 发送 payload（typed adapter 复用）
+/** 仅本地即时展示；请求仍只发送可信解析所需 id，不上传这份预览。 */
+export function optimisticMessage(clientId: string, text: string, attachments: Attachment[], quote: ReplyRef | null, scope: { agentId: string; convId?: string | null; roomId?: string }): Message {
+	const now = Date.now();
+	return {
+		id: `opt_${clientId}`, clientId, agent_id: scope.agentId, conversation_id: scope.convId, room_id: scope.roomId,
+		task_id: null, role: "user", content: text, status: "done", created_at: now, updated_at: now,
+		meta: { optimistic: true, attachments }, replyToId: quote?.messageId ?? null,
+		reply: quote ? { messageId: quote.messageId, author: { id: quote.authorId, name: quote.authorName, role: quote.authorRole },
+			source: { kind: scope.roomId ? "room" : "conversation", id: scope.roomId ?? scope.convId ?? "" }, excerpt: quote.excerpt,
+			attachments: quote.attachments.map((a) => ({ ...a, fileId: "" })), truncated: false, edited: false, createdAt: now } : null,
+	};
+}
+
+// ------------------------------------------------------------------ 发送 payload（typed adapter 复用)
 // 客户端只传 replyToId（+ 幂等 clientId）；作者 / 摘录 / 接收人由服务端可信解析。
 export function agentSendBody(text: string, attachmentIds: string[], conversationId?: string | null, replyToId?: string | null, clientId?: string | null) {
 	return { text, attachments: attachmentIds, conversationId, ...(replyToId ? { replyToId } : {}), ...(clientId ? { clientId } : {}) };

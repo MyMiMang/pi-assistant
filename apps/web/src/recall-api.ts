@@ -8,7 +8,7 @@ import { getComposerDraft, setComposerDraft } from "./composerDrafts";
 import type { Message } from "./types";
 
 export function canRecall(m: Pick<Message, "role" | "meta" | "room_id">): boolean {
-	if (m.role !== "user" || m.meta.delivery === "delivered") return false;
+	if (m.meta?.optimistic || m.role !== "user" || m.meta.delivery === "delivered") return false;
 	return m.meta.delivery === "queued" || (!!m.room_id && !!m.meta.recallable);
 }
 

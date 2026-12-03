@@ -43,7 +43,7 @@ import { folderExists, isNonemptyId } from "./agent-folders.ts";
 
 // ---------------------------------------------------------------- 助理与聊天
 export const agentJson = (a: NonNullable<ReturnType<typeof getAgent>>) => {
-	const last = db.prepare("SELECT content, role, created_at FROM messages WHERE agent_id = ? AND task_id IS NULL AND subagent_id IS NULL AND room_id IS NULL AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 1").get(a.id);
+	const last = db.prepare("SELECT SUBSTR(content, 1, 200) AS content, role, created_at FROM messages WHERE agent_id = ? AND task_id IS NULL AND subagent_id IS NULL AND room_id IS NULL AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT 1").get(a.id);
 	const rt = runtime(a.id);
 	const thinkingDefault = (!a.model_provider && !a.model_id ? rt.legacyAgyFor(a)?.effort : undefined) ?? defaultThinkingSetting();
 	const thinkingSource = a.thinking ? a.thinking_explicit ? "explicit" : "legacy" : thinkingDefault ? "default" : "unset";

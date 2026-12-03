@@ -318,7 +318,7 @@ export function BotTurn({ row, agent, live, offscreen, renderSubagent, onQuote, 
 export function UserMsg({ m, reaction, offscreen, onQuote, onFork, onJump, onRecall, interaction }: { m: Message; reaction?: "eyes" | "done"; offscreen?: boolean; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; onJump?: (id: string) => void; onRecall?: (m: Message) => void; interaction?: MessageInteraction }) {
 	const quoted = onJump ? quotedBlock(m) : null;
 	return (
-		<div className={cx("pa-msg user", offscreen && m.status !== "streaming" && "pa-msg-offscreen")} data-mid={m.id} {...interaction}>
+		<div className={cx("pa-msg user", m.meta?.optimistic && "opacity-70", offscreen && m.status !== "streaming" && "pa-msg-offscreen")} data-mid={m.id} {...interaction}>
 			{quoted && <QuotedMessage block={quoted} onJump={onJump!} mine />}
 			{m.content && (
 				<div className="pa-bubble relative">

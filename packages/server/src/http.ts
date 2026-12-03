@@ -47,6 +47,7 @@ import { antigravityRtRuntime, codexQuotaRuntime } from "./cli-services.ts";
 import { createProviderQuotaService } from "./provider-quota/index.ts";
 import { mountQuotaRoutes } from "./routes/quota.ts";
 import { createAgyAccountVault } from "./cli-agents/agy-account-vault.ts";
+import { nativeInstaller, releaseFor } from "./cli-agents/managed-install.ts";
 import { createAgyQuotaService } from "./cli-agents/agy-quota.ts";
 import { mountAgyRtImport } from "./routes/agy-rt-import.ts";
 import { mountWorkItemRoutes } from "./routes/work-items.ts";
@@ -136,7 +137,7 @@ const agyVault = createAgyAccountVault({
 		PIA_AGY_OAUTH_CLIENT_SECRET: process.env.PIA_AGY_OAUTH_CLIENT_SECRET,
 	},
 });
-const agyQuota = createAgyQuotaService({ targets: agyVault.quotaTargets, token: agyVault.quotaToken });
+const agyQuota = createAgyQuotaService({ userAgentVersion: () => nativeInstaller.installed("antigravity")?.version ?? releaseFor("antigravity-cli").version, targets: agyVault.quotaTargets, token: agyVault.quotaToken });
 mountAgyRtImport(app, undefined, agyVault, agyQuota);
 const providerQuota = createProviderQuotaService({ agy: agyQuota, codex: codexQuotaRuntime });
 mountQuotaRoutes(app, providerQuota.read);

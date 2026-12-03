@@ -126,7 +126,7 @@ const pageRoomMessages = ({ limit, before, after }) => {
 function reset() {
 	AGENT_DATA = AGENT_MSGS;
 	ROOM_DATA = ROOM_MSGS;
-	return { requests: {}, convs: { a1: { current: 'c1', items: [{ id: 'c1', agent_id: 'a1', title: '主对话', created_at: 1, updated_at: 2, message_count: N, last: { content: `第 ${N} 条`, role: 'user', created_at: 1000 + N } }] } } };
+	return { requests: {}, convs: { a1: { current: 'c1', items: [{ id: 'c1', agent_id: 'a1', title: '主对话', created_at: 1, updated_at: 2, message_count: N, last: `第 ${N} 条` }] } } };
 }
 let S = reset();
 const count = (k) => (S.requests[k] = (S.requests[k] ?? 0) + 1);
@@ -141,6 +141,7 @@ async function routeApi(route) {
 	if (path === '/api/system') return json(system);
 	if (path === '/api/agents') return json([agent('a1', '甲')]);
 	if (path === '/api/rooms') return json([ROOM_OBJ]);
+	if (path === '/api/subagents') return json([]);
 	if (path === '/api/downloads') return json({ items: [] });
 	if (path === '/api/models') return json([]);
 	if (path === '/api/models/providers') return json([]);
@@ -208,6 +209,7 @@ async function makePage(browser, viewport, url = '/?agent=a1') {
 	const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
 	await context.addInitScript(([k, v]) => localStorage.setItem(k, v), [SEL_KEY, JSON.stringify({ agentId: 'a1', convs: { a1: 'c1' } })]);
 	const page = await context.newPage();
+	page.on('pageerror', (e) => console.error('PAGEERROR', e.message));
 	page.on('dialog', (d) => void d.dismiss());
 	await page.route('**/api/**', routeApi);
 	await page.goto(`${BASE}${url}`);
@@ -250,13 +252,16 @@ try {
 		S = reset();
 		const { page, context } = await makePage(browser, { width: 390, height: 844 });
 		await page.locator('.pa-scroll [data-mid]').first().waitFor();
-		// 先把滚动条拉到顶（触发自动加载更早），同时记录锚点消息 m71 的位置
-		await page.evaluate(() => {
+		// 先记录真实锚点偏移，不把顶部按钮/日期分隔的高度误当成跳动。
+		const beforeTop = await page.evaluate(() => {
 			const el = document.querySelector('.pa-scroll');
 			el.scrollTop = 0;
+			const top = document.querySelector('[data-mid="m71"]').getBoundingClientRect().top - el.getBoundingClientRect().top;
 			el.dispatchEvent(new Event('scroll'));
+			return top;
 		});
 		await page.waitForFunction(() => document.querySelectorAll('.pa-scroll [data-mid]').length === 100, null, { timeout: 8000 });
+		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 		const ids = await idsInDom(page);
 		assert.equal(ids[0], 'm21', `应无缝插到 m21，实际 ${ids[0]}（共 request=${reqs('agentMessages')}，len=${ids.length}）`);
 		assert.equal(reqs('agentMessages'), 2, `停在顶部只应自动加载一页（首次 + 一页）；实际 ${reqs('agentMessages')} 次说明在把整段历史一页页拉完`);
@@ -268,7 +273,7 @@ try {
 			return { scrollTop: el.scrollTop, m71Top: m71.getBoundingClientRect().top, containerTop: el.getBoundingClientRect().top };
 		});
 		assert.ok(anchorTop.scrollTop > 0, '插入上方后 scrollTop 应大于 0（否则会跳到最早）');
-		assert.ok(Math.abs(anchorTop.m71Top - anchorTop.containerTop) < 260, `锚点应基本停在视口顶部，实际偏移 ${Math.round(anchorTop.m71Top - anchorTop.containerTop)}px`);
+		assert.ok(Math.abs(anchorTop.m71Top - anchorTop.containerTop - beforeTop) < 8, `锚点应留在原位，加载前 ${beforeTop}px，加载后 ${anchorTop.m71Top - anchorTop.containerTop}px`);
 		// 继续上滑还能加载更早，直到 m1，全程连续。真实手势：先离开顶部（>=200px）再滑回顶部。
 		await page.evaluate(() => {
 			const el = document.querySelector('.pa-scroll');
@@ -289,11 +294,12 @@ try {
 		const sc = scroller(page);
 		await page.locator('.pa-scroll [data-mid]').first().waitFor();
 		await waitWs();
-		// 往上翻（stick=false）
-		await page.evaluate(() => {
+		// 在中段阅读（stick=false），不同时触发上一用例已覆盖的顶部自动分页。
+		await page.evaluate(async () => {
 			const el = document.querySelector('.pa-scroll');
-			el.scrollTop = 0;
+			el.scrollTop = Math.max(250, el.scrollHeight - el.clientHeight * 2);
 			el.dispatchEvent(new Event('scroll'));
+			for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
 		});
 		const before = await sc.evaluate((el) => el.scrollTop);
 		pushEvent({ type: 'message.created', message: { ...msg('m121', 'a1', 'c1', '新消息', 121), conversation_id: 'c1' } });

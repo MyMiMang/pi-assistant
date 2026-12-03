@@ -29,7 +29,7 @@ export function adaptAgyQuota(data: AgyQuotaMapResponse, modelId = ""): Provider
 		...(quota.status !== "ok" ? { message: quota.status === "expired" ? "登录令牌已过期，请重新登录后刷新" : quota.errorCode === "rate_limited" ? "查询过于频繁，请稍后再试" : "暂时无法获取额度，请稍后刷新" } : {}) };
 }
 function fraction(n: number): number | null { return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null; }
-function iso(s?: string | null): string | null { const n = s ? Date.parse(s) : NaN; return Number.isFinite(n) ? new Date(n).toISOString() : null; }
+function iso(s?: string | null): string | null { const n = s ? Date.parse(s) : NaN; return Number.isFinite(n) && n > 0 ? new Date(n).toISOString() : null; }
 export function createAgyQuotaAdapter(service: AgyService) {
 	return async (model?: string, refresh = false, signal?: AbortSignal) => adaptAgyQuota(await (refresh ? service.refresh({}, signal) : service.get(signal)), model);
 }

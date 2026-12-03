@@ -4,6 +4,7 @@
  * 规则：server 其余代码只能通过这里导出的函数/类型使用 Pi。
  * Pi 升级出现 API 变化时，只需要改这个目录（以及 packages/ext-* 里的扩展，它们只依赖 Pi 的 ExtensionAPI 类型）。
  */
+export { trimOversizedSessionFile } from "./session-trim.ts";
 import { installStreamLimitLearning } from "./stream-limit-learning.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";

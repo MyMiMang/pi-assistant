@@ -25,7 +25,7 @@ import { cliServiceFor, cliModelError, resolveCliModel } from "../cli-services.t
 import { agySelectionError, legacyAgySelection } from "../pi-adapter/cli-models/antigravity.ts";
 import { customProviders, defaultModel, defaultModelSetting, defaultThinking, defaultThinkingSetting, models } from "../models.ts";
 import { composeQuotedInput } from "../replies.ts";
-import { abortSession, type AgentSession, type SkillInvocationInput, compactSession, triggerHidden, applyModelSettings, disposeSession, injectContext, isSessionBusy, recallQueuedSteer, lastAssistantText, modelErrorMessage, promptSession, skillCommand, sessionFileOf, sessionStats, subscribeSession, INTERJECTION_PREFIX } from "../pi-adapter/index.ts";
+import { trimOversizedSessionFile, abortSession, type AgentSession, type SkillInvocationInput, compactSession, triggerHidden, applyModelSettings, disposeSession, injectContext, isSessionBusy, recallQueuedSteer, lastAssistantText, modelErrorMessage, promptSession, skillCommand, sessionFileOf, sessionStats, subscribeSession, INTERJECTION_PREFIX } from "../pi-adapter/index.ts";
 import { attachFastMode } from "../pi-adapter/fast-mode.ts";
 import { requests } from "../requests.ts";
 import { computerFor, desktopStatus } from "../desktop.ts";
@@ -198,9 +198,12 @@ export class AgentRuntime {
 		this.creating = (async () => {
 			this.unsub?.();
 			if (this.session) disposeSession(this.session);
+			const sessionFile = getConversation(this.conversationId)?.session_file;
+			const effectiveFile = sessionFile ? await trimOversizedSessionFile(sessionFile).catch(() => sessionFile) : sessionFile;
+			if (effectiveFile && effectiveFile !== sessionFile) setConversationSession(this.conversationId, effectiveFile);
 			const session = await createAgentSession(a, {
 				sessionDir: "sessions",
-				sessionFile: getConversation(this.conversationId)?.session_file,
+				sessionFile: effectiveFile,
 				// 从消息另开、且分支点在首条消息之前：新会话只记父关系，等首条消息落盘（官方 newSession({ parentSession }) 语义）
 				parentSession: conversationForkParent(this.conversationId),
 				model,

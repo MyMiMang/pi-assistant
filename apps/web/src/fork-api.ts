@@ -27,7 +27,7 @@ export function canFork(m: Pick<Message, "role"> & { meta?: Record<string, unkno
 	if (m.role !== "user") return false;
 	if (m.subagent_id || m.room_id) return false;
 	const meta = m.meta ?? {};
-	if (meta.hidden || meta.visible === false || meta.kind === "hidden" || meta.kind === "system") return false;
+	if (meta.optimistic || meta.hidden || meta.visible === false || meta.kind === "hidden" || meta.kind === "system") return false;
 	return true;
 }
 

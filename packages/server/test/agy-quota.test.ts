@@ -14,6 +14,24 @@ import { createAgyQuotaService, parseAgyQuotaResponses } from "../src/cli-agents
 import { mountAgyRtImport } from "../src/routes/agy-rt-import.ts";
 import type { Env } from "../src/routes/common.ts";
 
+test("版本后缀剥离与默认 User-Agent", async () => {
+ for (const version of ["1.5.23-4790387785728000", undefined, "invalid"]) {
+  const service=createAgyQuotaService({targets:async()=>({keys:["a"],activeKey:"a"}),token:async()=>"fake",userAgentVersion:()=>version,
+   transport:async (url, init)=>{assert.equal(new Headers(init?.headers).get("User-Agent"), `antigravity/1.5.23 ${process.platform}/${process.arch}`); return fixtureTransport(url,init);}});
+  assert.equal((await service.get()).quotas.a.status,"ok");
+ }
+});
+test("Gemini 官方零值周期桶与 epoch 占位不丢失、不重复拆组", () => {
+ const q=parseAgyQuotaResponses({loadCodeAssist:{},quotaSummary:{groups:[{displayName:"Gemini Models",buckets:[
+  {bucketId:"gemini-5h",resetTime:"1970-01-01T00:00:00Z"},{bucketId:"gemini-weekly"}]}]},availableModels:{models:{
+   "gemini-pro":{displayName:"Gemini Pro",quotaInfo:{remainingFraction:0.1}},
+   "gemini-flash":{displayName:"Gemini Flash",quotaInfo:{remainingFraction:0.9}}
+  }}});
+ assert.deepEqual(q.groups.map(g=>g.id),["gemini"]);
+ assert.equal(q.groups[0].models.length,2);
+ assert.deepEqual(q.groups[0].buckets.map(b=>[b.remainingFraction,b.resetTime]),[[0,null],[0,null]]);
+});
+
 const loadCodeAssist = { cloudaicompanionProject: "fixture-project", currentTier: { name: "Antigravity" }, paidTier: { name: "Google AI Pro" } };
 const quotaSummary = { groups: [{ displayName: "Claude and GPT models", buckets: [
 	{ bucketId: "3p-weekly", window: "weekly", remainingFraction: 0.43 },

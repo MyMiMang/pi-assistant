@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { extname, join } from "node:path";
 import { chromium } from "playwright-core";
 import { artifactDir } from "./fixtures/artifacts.mjs";
+import { stableShot } from "./fixtures/stable-shot.mjs";
 
 const root = decodeURIComponent(new URL("..", import.meta.url).pathname);
 const dist = join(root, "apps/web/dist");
@@ -22,6 +23,8 @@ if (!existsSync(join(dist, "index.html"))) {
 	console.error("找不到 apps/web/dist/index.html；先跑 `npm run build -w @pi-assistant/web`");
 	process.exit(2);
 }
+const PERF = artifactDir("perf-optimistic-web");
+mkdirSync(PERF, { recursive: true });
 const OUT = artifactDir("message-replies-ui");
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
@@ -113,6 +116,7 @@ async function installRoutes(context, state) {
 		if (p === "/api/agents/a1/messages" || p === "/api/agents/a2/messages") {
 			if (req.method() === "POST") {
 				state.sent.push(JSON.parse(req.postData() ?? "{}"));
+				if (state.sendGate) await state.sendGate;
 				if (state.failSend) return json({ error: "网络不可用" }, 500);
 				return json({ id: "sent", agent_id: "a1", conversation_id: "c1", role: "user", content: "", meta: {}, status: "done", created_at: Date.now(), updated_at: Date.now() });
 			}
@@ -135,6 +139,8 @@ async function installRoutes(context, state) {
 		if (p === "/api/rooms/r1/messages" && req.method() === "GET") return json(state.roomFiller ? [...state.roomFiller, ...ROOMMSGS] : ROOMMSGS);
 		if (p === "/api/rooms/r1/messages" && req.method() === "POST") {
 			state.roomSent.push(JSON.parse(req.postData() ?? "{}"));
+			if (state.sendGate) await state.sendGate;
+			if (state.failSend) return json({ error: "网络不可用" }, 500);
 			return json({});
 		}
 		if (p.endsWith("/read")) return json({});
@@ -244,11 +250,21 @@ try {
 	await ta.press("Escape");
 	check("Esc 取消引用但保留草稿文字", (await page.locator('[data-testid="quote-bar"]').count()) === 0 && (await ta.inputValue()) === "这是要保留的草稿");
 
+	// 慢 POST 在测试显式放行前不返回，气泡必须提前可见。
+	let releaseSend;
+	state.sendGate = new Promise((resolve) => { releaseSend = resolve; });
 	// 发送带 replyToId
 	await ta.fill("");
 	await page.locator('[data-mid="a2m"] [data-testid="quote-btn"]').click();
 	await ta.fill("带引用的消息");
 	await ta.press("Enter");
+	const optimistic = page.locator('[data-mid^="opt_"]');
+	await optimistic.waitFor({ timeout: 5000 });
+	check("慢POST期间单聊消息即时上屏、文字清空且引用预览保留", (await optimistic.textContent()).includes("带引用的消息") && await ta.inputValue() === "" && await optimistic.getByTestId("quoted-block").count() === 1);
+	check("乐观消息不可引用/分支/撤回", await optimistic.locator('[data-testid="quote-btn"], [data-testid="fork-btn"], [data-testid="recall-btn"]').count() === 0);
+	await stableShot(page, page.locator(".pa-thread-body"), join(PERF, "agent-sending.png"));
+	releaseSend(); state.sendGate = null;
+	await optimistic.waitFor({ state: "detached" });
 	await page.waitForTimeout(300);
 	const last = state.sent.at(-1);
 	check("发送 payload 带 replyToId", last?.replyToId === "a2m", JSON.stringify(last));
@@ -257,10 +273,14 @@ try {
 
 	// 发送失败：保留引用 + 草稿
 	state.failSend = true;
+	state.sendGate = new Promise((resolve) => { releaseSend = resolve; });
 	await page.locator('[data-mid="a2m"] [data-testid="quote-btn"]').click();
 	await ta.fill("失败也要保留");
 	await ta.press("Enter");
+	await optimistic.waitFor();
+	releaseSend(); state.sendGate = null;
 	await page.locator('[data-testid="send-error"]').waitFor({ timeout: 5000 });
+	check("发送失败移除乐观气泡", await optimistic.count() === 0);
 	check("发送失败保留引用", (await page.locator('[data-testid="quote-bar"]').count()) === 1);
 	check("发送失败还原草稿文字", (await ta.inputValue()) === "失败也要保留");
 	state.failSend = false;
@@ -322,6 +342,19 @@ try {
 	await page.locator('[data-testid="quote-bar"]').waitFor({ timeout: 5000 });
 	check("群聊引用助理显示「回复给 测试助理」（无 @ 只该助理）", (await page.locator('[data-testid="quote-bar"]').textContent())?.includes("回复给 测试助理"));
 	await page.screenshot({ path: join(OUT, "room-quote.png") });
+	state.failSend = true;
+	state.sendGate = new Promise((resolve) => { releaseSend = resolve; });
+	const roomInput = page.getByTestId("room-input");
+	await roomInput.fill("群里失败也保留");
+	await roomInput.press("Enter");
+	await optimistic.waitFor();
+	check("慢POST期间群聊即时上屏且引用预览保留", (await optimistic.textContent()).includes("群里失败也保留") && await optimistic.getByTestId("quoted-block").count() === 1);
+	await stableShot(page, page.locator(".pa-thread-body"), join(PERF, "room-sending.png"));
+	releaseSend(); state.sendGate = null;
+	await optimistic.waitFor({ state: "detached" });
+	check("群聊失败恢复文字与引用", await roomInput.inputValue() === "群里失败也保留" && await page.getByTestId("quote-bar").count() === 1);
+	state.failSend = false;
+	await roomInput.fill("");
 	await page.locator('[data-testid="quote-cancel"]').click();
 	console.log("\n── 代码块右上角「复制」（共用 Markdown，单聊群聊同一套） ──");
 	const codeBtns = page.locator('[data-mid="ra1"] [data-testid="code-copy-btn"]');

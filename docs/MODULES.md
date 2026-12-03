@@ -32,7 +32,7 @@
 | `src/cli-agents/managed-runtime-env.ts` | 全部受管 CLI 共用私有 npm prefix / 空配置 / cache；运行 PATH 按私有 Node、受管命令目录、原始用户 PATH 排序去重，安装 npm 保持精简 PATH；二次白名单保留最终边界 |
 | `src/cli-agents/agy-account-gate.ts` | 受管 agy 进程与账号切换共用的进程内互斥；忙碌状态只读核对独占代际，不获取租约；回滚核对失败后禁止启动 |
 | `e2e/agy-busy-status.mjs` | 真实回环 HTTP、合成登录验证 AGY 忙碌状态查询不探测，成功/失败/取消后恢复检测 |
-| `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 只读额度聚合、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制；取得 project 后并行查询额度摘要与模型；显式刷新复用 vault 的隔离 CLI 探测 |
+| `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 只读额度聚合（User-Agent 自动跟随本机已装/固定 Antigravity 版本，兼容 proto3 零值周期桶与忽略 epoch<=0 占位时间，官方统一 Gemini 分组不重复拆组）、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制；取得 project 后并行查询额度摘要与模型；显式刷新复用 vault 的隔离 CLI 探测 |
 | `src/cli-agents/agy-account-vault.ts` | 生产 Antigravity 多账号 RT 加密存储、受管 CLI 暂存验证与独立目录原子切换（支持切回原 Google 登录） |
 | `src/cli-agents/agy-oauth-identity.ts` | Antigravity 私有凭据文件原子读写、JWT / Google UserInfo 身份读取与可选 OAuth 刷新校验 |
 | `src/cli-agents/agy-rt-import.ts`、`src/routes/agy-rt-import.ts` | Antigravity 本机账号管理：验证身份、添加与切换分离、暂存 CLI 验证和原子启用；没有受信适配器时不可用 |
@@ -112,15 +112,15 @@
 | `routes/` | 全部 HTTP 接口：agents、channels、chat-projects（单聊项目：列项目 / 确认 / 先不做 / 停下，写法照 rooms 的项目路由）、common（共用 helper）、desktop、fast-executor（快速执行设置）、host-control、browser（同Page查看票据/WS/输入鉴权）、mcp、memory、models、quota（统一多渠道额度查询与刷新）、remote、rooms、routines、skills、system、tool-bridge（Claude Code 工具桥的 MCP 入口，不在 /api 下：只收 127.0.0.1 + 随机令牌）、work-items |
 | `bus.ts` | 实时事件总线（WS） |
 | `config.ts` | 环境变量（PIA_ 前缀） |
-| `db.ts` | SQLite 基础表与轻量迁移 |
+| `db.ts` | SQLite 基础表、轻量迁移与 messages 高频索引（会话/群 `client_id`、角色时间、`reply_to_id`、`subagent_id`、`task_id`） |
 | `cli.ts` | 服务器版命令行 |
 | `runtime.ts` | 运行时门面：对外导出（调用方只 import 它）、启动接线、启动恢复（bootstrap） |
 | `agent-runtime/` | 运行时实现：`rows` 助理/任务表读写，`system-rules` 系统提示，`room-hooks` 群聊挂钩，`bind-session` Pi 事件写成消息，`extensions` 每个会话挂的扩展/工具与 MCP，`skill-suggest` 技能建议，`agent-runtime` 每个对话的会话（发消息/插话/停止/整理），`background-tasks` 后台 / 定时 / 巡检的帮手入口、旧 tasks 表迁移与降权即停，`subagent-driver` 子代理会话，`agent-session` 建助理会话（主会话 / 后台任务 / 子代理共用 `createAgentSession`），`bg-wiring` 长命令转后台的接线（只给用户看得见的对话：作业落 bg_jobs 表、结束通知、服务重启标「中断」） |
-| `messages.ts` | 消息落库与引用快照；lastContextTokens 共用最近助理消息读入量（上下文接口与群自动整理） |
+| `messages.ts` | 消息落库、引用快照与 `clientId` 幂等回传（不泄漏内部 `client_id`）；`lastContextTokens` 按索引倒序取最近助理消息读入量 |
 | `routes/agent-folders.ts` | 个人助理文件夹管理及原子批量移动；解散仅清除归类 |
 | `routes/compaction.ts` | 手动整理、取消及当前操作进度，不生成确认提问卡，不依赖聊天分页 |
 | `message-search.ts`、`routes/message-search.ts` | 当前会话/群正文搜索、范围校验和稳定游标；不读取模型上下文或附件内容 |
-| `conversations.ts` | 一个助理多个对话 |
+| `conversations.ts` | 一个助理多个对话（`listConversations` 用 `EXISTS` 与 200 字截断预览避免万行扫描） |
 | `fork.ts` | 从消息另开会话分支 |
 | `replies.ts` | 引用回复解析与快照 |
 | `interject.ts` | 插话与停止词（唯一实现） |
@@ -129,7 +129,7 @@
 | `guard.ts` | 硬性保护路径上下文 |
 | `pi-adapter/` | Pi SDK 唯一入口：index（会话/模型）、bg-shell（同名 bash：跑满 5 秒转后台；job_output / job_stop；结果 steer 进这一轮或开新一轮）、queue-recall（撤回排队中的插话：同一同步块里 peek → clearQueue → 原对象按原顺序排回）、session-tools（续接对话时补新扩展工具、已加载资源）、custom-providers（自定义中转）、relay-protocols（按模型识别协议与路径）、model-limits、fast-mode、mock-provider + mock-room-provider（群聊部分）、mcp-protocol（pi-mcp 协议类型 / 常量转出，给 cli-agents/tool-bridge 用）、compat.json（兼容基线）、`cli-models/`（把本机编程命令行当模型渠道，**四家（claude / codex / antigravity / opencode）共用一套骨架**：`channel-core.ts` 的 `createCliChannel(backend, store)` 管 `streamSimple` 入口 / 事件队列 / SegmentBuilder 收尾 / abort / 工具交回 Pi 后同一轮续接 / 对照表续用 / 对不上或续用失败就重开 / 单次请求 / 三个钩子；每家只实现 `CliBackend`：`label`、`composite`（续用指纹）、`launch`（启动并发首条输入，失败抛中文错误）、`resume`（交插话 + 回填工具结果）、`abort`、`step`（原生事件 → `Step`：content / usage / responded / tool_use / finish / fail）、`isResumeFailure`、可选 `release` / `dispose`；`provider.ts` 的 `registerCliProvider`（注册样板，cost 恒 0）、`thinkingMapOf`（思考档位 → Pi 的 thinkingLevelMap，codex / claude 共用）、`describeCliError`（报错中文说明）、`CLI_PROVIDER_IDS`（用量不按名字猜价）；`claude-code.ts` / `codex.ts` / `antigravity.ts` 各是一份 `CliBackend` + 注册入口（antigravity：每个 Pi 会话一个长驻 agy 进程池、模型家族 + 思考强度拼完整 id、插话附在工具结果后面，实验性）；`acp.ts` 是**通用 ACP 后端**（`createAcpChannel(AcpChannelConfig, deps)`：每个 Pi 会话一个长驻 ACP 命令行进程、系统提示 / 工具集变了弃用旧进程再 `session/resume`、模型和思考强度会话级切换、插话附在工具结果后面、用量只有最后一次调用的；每家命令行只给一份配置，不再手写 `CliBackend`），`opencode.ts` 是 OpenCode 的那份配置（Pi 渠道 id 叫 `opencode-cli`，因为 Pi 自带同名的 Zen 密钥渠道）+ 模型注册（名字标明 Zen 免费 / 按量、Go 套餐、其他 provider）；`process-pool.ts`（antigravity 和 ACP 共用：`ProcessPool` 每会话一个长驻进程的池、`resolveToolResults` 回填工具结果并把插话附在最后一个结果后、`releaseProc` 收尾）；convert 纯逻辑：`compactToolResult` 历史工具结果头尾压缩、`renderTranscript` 历史技能正文省略、`renderFreshInput` 可选字符预算从最早历史淘汰且保留当前输入（Antigravity backend 为 60000，planTurn 重开与失败重试共用）；Pi 内容 ↔ claude / codex / agy 输入 / 历史渲染 / 思考强度映射 / 同一轮续接判断 / `toolsPromptComposite`（codex 和 agy 共用的续用指纹）/ `blocksToPlainText` / `blocksToAcpPrompt`（统一内容块 → ACP 的 text / image）；sync-map 跨轮续用规划与消息锚点（保留旧 JSON 测试契约），handle-store 生产 SQLite 句柄与一次性迁移；segment 把事件拼成 Pi 的助理消息和事件流；event-queue 事件队列）；方案 docs/design/cli-models.md） |
 | `pi-packages.ts` | Pi 扩展包（npm/git/本地） |
-| `pi-adapter/models-registry.ts`、`pi-adapter/session-fork.ts` | 模型 / 凭据 / 登录 / 分类器，与会话分支 / 消息读取；均由 `pi-adapter/index.ts` 保持原入口 |
+| `pi-adapter/models-registry.ts`、`pi-adapter/session-fork.ts`、`pi-adapter/session-trim.ts` | 模型 / 凭据 / 登录 / 分类器；会话分支与跨 `parentSession` 归档回查；超大已整理 JSONL 异步流式无损瘦身轮转（保留 `header.id` 与原档） |
 | `pi-adapter/fast-mode.ts` | 登录与本机 Codex 共用请求级 Fast 钩子和回显快照；均只标可请求、未核实，不把 default 回显当成已加速 |
 | `pi-adapter/cli-models/handle-store.ts` | 渠道/会话/账号三元 SQLite 句柄、旧表与 JSON 幂等迁移；各账号独立淘汰、会话全账号删除；主库复用，临时目录独立 WAL |
 | `test/agy-account-handoff.test.ts` | 字符超限先免费紧缩、仍超限按需整理，假 AGY A→B→A 账号句柄隔离与旧表迁移 |
@@ -314,7 +314,7 @@
 | `thinking.ts` | 拆思考内容（与服务端一致） |
 | `thinking-slider.ts` | 思考强度滑块纯逻辑 |
 | `fast-mode.ts` | Fast 状态文案 |
-| `selection.ts` | 助理/对话选择持久化 |
+| `selection.ts` | 助理/对话选择持久化，以及 HTTP/WS 乐观消息幂等收敛（`reconcileMessage` / `mergeMessages`）；`e2e/perf-optimistic-frontend.test.mjs` 覆盖 |
 | `workspace-state.ts` | 右工作区纯状态转换、会话scope、12项容量拒绝；`test/workspace-state.test.ts` 覆盖去重/关闭/收起/清理 |
 | `workspace.ts` | 当前会话唯一内容注册表：稳定对象键、owner/scope校验、容量提示与注销清理；无浏览器业务页状态 |
 | `browser-view.ts` | 网页查看连接/已确认帧与输入串行通道；绘制即ACK、同表面复用服务端8帧确认滑窗，沿用api票据鉴权，失效不重放 |

@@ -24,7 +24,7 @@ import { VoiceInput } from "./VoiceInput";
 import { group, BotTurn as SharedBotTurn, BotPart as SharedBotPart, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
 import { isOffscreenMsgRow } from "../room-group";
 import { recallActions } from "../recall-api";
-import { agentSendBody, buildReplyRef, draftSignature, newClientId, resolveAgentReplyTarget, replyDraftKey, type ReplyRef } from "../replies";
+import { agentSendBody, buildReplyRef, optimisticMessage, draftSignature, newClientId, resolveAgentReplyTarget, replyDraftKey, type ReplyRef } from "../replies";
 import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { canFork, forkErrorMessage, forkFromMessage, newForkClientId } from "../fork-api";
 import { setComposerDraft, useComposerDrafts } from "../composerDrafts";
@@ -55,7 +55,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 	const composer = useRef<{ addFiles: (f: FileList | File[]) => void }>(null);
 	const composerWrap = useRef<HTMLDivElement>(null);
 	// ---- 引用回复：draft 按「助理 + 对话」分桶；右键 / 长按只是辅助入口
-	const convId = convs[agentId]?.current ?? null;
+	const convId = convs[agentId]?.current ?? st?.conv ?? agent?.conversation_id ?? null;
 	const rKey = replyDraftKey.agent(agentId, convId);
 	const quote = useReplyDrafts((s) => s.drafts[rKey] ?? null);
 	const onQuote = (m: Message) => setReplyDraft(rKey, buildReplyRef(m, m.role === "user" ? { id: "user", name: "我" } : { id: agentId, name: agent?.name ?? "助理" }));
@@ -92,16 +92,26 @@ export default function Chat({ agentId }: { agentId: string }) {
 		const el = scroller.current;
 		if (el && stick.current) el.scrollTop = el.scrollHeight;
 	});
-	// 向上加载更早的消息：插入上方后按高度差回填滚动位置，保视觉锚点不跳；
+	// 向上加载更早的消息：优先按可见消息实际位移回填，不依赖屏幕外内容的预估高度；
 	// 正在往上翻时不因为加载而被拉到底（先解 stick）。失败保留错误提示，可重试。
 	const loadEarlier = async () => {
 		const cur = useStore.getState().msgState[agentId];
 		if (!cur?.hasMore || cur.loading) return;
 		const el = scroller.current;
 		const h = el?.scrollHeight ?? 0;
+		const bounds = el?.getBoundingClientRect();
+		const anchor = el && bounds ? Array.from(el.querySelectorAll<HTMLElement>("[data-mid]")).find((m) => {
+			const r = m.getBoundingClientRect();
+			return r.bottom > bounds.top && r.top < bounds.bottom;
+		}) : undefined;
+		const beforeTop = anchor?.getBoundingClientRect().top ?? 0;
 		stick.current = false;
 		await useStore.getState().loadMoreMessages(agentId);
-		requestAnimationFrame(() => el && (el.scrollTop = el.scrollHeight - h));
+		requestAnimationFrame(() => {
+			if (!el || scroller.current !== el || useStore.getState().msgState[agentId]?.conv !== cur.conv) return;
+			if (anchor?.isConnected) el.scrollTop += anchor.getBoundingClientRect().top - beforeTop;
+			else el.scrollTop = el.scrollHeight - h;
+		});
 	};
 	useEffect(() => {
 		stick.current = true;
@@ -252,7 +262,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 					</button>
 				</div>
 			)}
-			<Composer ref={composer} agentId={agentId} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
+			<Composer onSend={() => { if (!st?.window?.hasNewer) latest(); }} ref={composer} agentId={agentId} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
 		</div>
 	);
 }
@@ -270,7 +280,7 @@ function ThreadSkeleton() {
 }
 
 // ------------------------------------------------------------------ 悬浮输入框：拖拽文件 / 粘贴图片
-function Composer({ agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
+function Composer({ onSend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
 	const [sending, setSending] = useState(false);
 	const [sendErr, setSendErr] = useState("");
 	// 草稿按「助理 + 对话」分桶（replyKey 复用回复草稿的键）：切对话 / fork 切换不丢字、不串对话
@@ -298,15 +308,21 @@ function Composer({ agentId, name, model, running, drag, ref, replyKey, replyLab
 		// 幂等：同一份草稿（文字 + 附件 + 引用）重试复用同一 clientId，避免重复唤醒；草稿一变就换新的
 		const sig = draftSignature({ text, attachmentIds: files.map((f) => f.fileId), replyToId: quote?.messageId });
 		if (!clientRef.current || clientRef.current.sig !== sig) clientRef.current = { sig, id: newClientId() };
-		const body = agentSendBody(text, files.map((f) => f.fileId), useStore.getState().convs[agentId]?.current, quote?.messageId, clientRef.current.id);
+		const state = useStore.getState(), clientId = clientRef.current.id;
+		const convId = state.convs[agentId]?.current ?? state.msgState[agentId]?.conv ?? state.agents.find((a) => a.id === agentId)?.conversation_id ?? null;
+		const body = agentSendBody(text, files.map((f) => f.fileId), convId, quote?.messageId, clientId);
 		const snapshot = { text, files };
+		onSend();
+		useStore.getState().addOptimisticAgentMessage(agentId, convId, optimisticMessage(clientId, text, files, quote, { agentId, convId }));
 		setText("");
 		clear();
 		try {
-			await api(`/api/agents/${agentId}/messages`, { method: "POST", json: body });
+			const res = await api<Message>(`/api/agents/${agentId}/messages`, { method: "POST", json: body });
+			useStore.getState().reconcileAgentMessage(agentId, clientId, res);
 			clearReplyDraft(replyKey); // 发送成功才清引用
 			clientRef.current = null; // 下次是一份新草稿
 		} catch (e) {
+			useStore.getState().removeOptimisticAgentMessage(agentId, clientId);
 			// 网络失败：还原文字 / 附件，且**保留引用**
 			setText(snapshot.text);
 			setFiles(snapshot.files);

@@ -25,7 +25,7 @@ export interface ReplySnapshot {
 
 /** 会话上一次调用读入了多少 token（取最近一条带用量的助理消息）。 */
 export function lastContextTokens(conversationId: string) {
-	const u = (db.prepare("SELECT json_extract(meta, '$.usage') AS u FROM messages WHERE conversation_id = ? AND role = 'assistant' AND json_extract(meta, '$.usage') IS NOT NULL ORDER BY rowid DESC LIMIT 1").get(conversationId) as { u: string | null } | undefined)?.u;
+	const u = (db.prepare("SELECT json_extract(meta, '$.usage') AS u FROM messages WHERE conversation_id = ? AND role = 'assistant' AND json_extract(meta, '$.usage') IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1").get(conversationId) as { u: string | null } | undefined)?.u;
 	if (!u) return 0;
 	const x = JSON.parse(u) as { input?: number; cacheRead?: number; cacheWrite?: number };
 	return (x.input ?? 0) + (x.cacheRead ?? 0) + (x.cacheWrite ?? 0);
@@ -50,6 +50,7 @@ export interface MessageRow {
 }
 export type Message = Omit<MessageRow, "meta" | "reply_to_id" | "reply_snapshot" | "client_id"> & {
 	meta: Record<string, unknown>;
+	clientId?: string | null;
 	/** 被引用消息 id（无引用为 null） */
 	replyToId?: string | null;
 	/** 引用快照（无引用为 null） */
@@ -67,8 +68,7 @@ const safeParse = <T>(s: string | null | undefined, fallback: T): T => {
 
 export const toMessage = (r: MessageRow): Message => {
 	const { reply_snapshot, client_id, reply_to_id, ...rest } = r;
-	void client_id;
-	return { ...rest, meta: safeParse(r.meta, {}), replyToId: reply_to_id ?? null, reply: safeParse<ReplySnapshot | null>(reply_snapshot, null) };
+	return { ...rest, clientId: client_id ?? null, meta: safeParse(r.meta, {}), replyToId: reply_to_id ?? null, reply: safeParse<ReplySnapshot | null>(reply_snapshot, null) };
 };
 
 /** 对话 → 群（成员的群内隐藏对话）。缓存：对话归属不会变 */

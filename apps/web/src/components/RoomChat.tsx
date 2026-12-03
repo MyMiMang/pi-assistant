@@ -7,7 +7,7 @@ import { ChatHistorySearch } from "./ChatHistorySearch";
 import { ArrowUp, AtSign, Crown, Loader2, Plus, Settings2, Square, Trash2, Users } from "lucide-react";
 import { RoomCost } from "./Usage";
 import { RoomMembers } from "./MemberStatus"; import { JumpToLatest } from "./JumpToLatest";
-import { pendingCardOf } from "../member-status";
+import { memberOf, pendingCardOf } from "../member-status";
 import { groupRoom, isOffscreenMsgRow, type RRow } from "../room-group";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, uploadRoom } from "../api";
@@ -18,19 +18,13 @@ import { Activity, BotPart, SideToggle, SystemMsg, UserMsg } from "./Chat";
 import { Avatar, Button, Help, Modal, cx } from "./ui";
 import { useComposerKeys, COMPOSER_LABEL, isImeComposing } from "../composer";
 import { VoiceInput } from "./VoiceInput";
-import { buildReplyRef, draftSignature, liveMentions, newClientId, replyDraftKey, resolveRoomReplyTarget, roomSendBody } from "../replies";
+import { buildReplyRef, optimisticMessage, draftSignature, liveMentions, newClientId, replyDraftKey, resolveRoomReplyTarget, roomSendBody } from "../replies";
 import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { locateRoomMessage, type LocateResult } from "../replies-api";
 import { peerAskDisplay, PeerWrap } from "./RoomPeer";
 import { ProjectTagged, useProjectRows } from "./RoomProjectFilter";
 import { recallActions } from "../recall-api"; import { ReplyBar, useComposerInset, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
-
-// ------------------------------------------------------------------ 显示用的成员信息（助理已删除时用群里存的快照）
-export function memberOf(room: Room | undefined, agents: Agent[], agentId: string): { id: string; name: string; avatar: string; color: string; deleted: boolean } {
-	const a = agents.find((x) => x.id === agentId);
-	const m = room?.members.find((x) => x.agentId === agentId);
-	return { id: agentId, name: a?.name ?? m?.name ?? "助理", avatar: a?.avatar ?? m?.avatar ?? "?", color: a?.color ?? m?.color ?? "#888", deleted: !a || !!m?.deleted };
-}
+export { memberOf } from "../member-status";
 
 export function StackedAvatars({ room, size = 22, max = 3 }: { room: Room; size?: number; max?: number }) {
 	const ms = room.members.filter((m) => !m.left);
@@ -208,7 +202,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 					))}
 				</div>
 			)}
-			<RoomComposer room={room} running={st.running} drag={drag} ref={composer} replyKey={rKey} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
+			<RoomComposer onSend={() => { if (!roomWindow[roomId]?.hasNewer) latest(); }} room={room} running={st.running} drag={drag} ref={composer} replyKey={rKey} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
 			<RoomSettings room={room} open={settings} onClose={() => setSettings(false)} />
 			{replyCtx.menuEl}
 			{jumpState && !quote && <JumpHint s={jumpState.s} onRetry={retryJump} />}<JumpToLatest scroller={scroller} wrap={composerWrap} count={list.length} onLatest={roomWindow[roomId] ? () => void returnLatest() : undefined} />
@@ -247,7 +241,7 @@ function RoomBotTurn({ row, room, agents, list, live, offscreen, onAvatar, onQuo
 
 // ------------------------------------------------------------------ 输入框：@ 选择（桌面弹出层，手机底部面板）
 const ALL = { agentId: "__all", name: "所有人" } as const;
-function RoomComposer({ room, running, drag, ref, replyKey, onJump, jumpState, onRetryJump, wrapRef }: { room: Room; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
+function RoomComposer({ onSend, room, running, drag, ref, replyKey, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; room: Room; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
 	// 草稿按群分桶（与 1:1 输入框同一份草稿 store）：切群不丢字、不串群
 	const text = useComposerDrafts((s) => s.drafts[replyKey] ?? "");
 	const setText = (v: string) => setComposerDraft(replyKey, v);
@@ -322,17 +316,22 @@ function RoomComposer({ room, running, drag, ref, replyKey, onJump, jumpState, o
 		const mentions = liveMentionIds;
 		const sig = draftSignature({ text, attachmentIds: sentFiles.map((f) => f.fileId), replyToId: quote?.messageId });
 		if (!clientRef.current || clientRef.current.sig !== sig) clientRef.current = { sig, id: newClientId() };
-		const payload = roomSendBody(text, mentions, sentFiles.map((f) => f.fileId), quote?.messageId, clientRef.current.id);
+		const clientId = clientRef.current.id;
+		const payload = roomSendBody(text, mentions, sentFiles.map((f) => f.fileId), quote?.messageId, clientId);
 		const snapshot = { text, picked };
+		onSend();
+		useStore.getState().addOptimisticRoomMessage(room.id, optimisticMessage(clientId, text, files, quote, { agentId: room.managerId ?? "", roomId: room.id }));
 		setText("");
 		setPicked([]);
 		setErr("");
 		clear();
 		try {
-			await api(`/api/rooms/${room.id}/messages`, { method: "POST", json: payload });
+			const res = await api<Message>(`/api/rooms/${room.id}/messages`, { method: "POST", json: payload });
+			useStore.getState().reconcileRoomMessage(room.id, clientId, res);
 			clearReplyDraft(replyKey); // 发送成功才清引用
 			clientRef.current = null;
 		} catch (e) {
+			useStore.getState().removeOptimisticRoomMessage(room.id, clientId);
 			// 网络失败：还原文字 / @，并**保留引用**
 			setText(snapshot.text);
 			setPicked(snapshot.picked);

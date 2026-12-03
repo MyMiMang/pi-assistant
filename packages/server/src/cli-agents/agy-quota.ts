@@ -9,7 +9,7 @@ const endpoint = "https://daily-cloudcode-pa.googleapis.com";
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const text = (v: unknown) => typeof v === "string" && v.trim() && v.length <= 160 && !/bearer|access.token|refresh.token|[\x00-\x1f]/i.test(v) ? v.trim() : undefined;
 const fraction = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : undefined;
-const reset = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null;
+const reset = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) && Date.parse(v) > 0 ? new Date(v).toISOString() : null;
 const earliest = (a?: string | null, b?: string | null) => a && b ? (a < b ? a : b) : a || b || null;
 const slug = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const messages: Record<AgyQuotaErrorCode, string> = {
@@ -50,7 +50,7 @@ export function parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, available
 		for (const rawBucket of row.buckets) {
 			const b = record(rawBucket), key = text(b.bucketId), name = text(b.displayName), window = text(b.window);
 			const value = fraction(b.remainingFraction), disabled = b.disabled === true;
-			if (!key || (value === undefined && !disabled)) continue;
+			if (!key || (value === undefined && !disabled && reset(b.resetTime) === null && agyQuotaPeriod(window, name, key) === undefined)) continue;
 			const g = group(id, id === "claude-gpt" ? "Claude & GPT" : id === "gemini" ? "Gemini" : id === "gemini-pro" ? "Gemini Pro" : id === "gemini-flash" ? "Gemini Flash" : label);
 			const period = agyQuotaPeriod(window, name, key);
 			const bucket: AgyQuotaBucket = { id: key, label: agyQuotaPeriodLabel(period), window: period ?? window, remainingFraction: value ?? 0, resetTime: reset(b.resetTime), ...(disabled ? { disabled } : {}) };
@@ -79,7 +79,7 @@ export function parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, available
 		value: Math.min(value, model.value ?? Infinity), time: earliest(time, model.time),
 	}), { value: Infinity, time: null as string | null });
 	const pro = summarize(gemini.pro), flash = summarize(gemini.flash);
-	if (groups.has("gemini-pro") || groups.has("gemini-flash") || (gemini.pro.length && gemini.flash.length && (pro.value !== flash.value || pro.time !== flash.time))) {
+	if (groups.has("gemini-pro") || groups.has("gemini-flash") || (!groups.has("gemini") && gemini.pro.length && gemini.flash.length && (pro.value !== flash.value || pro.time !== flash.time))) {
 		for (const model of gemini.pro) addModel(group("gemini-pro", "Gemini Pro"), model);
 		for (const model of gemini.flash) addModel(group("gemini-flash", "Gemini Flash"), model);
 	} else {
@@ -91,11 +91,12 @@ export function parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, available
 }
 
 type Targets = { keys: string[]; activeKey: string | null };
-export function createAgyQuotaService({ targets, token, transport = fetch, now = Date.now }: {
+export function createAgyQuotaService({ targets, token, transport = fetch, now = Date.now, userAgentVersion }: {
 	targets: () => Promise<Targets>;
 	token: (key: string, refresh: boolean, signal: AbortSignal) => Promise<string | null>;
 	transport?: typeof fetch;
 	now?: () => number;
+	userAgentVersion?: () => string | null | undefined;
 }) {
 	const cache = new Map<string, { quota: AgyAccountQuota; mayRefresh: boolean }>();
 	const pending = new Map<string, { promise: Promise<AgyAccountQuota>; controller: AbortController; clients: number; refresh: boolean }>();
@@ -111,7 +112,8 @@ export function createAgyQuotaService({ targets, token, transport = fetch, now =
 				if (!refresh) permitRefresh(); // A read-only local miss did not contact Google or start the CLI.
 				return failure("auth_expired", now());
 			}
-			const headers = { Authorization: `Bearer ${access}`, "Content-Type": "application/json", "User-Agent": `antigravity/1.5.4 ${process.platform}/${process.arch}` };
+			const ver = userAgentVersion?.()?.match(/^\d+\.\d+\.\d+/)?.[0] ?? "1.5.23";
+			const headers = { Authorization: `Bearer ${access}`, "Content-Type": "application/json", "User-Agent": `antigravity/${ver} ${process.platform}/${process.arch}` };
 			const call = async (method: string, payload: object) => {
 				signal.throwIfAborted();
 				const r = await transport(`${endpoint}/v1internal:${method}`, { method: "POST", headers, body: JSON.stringify(payload), signal, cache: "no-store", redirect: "error" });

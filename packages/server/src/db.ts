@@ -203,6 +203,12 @@ migrateMemoryCategories(db);
 ensureChannelHandlesSchema(db);
 db.exec("CREATE INDEX IF NOT EXISTS messages_conv ON messages(conversation_id, created_at)");
 db.exec("CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id)");
+db.exec(`CREATE INDEX IF NOT EXISTS messages_conv_client ON messages(conversation_id, client_id) WHERE client_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_room_client ON messages(room_id, client_id) WHERE client_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_conv_role_time ON messages(conversation_id, role, created_at);
+CREATE INDEX IF NOT EXISTS messages_reply_to ON messages(reply_to_id) WHERE reply_to_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_subagent ON messages(subagent_id) WHERE subagent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id) WHERE task_id IS NOT NULL;`);
 
 // 旧库：每个助理把已有消息归到一个“默认对话”（沿用原来的 Pi 会话文件）
 for (const a of db.prepare("SELECT id, session_file, created_at FROM agents WHERE conversation_id IS NULL").all() as { id: string; session_file: string | null; created_at: number }[]) {

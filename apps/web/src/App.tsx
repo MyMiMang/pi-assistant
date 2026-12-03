@@ -91,7 +91,9 @@ export default function App() {
 	}, []);
 
 	useEffect(() => {
-		if (current && !useStore.getState().room) void selectAgent(current);
+		const st = useStore.getState();
+		// 这里只补首次快照的加载；侧栏 selectAgent 已启动/完成的请求不再重复。
+		if (current && !st.room && !st.msgState[current]?.loading && !st.msgState[current]?.loaded) void selectAgent(current);
 	}, [current]);
 	useEffect(() => {
 		if (room) void selectRoom(room);

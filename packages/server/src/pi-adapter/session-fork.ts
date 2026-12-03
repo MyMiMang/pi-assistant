@@ -2,6 +2,21 @@
 import { SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 
+/** Follow retained archives only when the requested entry is absent. */
+function archiveContaining(file: string, id: string): string | null {
+ const seen = new Set<string>();
+ for (let hop = 0; hop <= 16 && !seen.has(file) && existsSync(file); hop++) {
+  seen.add(file);
+  try {
+   const sm = SessionManager.open(file);
+   if (sm.getEntry(id)) return file;
+   const parent = sm.getHeader()?.parentSession;
+   if (!parent) return null;
+   file = parent;
+  } catch { return null; }
+ }
+ return null;
+}
 // ---------------------------------------------------------------- 会话分支（fork）
 
 /** 一个可分支的锚点：app 消息对应的 Pi entry 及其分支点（该 entry 的父 entry）。 */
@@ -19,10 +34,11 @@ export interface ForkPoint {
  * 语义与官方 `getUserMessagesForForking()` + `fork(entryId)` 对齐：锚点是 user 消息，分支点是它的 parentId。
  */
 export function resolveForkPoint(sessionFile: string, entryId: string): ForkPoint | null {
-	if (!existsSync(sessionFile)) return null;
+	const archive = archiveContaining(sessionFile, entryId);
+	if (!archive) return null;
 	let sm: SessionManager;
 	try {
-		sm = SessionManager.open(sessionFile);
+		sm = SessionManager.open(archive);
 	} catch {
 		return null;
 	}
@@ -49,12 +65,14 @@ export interface ForkBranch {
 export function forkSessionAt(sourceFile: string, parentLeafId: string | null, opts: { cwd: string; sessionDir: string }): ForkBranch {
 	if (!existsSync(sourceFile)) throw new Error("源会话文件不存在");
 	if (!parentLeafId) return { sessionFile: null, entryIds: [], parentSession: sourceFile };
-	const sm = SessionManager.open(sourceFile, opts.sessionDir, opts.cwd);
+	const archive = archiveContaining(sourceFile, parentLeafId);
+	if (!archive) throw new Error("分支点不在源会话里");
+	const sm = SessionManager.open(archive, opts.sessionDir, opts.cwd);
 	if (!sm.getEntry(parentLeafId)) throw new Error("分支点不在源会话里");
 	const entryIds = sm.getBranch(parentLeafId).flatMap((e) => (e.type === "message" ? [e.id] : []));
 	const file = sm.createBranchedSession(parentLeafId);
 	if (!file) throw new Error("无法创建分支会话");
-	return { sessionFile: file, entryIds, parentSession: sourceFile };
+	return { sessionFile: file, entryIds, parentSession: archive };
 }
 
 /**

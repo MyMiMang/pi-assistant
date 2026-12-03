@@ -2,7 +2,11 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
-- 主线待发布修复（已合入 `main`，尚未打 tag / 发版）：修复 CLI 工具网关漏投影非能力包 `deferred`/`codemode` 延迟工具（如 `activate_tools(query)` / `tool_search` 激活的 MCP 附加工具）导致 Antigravity 进程被误重开，并补齐字符受限渠道 `fresh` / `retry-fresh` 发送前仅内存 `tight` 免费折叠兜底（不写 JSONL，仍超限保持拦截）。本地隔离全量检查见本次合入验收；真实账号/真实上游 CLI 与运行中 App 尚未验证。
+- 主线待发布候选（`v0.1.0-beta.103`，尚未打 tag / 发版）：
+  1. 修复 CLI 工具网关漏投影非能力包 `deferred`/`codemode` 延迟工具导致 Antigravity 进程误重开，并补齐字符受限渠道 `fresh` / `retry-fresh` 发送前仅内存 `tight` 免费折叠兜底（`a616a664`）；
+  2. 修复 Antigravity 实时额度硬编码旧 `User-Agent` 导致缺失 Gemini 5 小时 + 周额度分项，补齐 epoch<=0 与 proto3 零值周期桶兼容；
+  3. 补齐消息表 6 条核心索引（含 `reply_to_id`、`client_id`、`subagent_id`/`task_id`、角色时间），优化对话列表与上下文用量查询，新增超大已整理会话 JSONL 异步流式无损瘦身轮转（原档留存支持跨档分支）；
+  4. 前端单聊/群聊发消息即时乐观上屏（WS/HTTP/无 `clientId` 零重复、失败回滚）与切助理并行加载消闪屏（消除重复拉取）。
 - 最新已发布 [beta.102](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.102)（`b69d2b05`）：修复 Antigravity 后台 MCP 在到达 Pi 前被自动拒绝、误称用户拒绝；按次仅允许 Pi 桥，复用现有权限与审批。本地 `npm run check` 2,289 通过 / 11 跳过 / 0 失败，46 项定向单测和 `agy-ui` 权限回归通过；同提交 CI、两次 Secrets、五平台构建与安装冒烟全绿，13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实模型与用户更新后恢复未验证，未安装或重启用户 App。
 - 上一已发布 [beta.101](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.101)（`c43d4761`）：修复 Codex/Gemini 多图回传被误估成超大文本而拦截发送；后台命令结束唤醒空闲助理前补走上下文准入，失败时落系统错误并恢复空闲；上下文超限提示改为先引导点上下文圆环整理。本地 `npm run check` 2,289 通过 / 11 跳过 / 0 失败，同提交 CI（wsl-windows 一次云端卡死后单项重跑通过）、Secrets、五平台构建与安装冒烟全绿；13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实 Codex 多图真机与真实账号升级未验证，未触碰用户运行中 App。
 - 上一已发布 [beta.100](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.100)（`9d288345`）：上下文与记忆重构 v2（阶段 1–4 按需归档/工具网关/分块续跑整理/分类记忆）、Antigravity 多账号平铺管理与免费轻瘦身交接/多账号句柄隔离、右侧栏浏览器前后端提速与导航稳态修复、Hindsight 删除 404 队列解阻、前端中文输入法/弹窗焦点锁/重页按需加载优化及助理电脑镜像 `0.1.5`（内置 CUA `0.70.7`）。本地 `npm run check` 2,286 通过 / 11 跳过 / 0 失败，同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47048510794)、Secrets、[五平台构建及安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47054229252) 全绿，13 项公开资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验；真实账号升级、真实模型/反重力双号/Hindsight 尚未真机验证，未触碰用户运行中 App。
