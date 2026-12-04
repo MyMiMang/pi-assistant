@@ -23,8 +23,16 @@ const tidying = new Map<string, Promise<void>>();
 /** 按大小整理中的单个成员群会话（key = 群 id + 成员 id） */
 const memberTidying = new Map<string, Promise<void>>();
 /** 失败后，读入量比该次尝试增加 2 万 token 才再次尝试；两个整理入口共用。 */
+const MAX_FAILED_TOKENS = 1000;
 const failedTokens = new Map<string, number>();
 const TIDY_RETRY_GROWTH = 20_000;
+/** 删群时清理该群待整理标记与失败阈值记录 */
+export function clearRoomTidy(roomId: string) {
+	pending.delete(roomId);
+	const prefix = `${roomId}:`;
+	for (const k of [...failedTokens.keys()]) if (k.startsWith(prefix)) failedTokens.delete(k);
+}
+export const _failedTokensSize = () => failedTokens.size;
 
 function canTidy(key: string, tokens: number, threshold = TIDY_MIN_TOKENS()) {
 	const failed = failedTokens.get(key);
@@ -122,7 +130,9 @@ async function tidyMember(roomId: string, agentId: string, conversationId: strin
 		await rt.compact(instructions());
 		failedTokens.delete(key);
 	} catch (e) {
+		failedTokens.delete(key);
 		failedTokens.set(key, tokens);
+		if (failedTokens.size > MAX_FAILED_TOKENS) failedTokens.delete(failedTokens.keys().next().value!);
 		console.warn(`[room] 整理 ${agentId} 的群会话失败：${e instanceof Error ? e.message : e}`);
 	} finally {
 		if (marked) setTidying(roomId, agentId, false);

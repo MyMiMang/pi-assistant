@@ -12,7 +12,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { BashOperations } from "./pi-adapter/index.ts";
 
 /** 可调常量（测试里改小）；maxMs 是每个作业的上限 */
-export const bgLimits = { afterMs: 5000, maxMs: 30 * 60_000, bufferBytes: 128 * 1024, resultTail: 6000, maxWaitSeconds: 120 };
+export const bgLimits = { afterMs: 5000, maxMs: 30 * 60_000, bufferBytes: 128 * 1024, resultTail: 6000, maxWaitSeconds: 120, retainMs: 30 * 60_000, maxFinished: 100, pruneIntervalMs: 5 * 60_000 };
 
 export type JobStatus = "running" | "done" | "failed" | "killed" | "timeout" | "interrupted";
 export interface BgJob {
@@ -56,6 +56,46 @@ export interface BgHooks {
 export const bgHooks: BgHooks = {};
 
 const jobs = new Map<string, Rec>();
+let pruneTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 停止已终结作业的定时清理器 */
+export function stopJobPruner() {
+	if (!pruneTimer) return;
+	clearInterval(pruneTimer);
+	pruneTimer = null;
+}
+
+/** 淘汰已终结的后台作业（超 TTL 或超数量上限，按 endedAt 淘汰最早的）；绝不淘汰 running 或仍在等待中的作业 */
+export function pruneFinishedJobs(now = Date.now()): number {
+	const finished: Rec[] = [];
+	let removed = 0;
+	for (const r of jobs.values()) {
+		if (r.status === "running" || r.waiting > 0) continue;
+		const ended = r.endedAt ?? r.startedAt;
+		if (bgLimits.retainMs >= 0 && now - ended >= bgLimits.retainMs) {
+			jobs.delete(r.id);
+			removed++;
+		} else {
+			finished.push(r);
+		}
+	}
+	const limit = Math.max(0, bgLimits.maxFinished);
+	if (finished.length > limit) {
+		finished.sort((a, b) => (a.endedAt ?? a.startedAt) - (b.endedAt ?? b.startedAt));
+		for (const r of finished.slice(0, finished.length - limit)) {
+			jobs.delete(r.id);
+			removed++;
+		}
+	}
+	if (![...jobs.values()].some((r) => r.status !== "running")) stopJobPruner();
+	return removed;
+}
+
+function ensureJobPruner() {
+	if (pruneTimer || bgLimits.pruneIntervalMs <= 0) return;
+	pruneTimer = setInterval(() => pruneFinishedJobs(), bgLimits.pruneIntervalMs);
+	pruneTimer.unref();
+}
 
 /** 命令跑满 afterMs 转后台时，包装后的 exec 抛这个，让上层工具返回「已转后台」 */
 export class BgDetached extends Error {
@@ -82,7 +122,10 @@ function finish(r: Rec, status: JobStatus, exitCode: number | null | undefined, 
 	r.exitCode = exitCode;
 	r.error = error;
 	r.endedAt = Date.now();
-	if (r.timer) clearTimeout(r.timer);
+	if (r.timer) {
+		clearTimeout(r.timer);
+		r.timer = undefined;
+	}
 	for (const w of [...r.waiters]) w();
 	r.waiters.clear();
 	const j = pub(r);
@@ -91,6 +134,9 @@ function finish(r: Rec, status: JobStatus, exitCode: number | null | undefined, 
 		if (!r.silent && !r.waiting) bgHooks.onEnd?.(j, tailOf(r.id));
 	} catch (e) {
 		console.warn("[bg-job]", e instanceof Error ? e.message : e);
+	} finally {
+		pruneFinishedJobs();
+		if (jobs.has(r.id)) ensureJobPruner();
 	}
 }
 
@@ -145,6 +191,7 @@ export function withBackground(ops: BashOperations, owner: BgOwner): BashOperati
 			}
 			// 跑满了：转后台
 			attached = true;
+			pruneFinishedJobs();
 			jobs.set(id, r);
 			bgHooks.onStart?.(pub(r));
 			void run.then(settle, (e: unknown) => settle(e instanceof Error ? e : new Error(String(e))));
@@ -229,4 +276,5 @@ export function jobLine(j: BgJob): string {
 export function resetJobs() {
 	for (const r of jobs.values()) if (r.status === "running") (r.silent = true, r.ac.abort(), finish(r, "killed", null));
 	jobs.clear();
+	stopJobPruner();
 }

@@ -7,8 +7,11 @@ import { db, now, uid } from "../db.ts";
 import { deleteRoomFiles } from "../files.ts";
 import { getAgent } from "../runtime.ts";
 import { onRoomWorkEvent } from "../work-items.ts";
+import { clearRoomTidy } from "./after-delivery.ts";
+import { clearRoomCollab } from "./collab.ts";
 import { normalizeCaps, type RoomCaps } from "./logic.ts";
-import { cancelQueuedFor, states, stop } from "./scheduler.ts";
+import { clearRoomQueue } from "./queue.ts";
+import { cancelQueuedFor, stop } from "./scheduler.ts";
 import { capsOf, changed, getRoom, memberRow, membersOf, snapshot, sys, type MemberRow } from "./store.ts";
 
 function addMembers(roomId: string, ids: string[]) {
@@ -100,7 +103,9 @@ export async function deleteRoom(id: string, opts: { keepAgents?: string[] } = {
 		if (opts.keepAgents?.includes(a.id)) db.prepare("UPDATE agents SET scope = 'user', room_id = NULL WHERE id = ?").run(a.id);
 		else toDelete.push(a.id);
 	}
-	states.delete(id);
+	clearRoomQueue(id);
+	clearRoomCollab(id);
+	clearRoomTidy(id);
 	changed(id);
 	bus.emit({ type: "agents.changed" });
 	return { deletedAgents: toDelete };

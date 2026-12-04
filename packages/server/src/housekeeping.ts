@@ -17,6 +17,7 @@ import { rollupUsage } from "./usage/index.ts";
 import { config } from "./config.ts";
 import { cleanupUploads } from "./uploads.ts";
 import { backupDatabase } from "./db-backup.ts";
+import { pruneFinishedJobs } from "./bg-jobs.ts";
 import { pruneSubagentHistory } from "./subagent-retention.ts";
 
 export const LOG_MAX = 20 * 1024 * 1024;
@@ -88,6 +89,8 @@ export function housekeeping(o: { dataDir?: string; extraLogDirs?: string[]; now
 		const days = o.subagentRetainDays ?? 30;
 		if (Number.isFinite(days) && days > 0) out.removed.push(...pruneSubagentHistory(dataDir, t - days * DAY));
 	} catch (e) { console.warn("[housekeeping] 帮手归档清理失败", e); }
+	try { pruneFinishedJobs(t); }
+	catch {}
 	try { backupDatabase({ dataDir, now: t }); }
 	catch (e) { console.warn("[housekeeping] 数据库备份失败", e); }
 	if (out.capped.length || out.removed.length) console.log(`[housekeeping] 截断日志 ${out.capped.length} 个，删除过期文件 ${out.removed.length} 个`);

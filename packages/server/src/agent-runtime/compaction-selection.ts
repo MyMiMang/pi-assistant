@@ -15,6 +15,8 @@ const changed = (key: string) => {
 };
 export const compactionSelectionSignal = (agentId: string, usesDefault: boolean) => usesDefault
 	? AbortSignal.any([signalFor(`agent:${agentId}`), signalFor("default")]) : signalFor(`agent:${agentId}`);
+export const clearCompactionSelection = (agentId: string) => changed(`agent:${agentId}`);
+export const _compactionSelectionKeys = () => [...generations.keys()];
 
 export function saveAgentModel(id: string, model: ModelRef | null) {
 	const previous = getAgent(id);

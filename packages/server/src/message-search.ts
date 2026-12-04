@@ -9,9 +9,11 @@ const PAGE = 30;
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 export function searchMessages(scope: SearchScope, raw: string, cursor?: string) {
-	const q = fold(raw.trim());
-	if (!q || q.length > 200) return null;
-	const signature = createHash("sha256").update(JSON.stringify([scope, q])).digest("hex");
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.length > 200) return null;
+	const terms = [...new Set(fold(trimmed).split(/[\s\u3000]+/).filter(Boolean))];
+	if (!terms.length) return null;
+	const signature = createHash("sha256").update(JSON.stringify([scope, terms])).digest("hex");
 	const parts = cursor?.match(/^([a-f0-9]{64})\.(\d{1,16})\.(\d{1,16})$/);
 	if (cursor !== undefined && (!parts || parts[1] !== signature || !Number.isSafeInteger(Number(parts[2])) || !Number.isSafeInteger(Number(parts[3])))) return null;
 	const inScope = scope.kind === "room" ? "m.room_id = ?" : "m.conversation_id = ? AND m.agent_id = ? AND m.room_id IS NULL";
@@ -26,11 +28,28 @@ export function searchMessages(scope: SearchScope, raw: string, cursor?: string)
 	let last: Row | undefined;
 	for (const row of rows) {
 		const text = row.role === "user" ? row.content : markdownToPlain(stripThinking(row.content), { visibleLabelsOnly: true });
-		const pos = fold(text).indexOf(q);
-		if (pos < 0) continue;
+		const folded = fold(text);
+		let minStart = Infinity;
+		let maxEnd = -1;
+		let earliestLen = 0;
+		let matched = true;
+		for (const term of terms) {
+			const pos = folded.indexOf(term);
+			if (pos < 0) {
+				matched = false;
+				break;
+			}
+			if (pos < minStart) {
+				minStart = pos;
+				earliestLen = term.length;
+			}
+			if (pos + term.length > maxEnd) maxEnd = pos + term.length;
+		}
+		if (!matched) continue;
 		if (items.length === PAGE && last) return { items, nextCursor: `${signature}.${last.created_at}.${last.seq}` };
-		const start = Math.max(0, pos - 36);
-		const end = Math.min(text.length, pos + q.length + 56);
+		const compact = terms.length > 1 && maxEnd - minStart <= 60;
+		const start = Math.max(0, minStart - (compact ? 24 : 36));
+		const end = Math.min(text.length, compact ? maxEnd + 24 : minStart + earliestLen + 56);
 		items.push({ id: row.id, speaker: (typeof row.speaker === "string" && row.speaker.trim()) || (row.role === "user" ? "用户" : "助理"), createdAt: row.created_at, snippet: `${start ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}` });
 		last = row;
 	}

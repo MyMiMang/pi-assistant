@@ -721,7 +721,7 @@ export async function forgetAgentComputer(agentId: string) {
 	const cid = computerFor(agentId);
 	await releaseScreen(agentId, cid).catch(() => {});
 	if (mainLease.get(cid)?.agentId === agentId) mainLease.delete(cid);
-	agentLastUse.delete(agentId);
+	agentLastUse.delete(agentId); paused.delete(agentId); pauseGeneration.delete(agentId);
 	if (!isSharedComputer(cid)) {
 		await stopComputer(cid).catch(() => {});
 		setSeparate(agentId, false);
@@ -890,23 +890,22 @@ export function cuaMcpCommand(agentId: string): { command: string; args: string[
 
 // ---------------------------------------------------------------- 实时画面一次性票据（用于 WebSocket 代理）
 const tickets = new Map<string, { agentId: string; screen?: string; exp: number }>();
+export const _desktopTicketCount = () => tickets.size;
 /** screen：要看哪块屏幕（同一台电脑上的；默认 = 这个助理自己用的屏幕） */
 export function issueTicket(agentId: string, screen?: string) {
-	const t = randomBytes(18).toString("base64url");
-	tickets.set(t, { agentId, screen: screen && /^[A-Za-z0-9_-]{1,64}$/.test(screen) ? screen : undefined, exp: Date.now() + 60_000 });
+	const now = Date.now(), t = randomBytes(18).toString("base64url");
+	for (const [k, v] of tickets) if (v.exp <= now) tickets.delete(k);
+	if (tickets.size >= 256) tickets.delete(tickets.keys().next().value!);
+	tickets.set(t, { agentId, screen: screen && /^[A-Za-z0-9_-]{1,64}$/.test(screen) ? screen : undefined, exp: now + 60_000 });
 	return t;
 }
 export function useTicket(t: string | null): { agentId: string; screen?: string } | null {
 	if (!t) return null;
-	const v = tickets.get(t);
-	tickets.delete(t);
+	const v = tickets.get(t); tickets.delete(t);
 	return v && v.exp > Date.now() ? { agentId: v.agentId, screen: v.screen } : null;
 }
-/** 实时画面要连的 noVNC token：只能看这个助理所在电脑上存在的屏幕 */
 export async function viewToken(agentId: string, screen?: string) {
-	const cid = computerFor(agentId);
-	const scr = await screensOf(cid);
-	const want = screen ?? screenOf(agentId);
+	const cid = computerFor(agentId), scr = await screensOf(cid), want = screen ?? screenOf(agentId);
 	return scr.some((s) => s.key === want) ? want : MAIN;
 }
 /** 有人在看某个助理的电脑画面 */

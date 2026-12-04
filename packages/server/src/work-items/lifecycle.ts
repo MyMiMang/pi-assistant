@@ -3,6 +3,7 @@
  * 群「停止」不在这里——停群不停任务。
  */
 import { db, now } from "../db.ts";
+import { clearRoomRoundAllow } from "./correction.ts";
 import { cancelWorkRuns } from "./exec.ts";
 import { agentName, emit, event, type WorkItemRow } from "./store.ts";
 
@@ -27,6 +28,7 @@ function deleteRoomWorkItems(roomId: string) {
 	}
 	db.prepare("DELETE FROM work_exec_conversations WHERE room_id = ?").run(roomId);
 	db.prepare("DELETE FROM work_items WHERE room_id = ?").run(roomId);
+	clearRoomRoundAllow(roomId);
 }
 
 /** 钩子①（群 → 任务）：成员移出、删群从这里进来。群「停止」不在这里——停群不停任务。 */

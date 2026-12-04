@@ -71,17 +71,28 @@ export const toMessage = (r: MessageRow): Message => {
 	return { ...rest, clientId: client_id ?? null, meta: safeParse(r.meta, {}), replyToId: reply_to_id ?? null, reply: safeParse<ReplySnapshot | null>(reply_snapshot, null) };
 };
 
-/** 对话 → 群（成员的群内隐藏对话）。缓存：对话归属不会变 */
+/** 对话 → 群（成员的群内隐藏对话）。缓存：对话归属不会变（有界 LRU） */
+const MAX_ROOM_OF_CONV = 2000;
 const roomOfConv = new Map<string, string | null>();
+export const forgetRoomConversation = (conv: string | null | undefined) => void (conv && roomOfConv.delete(conv));
+export const _roomOfConvSize = () => roomOfConv.size;
 export function roomOfConversation(conv: string | null | undefined): string | null {
 	if (!conv) return null;
-	if (roomOfConv.has(conv)) return roomOfConv.get(conv)!;
+	if (roomOfConv.has(conv)) {
+		const cached = roomOfConv.get(conv)!;
+		roomOfConv.delete(conv);
+		roomOfConv.set(conv, cached);
+		return cached;
+	}
 	// 群成员的群内会话，或长期任务在负责人自己会话里的执行（进展发回来源群）
 	const r =
 		(db.prepare("SELECT room_id FROM room_members WHERE conversation_id = ?").get(conv) as { room_id: string } | undefined)?.room_id ??
 		(db.prepare("SELECT room_id FROM work_exec_conversations WHERE conversation_id = ?").get(conv) as { room_id: string | null } | undefined)?.room_id ??
 		null;
-	if (r) roomOfConv.set(conv, r);
+	if (r) {
+		roomOfConv.set(conv, r);
+		if (roomOfConv.size > MAX_ROOM_OF_CONV) roomOfConv.delete(roomOfConv.keys().next().value!);
+	}
 	return r;
 }
 

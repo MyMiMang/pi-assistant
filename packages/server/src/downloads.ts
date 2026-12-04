@@ -73,7 +73,12 @@ export function registerDownload(def: DownloadDef) {
 export function unregisterDownload(id: string) {
 	defs.delete(id);
 	live.delete(id);
+	const t = timers.get(id);
+	if (t) clearTimeout(t);
+	timers.delete(id);
+	lastEmit.delete(id);
 }
+export const _downloadTrackingSize = () => ({ timers: timers.size, lastEmit: lastEmit.size });
 
 function emit(id: string, force = false) {
 	const now = Date.now();

@@ -407,9 +407,11 @@ export async function handleInbound(channelId: string, m: Inbound) {
 			}
 			return reply(channelId, m.ctx, `✅ 绑定成功。现在可以直接和「${agent?.name ?? "助理"}」聊天了。\n\n发送「新对话」开始新话题，「停止」中断当前任务。`);
 		}
-		// 未绑定的人：每 10 分钟最多提示一次，不暴露任何内容
-		if (Date.now() - (nagged.get(`${channelId}:${m.userId}`) ?? 0) > 600_000) {
-			nagged.set(`${channelId}:${m.userId}`, Date.now());
+		// 未绑定的人：每 10 分钟最多提示一次，不暴露任何内容（顺手清理过期项并限制上限）
+		const nowMs = Date.now(), nagKey = `${channelId}:${m.userId}`;
+		if (nowMs - (nagged.get(nagKey) ?? 0) > 600_000) {
+			for (const [k, t] of nagged) if (nowMs - t > 600_000) nagged.delete(k);
+			nagged.delete(nagKey); nagged.set(nagKey, nowMs); if (nagged.size > 1000) nagged.delete(nagged.keys().next().value!);
 			await reply(channelId, m.ctx, "你好！使用前需要先绑定：请在电脑上打开 Pi Assistant › 设置 › 渠道，找到 6 位绑定码，然后在这里发送「绑定 123456」。");
 		}
 		changed();
@@ -569,8 +571,7 @@ bus.on((e) => {
 		const files = msg.role === "assistant" ? (mm.attachments ?? []) : meta?.kind === "project-delivery" ? ((meta.files as OutFile[] | undefined) ?? []) : [];
 		void reply(p.channel_id, p.ctx ? JSON.parse(p.ctx) : {}, text, (meta && cardFor(meta)) || undefined, files, p.peer_id);
 	}
-	forwarded.add(msg.id);
-	if (forwarded.size > 5000) forwarded.clear();
+	forwarded.add(msg.id); if (forwarded.size > 5000) forwarded.clear();
 });
 
 /**
@@ -591,7 +592,7 @@ function forwardRoomCard(msg: MessageRow) {
 		.prepare("SELECT p.* FROM channel_peers p JOIN channels c ON c.id = p.channel_id WHERE c.enabled = 1 AND p.allowed = 1 AND p.is_group = 0 AND p.conversation_id IS NOT NULL")
 		.all() as unknown as PeerRow[];
 	if (!peers.length) return;
-	forwarded.add(msg.id);
+	forwarded.add(msg.id); if (forwarded.size > 5000) forwarded.clear();
 	for (const p of peers) {
 		db.prepare("INSERT OR IGNORE INTO channel_room_cards(channel_id, peer_id, request_id, created_at) VALUES(?,?,?,?)").run(p.channel_id, p.peer_id, String(meta.requestId), now());
 		void reply(p.channel_id, p.ctx ? JSON.parse(p.ctx) : {}, `${where}\n${text}`, { ...card, title: `${card.title} · ${room?.name ?? "群聊"}`, body: `${who}：${card.body}` }, [], p.peer_id);

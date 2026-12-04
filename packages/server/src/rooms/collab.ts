@@ -71,6 +71,16 @@ export function wakeManager(roomId: string, reason: string, workItemId?: string,
 
 /** 降成本：每个群上次发给管理者的看板摘要（内存即可，重启后第一次照常全量）。 */
 const lastBoardDigest = new Map<string, string>();
+/** 删群时释放该群在协作模块里的全部内存状态 */
+export function clearRoomCollab(roomId: string) {
+	wakeReasons.delete(roomId);
+	lastWake.delete(roomId);
+	chatter.delete(roomId);
+	idle.delete(roomId);
+	lastBoardDigest.delete(roomId);
+}
+export const _roomCollabHas = (roomId: string) =>
+	wakeReasons.has(roomId) || lastWake.has(roomId) || chatter.has(roomId) || idle.has(roomId) || lastBoardDigest.has(roomId);
 
 /** 项目连续没进展到 3 次要求改计划（§6「项目级进度检查」）；每个 active 项目在每次被叫醒时查一次。 */
 const REPLAN_HINT = "这个项目连续几次没有进展。先用一两句话写清为什么卡住，再选一种改法：带着改进意见重做、换更对口的成员、把任务拆小、换一种做法，或者改方案（影响目标 / 范围 / 交付物时要用 room_plan 改方案请用户重新确认）。用 room_project_replan 记下来。";

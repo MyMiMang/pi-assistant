@@ -215,14 +215,19 @@ export interface PetStatus {
 }
 
 /** 助理最近一次从忙变闲的时间（用来显示“做完了”几秒） */
+const DONE_MS = 6_000;
 const finishedAt = new Map<string, number>();
+function recordFinished(agentId: string, at = Date.now()) {
+	for (const [id, t] of finishedAt) if (at - t >= DONE_MS) finishedAt.delete(id);
+	finishedAt.set(agentId, at);
+}
 bus.on((e) => {
-	if (e.type === "agent.status" && e.status === "idle" && typeof e.agentId === "string") finishedAt.set(e.agentId, Date.now());
+	if (e.type === "agent.status" && e.status === "idle" && typeof e.agentId === "string") recordFinished(e.agentId);
 });
 /** 测试用 */
-export const _markFinished = (agentId: string, at = Date.now()) => finishedAt.set(agentId, at);
+export const _markFinished = (agentId: string, at = Date.now()) => recordFinished(agentId, at);
+export const _finishedAtSize = () => finishedAt.size;
 
-const DONE_MS = 6_000;
 const ERROR_MS = 60_000;
 const COMPUTER_TOOL = /hostpc|computer|desktop|mouse|click|screenshot|type_text|press_key|scroll|window|launch_app/i;
 const TOOL_LABEL: [RegExp, string][] = [

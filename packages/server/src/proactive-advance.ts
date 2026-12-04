@@ -43,13 +43,23 @@ const advancing = new Map<string, string>();
 /** 每个对话排队的推进（不同的事排队，等对话空闲再送）；与 proactive_advances 里的 queued 行一一对应 */
 const advanceQueue = new Map<string, QueueEntry[]>();
 /** 停止 / 取消代号：异步回来的 send 结果只有在代号没变时才允许改状态，迟到的回调不会把已取消的推进写回成功 */
+const MAX_ADVANCE_EPOCHS = 2000;
 const advanceEpoch = new Map<string, number>();
 /** send/ensure 尚未返回时会话可能还显示空闲，这道守卫防并行派发。 */
 const dispatching = new Set<string>();
 const epochOf = (conv: string) => advanceEpoch.get(conv) ?? 0;
+export const _advanceEpochSize = () => advanceEpoch.size;
 const bumpEpoch = (conv: string) => {
 	const n = epochOf(conv) + 1;
+	advanceEpoch.delete(conv);
 	advanceEpoch.set(conv, n);
+	if (advanceEpoch.size > MAX_ADVANCE_EPOCHS) {
+		for (const k of advanceEpoch.keys()) {
+			if (dispatching.has(k) || advancing.has(k) || advanceQueue.has(k)) continue;
+			advanceEpoch.delete(k);
+			if (advanceEpoch.size <= MAX_ADVANCE_EPOCHS) break;
+		}
+	}
 	return n;
 };
 const ADVANCE_CANCELLED = "用户停止，推进已取消";

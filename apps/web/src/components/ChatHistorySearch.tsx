@@ -1,16 +1,18 @@
 import { Search } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { fmtClock, fmtFullTime } from "../clock";
+import { splitHighlightSegments, splitSearchTerms } from "../search-highlight";
 import type { JumpOutcome } from "./MessageReply";
 import { Button, Input, Modal } from "./ui";
 
 type Scope = { agentId: string; conversationId: string | null } | { roomId: string };
 type SearchItem = { id: string; speaker: string; createdAt: number | string; snippet: string };
 type SearchPage = { items: SearchItem[]; nextCursor: string | null };
+type LoadedSearch = SearchPage & { query: string };
 
 const TITLE = "搜索聊天记录";
-const EMPTY: SearchPage = { items: [], nextCursor: null };
+const EMPTY: LoadedSearch = { items: [], nextCursor: null, query: "" };
 
 type Navigation = { onJump: (id: string) => Promise<JumpOutcome>; onLatest: () => void; onCancel: () => void };
 
@@ -85,7 +87,7 @@ function SearchPanel({ path, conversationId, jump, notice, inputRef }: { path: s
 		<div className="space-y-3 p-4">
 			<p className="text-sm text-mut">{conversationId === null ? "只搜索当前群聊" : "只搜索当前对话"}，最新消息排在前面。</p>
 			<Input ref={inputRef} type="search" className="w-full" data-testid="chat-history-search-input" aria-label="聊天记录关键词"
-				placeholder="输入关键词" autoComplete="off" autoFocus value={input}
+				placeholder="输入关键词，空格隔开多个词" autoComplete="off" autoFocus value={input}
 				onChange={(e) => setInput(e.currentTarget.value)} onCompositionStart={() => setComposing(true)}
 				onCompositionEnd={(e) => { setInput(e.currentTarget.value); setComposing(false); }} />
 			{/* 更换关键词即丢弃旧页；同一关键词两侧的空白不触发重复请求。 */}
@@ -95,8 +97,25 @@ function SearchPanel({ path, conversationId, jump, notice, inputRef }: { path: s
 	);
 }
 
+export function HighlightedSnippet({ text, terms }: { text: string; terms: readonly string[] }) {
+	const segments = useMemo(() => splitHighlightSegments(text, terms), [text, terms]);
+	return (
+		<p className="mt-1 whitespace-pre-wrap break-words text-sm text-fg">
+			{segments.map((seg, i) =>
+				seg.match ? (
+					<mark key={i} className="rounded-sm bg-amber-200/65 px-0.5 text-inherit dark:bg-amber-400/25">
+						{seg.text}
+					</mark>
+				) : (
+					<Fragment key={i}>{seg.text}</Fragment>
+				),
+			)}
+		</p>
+	);
+}
+
 function SearchResults({ path, conversationId, q, jump }: { path: string; conversationId: string | null; q: string; jump: PickHit }) {
-	const [page, setPage] = useState<SearchPage>(EMPTY);
+	const [page, setPage] = useState<LoadedSearch>(EMPTY);
 	const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
 	const pending = useRef<AbortController | null>(null);
 	const load = useCallback(async (cursor: string | null) => {
@@ -110,8 +129,13 @@ function SearchResults({ path, conversationId, q, jump }: { path: string; conver
 		try {
 			const result = await api<SearchPage>(`${path}?${params}`, { signal: controller.signal });
 			if (controller.signal.aborted) return;
-			// 服务器按倒序返回，按游标接在末尾，保留同一时间点的服务器顺序。
-			setPage((prev) => ({ items: cursor === null ? result.items : [...prev.items, ...result.items], nextCursor: result.nextCursor }));
+			// 服务器按倒序返回，按游标接在末尾，保留同一时间点的服务器顺序；
+			// 记录这批结果实际对应的已查询词，避免输入刚变化但结果尚未刷新时错位高亮。
+			setPage((prev) => ({
+				items: cursor === null ? result.items : [...prev.items, ...result.items],
+				nextCursor: result.nextCursor,
+				query: cursor === null ? q : prev.query,
+			}));
 			setStatus("ready");
 		} catch {
 			if (!controller.signal.aborted) setStatus("error");
@@ -129,6 +153,7 @@ function SearchResults({ path, conversationId, q, jump }: { path: string; conver
 		};
 	}, [load]);
 
+	const terms = useMemo(() => splitSearchTerms(page.query), [page.query]);
 	const count = page.items.length;
 	return (
 		<>
@@ -142,7 +167,7 @@ function SearchResults({ path, conversationId, q, jump }: { path: string; conver
 							<span className="min-w-0 truncate font-semibold text-fg" title={item.speaker}>{item.speaker}</span>
 							{Number.isFinite(ts) && <time className="shrink-0" dateTime={date.toISOString()} title={fmtFullTime(ts)}>{fmtClock(ts, "今天 ")}</time>}
 						</div>
-						<p className="mt-1 whitespace-pre-wrap break-words text-sm text-fg">{item.snippet}</p>
+						<HighlightedSnippet text={item.snippet} terms={terms} />
 					</button></li>;
 				})}
 			</ul>}

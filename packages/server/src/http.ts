@@ -312,7 +312,7 @@ async function proxyDesktop(req: IncomingMessage, socket: import("node:stream").
 		upstream.on("open", () => pending.splice(0).forEach((d) => upstream.send(d)));
 		upstream.on("message", (d, isBinary) => client.readyState === 1 && client.send(d, { binary: isBinary }));
 		client.on("message", (d, isBinary) => (upstream.readyState === 1 ? upstream.send(d, { binary: isBinary }) : pending.push(d)));
-		const close = () => (client.close(), upstream.close());
+		const close = () => { pending.length = 0; client.close(); upstream.close(); };
 		upstream.on("close", close);
 		upstream.on("error", close);
 		client.on("close", close);
@@ -360,10 +360,10 @@ export function startHttp(options?: { desktopEdgeOrigin?: () => string | null })
 					hello();
 				} else if (m.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
 			});
-			ws.on("close", () => clients.delete(ws));
+			ws.on("close", () => { clearTimeout(timer); clients.delete(ws); });
 		});
 	});
-	bus.on((e) => {
+	const offBus = bus.on((e) => {
 		const data = JSON.stringify(e);
 		for (const [ws, st] of clients) {
 			if (!st.authed) continue;
@@ -374,8 +374,16 @@ export function startHttp(options?: { desktopEdgeOrigin?: () => string | null })
 			ws.send(data);
 		}
 	});
-	setInterval(() => {
+	const pingTimer = setInterval(() => {
 		for (const ws of clients.keys()) ws.ping();
 	}, 25_000).unref();
+	server.once("close", () => {
+		offBus();
+		clearInterval(pingTimer);
+		for (const ws of clients.keys()) ws.close();
+		clients.clear();
+		wss.close();
+		deskWss.close();
+	});
 	return server;
 }

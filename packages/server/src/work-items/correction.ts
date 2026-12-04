@@ -57,7 +57,15 @@ export function resolveWorkReferences(roomId: string, text: string, quoteMessage
 
 /** 本轮（这一条用户消息）允许的任务动作：新消息自动作废旧许可，避免暂停 / 已取消被任意消息复活。 */
 interface RoundAllow { messageId: string; feedback: Set<string>; allowContinue: Set<string>; allowReopen: Set<string> }
+const MAX_ROUND_ALLOW = 500;
 const roundAllow = new Map<string, RoundAllow>();
+export const clearRoomRoundAllow = (roomId: string) => void roundAllow.delete(roomId);
+export const _roundAllowSize = () => roundAllow.size;
+function setRoundAllow(roomId: string, allow: RoundAllow) {
+	roundAllow.delete(roomId);
+	roundAllow.set(roomId, allow);
+	if (roundAllow.size > MAX_ROUND_ALLOW) roundAllow.delete(roundAllow.keys().next().value!);
+}
 export function roundAllows(roomId: string, itemId: string, kind: "continue" | "reopen") {
 	const messageId = currentSource(roomId);
 	const a = roundAllow.get(roomId);
@@ -74,7 +82,7 @@ export function buildWorkCorrectionContext(roomId: string, ref: WorkReference, t
 	const intent = detectWorkIntent(text);
 	const allow: RoundAllow = { messageId, feedback: new Set(), allowContinue: new Set(), allowReopen: new Set() };
 	if (ref.ambiguous) {
-		roundAllow.set(roomId, allow);
+		setRoundAllow(roomId, allow);
 		return [
 			"【关于长期任务】用户这条消息可能指到多个任务，系统没有替你猜：",
 			...ref.matches.slice(0, 6).map((m) => `- 「${m.title}」（编号 ${m.id}，${m.statusLabel}，负责人 ${m.ownerName}）`),
@@ -86,7 +94,7 @@ export function buildWorkCorrectionContext(roomId: string, ref: WorkReference, t
 	allow.feedback.add(m.id);
 	if (intent.continue) allow.allowContinue.add(m.id);
 	if (intent.reopen) allow.allowReopen.add(m.id);
-	roundAllow.set(roomId, allow);
+	setRoundAllow(roomId, allow);
 	if (row.status === "done" || row.status === "cancelled") {
 		if (intent.reopen) {
 			return [

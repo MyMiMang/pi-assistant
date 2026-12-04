@@ -21,7 +21,7 @@ import { attachSendIntent, sendIntentOf, type ThinkingIntent } from "../pi-adapt
 import { cleanEndpoint, effectiveRelayModel, scopedProtocol } from "../pi-adapter/relay-capabilities.ts";
 import { effectiveApi, effectiveBaseUrl } from "../pi-adapter/relay-protocols.ts";
 import { isStopCommand } from "../interject.ts";
-import { insertMessage, updateMessage } from "../messages.ts";
+import { forgetRoomConversation, insertMessage, updateMessage } from "../messages.ts";
 import { cliServiceFor, cliModelError, resolveCliModel } from "../cli-services.ts";
 import { agySelectionError, legacyAgySelection } from "../pi-adapter/cli-models/antigravity.ts";
 import { customProviders, defaultModel, defaultModelSetting, defaultThinking, defaultThinkingSetting, models } from "../models.ts";
@@ -35,6 +35,8 @@ import { roomHooks } from "./room-hooks.ts";
 import { bindSession } from "./bind-session.ts";
 import { CHAT_PLAN_RULE, isChatConversation } from "../chat-projects/rules.ts";
 import { BG_NOTE_TYPE, killConversationJobs, takeInterruptedNote } from "./bg-wiring.ts";
+import { clearCompactionSelection } from "./compaction-selection.ts";
+import { pendingUpdates } from "./skill-suggest.ts";
 import { sendBgResult } from "../pi-adapter/bg-shell.ts";
 
 /** 仅配置变化重建会话；暂停和驱动状态由工具调用时重新检查。 */
@@ -197,8 +199,8 @@ export class AgentRuntime {
 		}
 		if (this.session && isSessionBusy(this.session)) return this.session; // 运行中先不切换
 		this.creating = (async () => {
-			this.unsub?.();
-			if (this.session) disposeSession(this.session);
+			this.detachSession();
+			this.pendingUserEntries.length = 0;
 			const sessionFile = getConversation(this.conversationId)?.session_file;
 			const effectiveFile = sessionFile ? await trimOversizedSessionFile(sessionFile).catch(() => sessionFile) : sessionFile;
 			if (effectiveFile && effectiveFile !== sessionFile) setConversationSession(this.conversationId, effectiveFile);
@@ -496,14 +498,15 @@ export class AgentRuntime {
 		return !!this.session && isSessionBusy(this.session);
 	}
 
+	detachSession(logTag?: string): Promise<void> {
+		const s = this.session;
+		this.unsub?.(); this.unsub = null; this.session = null; this.modelKey = "";
+		return s ? disposeSession(s).catch((e) => { if (logTag) console.warn(logTag, e); }) : Promise.resolve();
+	}
 	/** Eviction is not a user stop: no queue, helper, job or disk state is changed. */
 	releaseIfIdle(cutoff: number): boolean {
-		if (this.lastActiveAt > cutoff || this.busy || this.creating || this.ensuring || this.preparing || this.session?.isCompacting || this.steering.length || this.hasPendingCards()) return false;
-		const s = this.session;
-		this.unsub?.();
-		this.unsub = null;
-		this.session = null;
-		if (s) void disposeSession(s).catch(e => console.warn("[idle-session] dispose failed", e));
+		if (this.lastActiveAt > cutoff || this.busy || this.creating || this.ensuring || this.preparing || this.session?.isCompacting || this.steering.length || this.waiters.size || this.hasPendingCards()) return false;
+		void this.detachSession("[idle-session] dispose failed");
 		return true;
 	}
 
@@ -551,18 +554,17 @@ export function settleAgent(agentId: string) {
 }
 /** 删除助理时释放它所有对话的会话 */
 export async function disposeRuntime(agentId: string) {
-	disposeAgentReceipts(agentId);
+	disposeAgentReceipts(agentId); clearCompactionSelection(agentId);
 	for (const cid of new Set(listAdvances({ agentId }).filter((r) => r.status === "queued" || r.status === "started").map((r) => r.conversation_id))) cancelAdvances(agentId, cid, "助理会话已释放，取消尚未完成的主动推进");
 	await stopAgentSubagents(agentId);
 	for (const [k, r] of [...runtimes]) {
 		if (r.id !== agentId) continue;
 		await r.abort().catch(() => {});
-		if (r.session) disposeSession(r.session);
-		runtimes.delete(k);
+		await r.detachSession(); pendingUpdates.delete(k); forgetRoomConversation(k); runtimes.delete(k);
 	}
 }
 export async function disposeConversationRuntime(conversationId: string) {
-	disposeAgentReceipts(undefined, conversationId);
+	disposeAgentReceipts(undefined, conversationId); pendingUpdates.delete(conversationId); forgetRoomConversation(conversationId);
 	const r = runtimes.get(conversationId);
 	if (!r) {
 		const c = db.prepare("SELECT agent_id FROM conversations WHERE id = ?").get(conversationId) as { agent_id: string } | undefined;
@@ -574,8 +576,7 @@ export async function disposeConversationRuntime(conversationId: string) {
 		return;
 	}
 	await r.abort({ scope: "conversation" }).catch(() => {});
-	if (r.session) disposeSession(r.session);
-	runtimes.delete(conversationId);
+	await r.detachSession(); runtimes.delete(conversationId);
 }
 /** 取某个对话的运行时；不传对话 = 助理的当前对话 */
 export function runtime(agentId: string, conversationId?: string | null) {

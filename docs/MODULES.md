@@ -321,6 +321,7 @@
 | `fast-mode.ts` | Fast 状态文案 |
 | `selection.ts` | 助理/对话选择持久化，以及 HTTP/WS 乐观消息幂等收敛（`reconcileMessage` / `mergeMessages`）；`e2e/perf-optimistic-frontend.test.mjs` 覆盖 |
 | `workspace-state.ts` | 右工作区纯状态转换、会话scope、12项容量拒绝；`test/workspace-state.test.ts` 覆盖去重/关闭/收起/清理 |
+| `search-highlight.ts` | 聊天记录搜索摘要多词拆词与安全无重叠高亮切分纯函数（兼容 Safari 15.4+，长词优先）；单测 `apps/web/test/search-highlight.test.ts` |
 | `workspace.ts` | 当前会话唯一内容注册表：稳定对象键、owner/scope校验、容量提示与注销清理；无浏览器业务页状态 |
 | `browser-view.ts` | 网页查看连接/已确认帧与输入串行通道；绘制即ACK、同表面复用服务端8帧确认滑窗，沿用api票据鉴权，失效不重放 |
 | `browser-frame.ts` | JPEG bitmap 解码与 Image 降级、尺寸去重、绘制/确认帧分离与资源释放；`e2e/browser-view-frontend.test.mjs` 覆盖 |

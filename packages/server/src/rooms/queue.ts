@@ -46,9 +46,19 @@ export function setBg(roomId: string, b: BgTurn) {
 /** 回合结束时移除（turnId 对得上才删：同一个成员后面又转后台的新回合不被老回合误删） */
 export function clearBg(roomId: string, agentId: string, turnId: string) {
 	const m = bgTurns.get(roomId);
-	if (m?.get(agentId)?.turnId === turnId) m.delete(agentId);
+	if (m?.get(agentId)?.turnId === turnId) {
+		m.delete(agentId);
+		if (!m.size) bgTurns.delete(roomId);
+	}
 }
 const tidyingMembers = new Map<string, Set<string>>();
+/** 删群时清理该群的全部内存队列与状态 */
+export function clearRoomQueue(roomId: string) {
+	states.delete(roomId);
+	bgTurns.delete(roomId);
+	tidyingMembers.delete(roomId);
+}
+export const _roomQueueStats = () => ({ states: states.size, bgTurns: bgTurns.size, tidying: tidyingMembers.size });
 export function setTidying(roomId: string, agentId: string, on: boolean) {
 	if (on) {
 		if (!tidyingMembers.has(roomId)) tidyingMembers.set(roomId, new Set());

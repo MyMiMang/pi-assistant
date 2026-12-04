@@ -23,6 +23,7 @@ const toItem = (r: Row, score?: number): MemoryItem => ({
 	score,
 });
 const iso = () => new Date().toISOString();
+export const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
 const DAY = 86_400_000;
 /** 时间衰减：半衰期 60 天，最低 0.3 */
 const decay = (createdAt: string) => Math.max(0.3, 0.5 ** ((Date.now() - Date.parse(createdAt)) / (60 * DAY)));
@@ -91,8 +92,8 @@ export const basicMemory: MemoryProvider = {
 		const short = rows.length ? terms.filter(t => [...t].length === 2) : terms;
 		const candidates = new Map(rows.map(r => [r.id, r]));
 		if (short.length) {
-			const likes = short.map(() => "text LIKE ?").join(" OR ");
-			const extra = db.prepare(`SELECT * FROM memory_items WHERE bank = ? AND (${likes}) ORDER BY created_at DESC LIMIT ?`).all(bank, ...short.map(t => `%${t}%`), limit * 3) as Row[];
+			const likes = short.map(() => "text LIKE ? ESCAPE '\\'").join(" OR ");
+			const extra = db.prepare(`SELECT * FROM memory_items WHERE bank = ? AND (${likes}) ORDER BY created_at DESC LIMIT ?`).all(bank, ...short.map(t => `%${escapeLike(t)}%`), limit * 3) as Row[];
 			for (const row of extra) if (!candidates.has(row.id)) candidates.set(row.id, row);
 		}
 		return [...candidates.values()].flatMap(r => {
@@ -135,7 +136,7 @@ export const basicMemory: MemoryProvider = {
 		const limit = Math.min(opts.limit ?? 200, 1000);
 		const offset = Number(opts.cursor ?? 0) || 0;
 		const rows = (opts.q?.trim()
-			? db.prepare("SELECT * FROM memory_items WHERE bank = ? AND text LIKE ? ORDER BY created_at DESC LIMIT ? OFFSET ?").all(bank, `%${opts.q.trim()}%`, limit + 1, offset)
+			? db.prepare("SELECT * FROM memory_items WHERE bank = ? AND text LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT ? OFFSET ?").all(bank, `%${escapeLike(opts.q.trim())}%`, limit + 1, offset)
 			: db.prepare("SELECT * FROM memory_items WHERE bank = ? ORDER BY created_at DESC LIMIT ? OFFSET ?").all(bank, limit + 1, offset)) as Row[];
 		return { items: rows.slice(0, limit).map((r) => toItem(r)), cursor: rows.length > limit ? String(offset + limit) : undefined };
 	},

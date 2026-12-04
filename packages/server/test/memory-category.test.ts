@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { db } from "../src/db.ts";
-import { basicMemory } from "../src/memory/basic.ts";
+import { basicMemory, escapeLike } from "../src/memory/basic.ts";
 import { memory, registerMemoryProvider } from "../src/memory/index.ts";
 import { migrateMemoryCategories } from "../src/memory/category-schema.ts";
 import { inferMemoryCategory } from "../src/memory/category.ts";
@@ -93,4 +93,23 @@ test("语义召回保留零字面重合结果、短查询与草稿隔离，Mock 
 	}
 	assert.equal(recalled, 4); assert.equal(listed, 4);
 	await memory.context("semantic-agent", null, "a"); assert.equal(recalled, 4);
+});
+
+test("basicMemory LIKE 查询转义通配符 % / _ / \\，不误匹配无关记忆", async () => {
+	const bank = "like-escape-test";
+	assert.equal(escapeLike("50%_a\\b"), "50\\%\\_a\\\\b");
+	await basicMemory.remember(bank, { content: "普通无关记忆条目甲" });
+	await basicMemory.remember(bank, { content: "预算保留 50% 余量" });
+	await basicMemory.remember(bank, { content: "配置键 foo_bar 已启用" });
+	await basicMemory.remember(bank, { content: "路径 C:\\logs\\app.log" });
+	const pct = await basicMemory.list!(bank, { q: "%" });
+	assert.deepEqual(pct.items.map((i) => i.text), ["预算保留 50% 余量"]);
+	const under = await basicMemory.list!(bank, { q: "_" });
+	assert.deepEqual(under.items.map((i) => i.text), ["配置键 foo_bar 已启用"]);
+	const slash = await basicMemory.list!(bank, { q: "\\logs\\" });
+	assert.deepEqual(slash.items.map((i) => i.text), ["路径 C:\\logs\\app.log"]);
+	assert.deepEqual(await basicMemory.recall(bank, "%"), []);
+	assert.deepEqual(await basicMemory.recall(bank, "___"), []);
+	const recalled = await basicMemory.recall(bank, "50%");
+	assert.deepEqual(recalled.map((i) => i.text), ["预算保留 50% 余量"]);
 });
