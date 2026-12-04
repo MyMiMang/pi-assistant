@@ -2,9 +2,9 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
-- beta.106 打包中（待同提交 CI、五平台构建与安装冒烟、资产核验后公开）：修复 beta.105 已归档长工具轮中断后的 0/0 整理失败；准备阶段改用公开工作视图选切点，复用既有尾部规划与分段摘要。`npm run check` 2,342 通过 / 11 跳过 / 0 失败，37 项定向单测、临时假 AGY 页面整理/原文保留/重启续聊通过；真实模型未验证，未改用户会话。
+- 最新已发布 [beta.106](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.106)（`11eadc25`，修复 `6b498df5`）：修复已归档长工具轮中断后的 0/0 整理失败，复用公开工作视图、尾部规划与分段摘要。本地 `npm run check` 2,342 通过 / 11 跳过 / 0 失败，37 项定向单测及临时假 AGY 页面整理/原文保留/重启续聊通过；同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47402424417)、Secrets、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47402432117) 全绿，13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实模型未验证，未改用户会话或安装、重启用户 App。
 - 远程连接新方案尚未合入：后端改动留在总管 `ctx-v2-main` 与开发助理 `ctx-v2-phase0` 的未提交工作区，前端 `ctx-v2-phase0-web` 仍在收尾；聊天里的「阶段 1 合入主仓」仅指总管本地工作区，不能当作远端 main 或完整跨机验收。
-- 最新已发布 [beta.105](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.105)（`a2b7d978`）：
+- 上一已发布 [beta.105](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.105)（`a2b7d978`）：
   1. **通用跨助理自动回执**（`a5e86371`）：支持任意跨助理发送带 `receipt` 自动隐藏回执，内置自循环与递归 DAG 防环、后台/帮手/等待/下游防提前结算、幂等去重、退避重试与重启恢复（不含固定人设）；
   2. **聊天记录多词组合搜索与结果高亮 + 基础记忆 LIKE 转义**（`message-search.ts`、`ChatHistorySearch.tsx`、`search-highlight.ts`、`memory/basic.ts`）：支持半角/全角空白多词 AND 搜索、紧凑摘要窗口与防 XSS `<mark>` 高亮，修复基础记忆 `%`/`_`/`\` 通配符误匹配；
   3. **服务端长时运行内存隐患体检修复**（12 处常驻缓存/定时器/WS/群聊/会话释放有界闭环，`memory-bounds.test.ts` 覆盖）。
