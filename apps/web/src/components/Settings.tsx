@@ -10,6 +10,7 @@ import { HostControlSettings } from "./HostControl";
 import { ChannelsSettings } from "./Channels";
 import { EmailSettings } from "./Email";
 import { DesktopSettings } from "./DesktopSettings";
+import { DesktopPairApprovals } from "./DesktopPairApprovals";
 import type { Device, PermCheck } from "../types";
 import { ModelServicesPanel } from "./ModelServices";
 import { SETTINGS_ALIAS, SettingsShell } from "./SettingsShell";
@@ -22,7 +23,7 @@ import { VoiceSettings } from "./VoiceSettings";
 import { ChatSettings } from "./ChatSettings";
 
 export default function Settings() {
-	const { settings: raw, set } = useStore();
+	const { settings: raw, set, system } = useStore();
 	const settings = raw ? (SETTINGS_ALIAS[raw] ?? raw) : raw;
 	return (
 		<SettingsShell activeKey={settings} onSelect={(k) => set({ settings: k })} onClose={() => set({ settings: null })}>
@@ -60,6 +61,7 @@ export default function Settings() {
 			{settings === "remote" && (
 				<>
 					<RemoteTab />
+					{system?.local && !system.deviceId && <DesktopPairApprovals />}
 					<div className="mt-6"><Downloads group="远程访问" /></div>
 				</>
 			)}
