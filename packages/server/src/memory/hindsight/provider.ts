@@ -48,15 +48,15 @@ export function enqueue(bank: string, op: "retain" | "delete" | "purge", itemId?
 /**
  * 召回结果并上账本关键词命中：Hindsight 语义召回几乎总能凑满条数，只在「不满才补」时，刚写入还没抽取完、
  * 或语义排序没排上来的原话（比如「车牌」「豆豆」）就永远查不到。所以账本里字面命中、Hindsight 结果里没有的，
- * 最多留 3 个位置，分数排在 Hindsight 第 1、2 名之间往下（跨库合并按分数排序时也不会被挤掉）。
+ * 最多补 3 条；待同步条目相对保鲜，普通字面命中低权重补位，不抬高跨库相关性。
  */
-export function mergeLedgerHits(hs: MemoryItem[], ledger: MemoryItem[], limit: number, reserve = 3): MemoryItem[] {
+export function mergeLedgerHits(hs: MemoryItem[], ledger: MemoryItem[], limit: number, reserve = 3, pendingIds: ReadonlySet<string> = new Set()): MemoryItem[] {
 	const extra = ledger.filter((b) => !hs.some((x) => x.id === b.id)).slice(0, Math.min(reserve, limit));
-	const keep = hs.slice(0, Math.max(limit - extra.length, 0));
+	const hsTop = Math.max(0, ...hs.map(i => i.score ?? 0));
 	// 同一句话（账本原文和 Hindsight 抽出的事实一字不差，只差「| Involving: …」后缀）只留分高的那条，免得召回里一条信息出现两遍
 	const seen = new Set<string>();
 	const norm = (t: string) => t.split(" | ")[0].replace(/\s+/g, "").replace(/[。.]$/, "");
-	return [...keep, ...extra.map((b, j) => ({ ...b, score: 1 / (1.5 + j) }))]
+	return [...hs, ...extra.map((b, j) => ({ ...b, score: (pendingIds.has(b.id) ? (hsTop > 0 ? hsTop * 0.9 : 0.6) : (hsTop > 0 ? Math.min(hsTop * 0.65, 0.4) : 0.35)) / (1 + j * 0.01) }))]
 		.sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
 		.filter((x) => !seen.has(norm(x.text)) && !!seen.add(norm(x.text)))
 		.slice(0, limit);
@@ -186,7 +186,11 @@ const turnMeta = (m: Record<string, string>) => ({
 	origin: { actor: m.actor ?? "main", assistantId: m.assistantId ?? "", taskId: m.taskId ?? null, conversationId: m.conversationId ?? null, createdAt: m.createdAt ?? "", status: m.status ?? "verified", source: "turn" },
 });
 
-const toItem = (bank: string, r: { id: string; text: string; type?: string | null; document_id?: string | null; mentioned_at?: string | null; occurred_start?: string | null; metadata?: Record<string, string> | null }, score: number): MemoryItem | null => {
+const toItem = (bank: string, r: { id: string; text: string; type?: string | null; document_id?: string | null; mentioned_at?: string | null; occurred_start?: string | null; metadata?: Record<string, string> | null; scores?: { final?: number | null } | null }, score: number): MemoryItem | null => {
+	if (r.scores?.final !== undefined && r.scores.final !== null) {
+		if (!Number.isFinite(r.scores.final) || r.scores.final <= 0) return null;
+		score = r.scores.final;
+	}
 	const docId = r.document_id ?? undefined;
 	// 自动写入的对话回合（不在账本里）：作用域信息在 metadata 里，按经历返回
 	if (docId?.startsWith(TURN_DOC)) return { id: `hs_${r.id}`, text: r.text, createdAt: r.mentioned_at ?? new Date().toISOString(), occurredAt: r.occurred_start ?? undefined, score, meta: { ...turnMeta(r.metadata ?? {}), hindsightType: r.type } };
@@ -200,7 +204,7 @@ const toItem = (bank: string, r: { id: string; text: string; type?: string | nul
 export async function probeRecall(query = "用户的偏好和习惯") {
 	if (!sidecar.ready) throw new Error(`高级记忆服务没在运行：${sidecar.status.detail}`);
 	if (!db.prepare("SELECT 1 FROM hindsight_banks WHERE bank = 'user'").get()) return { count: 0 };
-	const res = await timed("recall", () => abortable((signal) => client().recall("user", query, { maxTokens: 1024, budget: "mid", types: ["world", "experience", "observation"], signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
+	const res = await timed("recall", () => abortable((signal) => client().recall("user", query, { maxTokens: 1024, preferObservations: true, budget: "mid", types: ["world", "experience", "observation"], signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
 	return { count: ((res as { results?: unknown[] }).results ?? []).length };
 }
 
@@ -235,11 +239,12 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 		if (!sidecar.ready) return basicMemory.recall(bank, query, opts);
 		try {
 			if (!db.prepare("SELECT 1 FROM hindsight_banks WHERE bank = ?").get(bank)) await ensureRemoteBank(bank);
-			const res = await timed("recall", () => abortable((signal) => client().recall(bank, query, { maxTokens: opts.tokenBudget ?? 2048, budget: "mid", types: ["world", "experience", "observation"], signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
+			const res = await timed("recall", () => abortable((signal) => client().recall(bank, query, { maxTokens: opts.tokenBudget ?? 2048, preferObservations: true, minScores: { semantic: 0.35 }, budget: "mid", types: ["world", "experience", "observation"], signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
 			const results = ((res as { results?: unknown[] }).results ?? []) as Parameters<typeof toItem>[1][];
 			const items = results.map((r, i) => toItem(bank, r, 1 / (1 + i))).filter(Boolean) as MemoryItem[];
 			const limit = opts.limit ?? 8;
-			return mergeLedgerHits(items, await basicMemory.recall(bank, query, { limit }), limit);
+			const pendingIds = new Set((db.prepare("SELECT item_id FROM memory_sync WHERE bank = ? AND op = 'retain'").all(bank) as { item_id: string }[]).map(r => r.item_id));
+			return mergeLedgerHits(items, await basicMemory.recall(bank, query, { limit }), limit, 3, pendingIds);
 		} catch {
 			return basicMemory.recall(bank, query, opts);
 		}

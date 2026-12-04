@@ -251,9 +251,10 @@ export const memory = {
 		const actor: MemoryActor = a.actor ?? "main";
 		const priv = privileged(actor);
 		const kind: Kind = a.kind === "log" ? "experience" : (a.kind ?? "fact");
-		let scope: Scope = a.scope ?? (kind === "fact" ? "user" : "agent");
+		const category = a.category ?? inferMemoryCategory({ scope: "user", kind, text: a.content });
+		let scope: Scope = a.scope ?? (kind === "fact" && (category === "profile" || category === "rule") ? "user" : "agent");
 		// 分层：非主/用户来源不能直接写共享 user 库 → 降级为 task 草稿（没有任务上下文时退为 agent 草稿）
-		if (!priv && scope === "user") scope = a.taskId ? "task" : "agent";
+		if (!priv && (scope === "user" || (a.scope === undefined && kind === "fact"))) scope = a.taskId ? "task" : "agent";
 		const taskId = a.taskId ?? null;
 		if (scope === "task" && !taskId) scope = "agent";
 		if (scope === "conversation" && !conversationId) throw new Error("当前没有对话，不能保存对话级记忆");

@@ -58,15 +58,17 @@ export function selectContextMemory(input: {
 	const core = all.filter(i => i.status !== "draft" && ["profile", "rule"].includes(inferMemoryCategory(i)))
 		.sort((a, b) => Number(b.scope === "user") - Number(a.scope === "user"));
 	const own = facts.filter(i => i.scope === "agent" && !core.includes(i)).slice(0, 4);
-	add("关于用户与长期事实", rows(core), 850, helper ? 4 : 8);
-	add("近期项目事实", rows(own), Math.min(350, Math.max(0, remaining - 900)), 3);
-	add("可能相关的较早记忆", rows(related.filter(i => i.status !== "draft")), 900, 5);
+	add("关于用户与长期事实", rows(core), helper ? 420 : 780, helper ? 4 : 8);
+	const insightBudget = helper ? 180 : 420;
+	add("自动整理出的认识", insights.map(text => ({ text: text.slice(0, Math.max(0, Math.floor((insightBudget - 20) / Math.max(1, insights.length)))) })), insightBudget);
+	const relatedBudget = insights.length ? (helper ? 300 : 500) : 900;
+	add("近期项目事实", rows(own), Math.min(insights.length ? 220 : 350, Math.max(0, remaining - relatedBudget - (insights.length ? 180 : 0))), 3);
+	add("可能相关的较早记忆", rows(related.filter(i => i.status !== "draft")), relatedBudget, 5);
 	const drafts = all.filter(i => i.status === "draft");
 	const draftRows = parent && drafts.length ? [{ text: `- 本次索引中有 ${drafts.length} 条帮手/后台草稿待核验（用 memory_review 查看，不要直接当成事实）` }] : rows(drafts.filter(i => taskId && i.taskId === taskId));
 	const notes = all.filter(i => i.scope !== "user" && i.kind === "note" && i.status !== "draft" && (!i.expiresAt || i.expiresAt > now));
 	const logs = all.filter(i => i.scope === "agent" && i.kind === "experience" && i.status !== "draft" && now - Date.parse(i.createdAt) < 172_800_000);
 	add("短期便签、近期日志与草稿", [...draftRows, ...rows(notes.slice(0, 3)), ...rows(logs.slice(0, 2))], 350);
-	add("自动整理出的认识", insights.map(text => ({ text })), 500);
 	if (used.size < keys.size && parts.join("\n\n").length + (parts.length ? 2 : 0) + FOOTNOTE.length <= budget) parts.push(FOOTNOTE);
 	return parts.join("\n\n");
 }

@@ -4,6 +4,7 @@
  */
 import { isTempDataDir } from "./setup.ts";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -275,10 +276,10 @@ test("附属进程环境：HOME/缓存/模型都在我们的数据目录；外�
 test("召回：Hindsight 凑满条数时，账本里字面命中的原话也要留位置（刚写入还没抽取完、语义没排上来的不丢）", () => {
 	const it = (id: string, score: number) => ({ id, bank: "user", text: id, kind: "fact", scope: "user", status: "verified", createdAt: "", score }) as never;
 	const hs = Array.from({ length: 8 }, (_, i) => it(`hs${i}`, 1 / (1 + i)));
-	const out = mergeLedgerHits(hs, [it("mem_car", 0.01), it("hs0", 0.01)], 8) as { id: string }[];
+	const out = mergeLedgerHits(hs, [it("mem_car", 0.01), it("hs0", 0.01)], 8, 3, new Set(["mem_car"])) as { id: string }[];
 	assert.equal(out.length, 8);
 	assert.equal(out[0].id, "hs0");
-	assert.equal(out[1].id, "mem_car", "字面命中排在第 2，跨库按分数合并也不会被挤掉");
+	assert.equal(out[1].id, "mem_car", "待同步条目按最高相关分保鲜");
 	assert.equal(out.filter((x) => x.id === "hs0").length, 1, "已在 Hindsight 结果里的不重复");
 	assert.deepEqual((mergeLedgerHits(hs.slice(0, 2), [], 8) as { id: string }[]).map((x) => x.id), ["hs0", "hs1"]);
 	const many = mergeLedgerHits(hs, ["a", "b", "c", "d"].map((x) => it(x, 0.01)), 8) as { id: string }[];
@@ -291,6 +292,51 @@ test("回合写入：原样列出的召回结果不再写回记忆，正常的�
 	assert.equal(stripRecallEcho("普通回答，提到 [链接](x) (备注)"), "普通回答，提到 [链接](x) (备注)");
 });
 
+
+test("召回：真实分数跨库排序与官方检索参数", async () => {
+ const fake = fakeHindsight("rk"), port = await fake.start();
+ const requests: Record<string, unknown>[] = [];
+ let legacyMode = false;
+ const proxy = createServer(async (req,res) => {
+  const chunks: Buffer[]=[]; for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const body=Buffer.concat(chunks);
+  if (req.url?.endsWith("/memories/recall")) {
+   requests.push(JSON.parse(body.toString()));
+   const high=req.url.includes("/banks/user/");
+   res.setHeader("Content-Type","application/json");
+   res.end(JSON.stringify({results:legacyMode ? [{id:"legacy",text:"旧服务兼容",type:"world"}] : [
+    {id:high?"high":"low",text:high?"强相关":"弱相关",scores:{final:high?0.9:0.12},type:"observation"},
+    {id:"zero",text:"零相关",scores:{final:0},type:"world"},
+    {id:"negative",text:"负相关",scores:{final:-0.1},type:"world"}]})); return;
+  }
+  const response=await fetch(`http://127.0.0.1:${port}${req.url}`,{method:req.method,headers:{"Authorization":"Bearer rk","Content-Type":"application/json"},...(body.length?{body}: {})});
+  res.writeHead(response.status,{"Content-Type":"application/json"}); res.end(await response.text());
+ });
+ await new Promise<void>(resolve=>proxy.listen(0,"127.0.0.1",resolve));
+ settings.saveHindsightSettings({ mode:"remote", remoteUrl:`http://127.0.0.1:${(proxy.address() as import("node:net").AddressInfo).port}`, remoteKey:"rk" });
+ try {
+  await sidecar.restart();
+  assert.equal(sidecar.ready,true,sidecar.status.detail);
+  const hits = await memory.recall(agentId,null,"唯一检索样本",8);
+  assert.ok(requests.length >= 2);
+  for (const body of requests) { assert.equal(body.prefer_observations,true); assert.deepEqual(body.min_scores,{semantic:0.35}); }
+  assert.equal(hits[0].score,0.9);
+  assert.equal(hits.find(i=>i.id==="hs_low")?.score,0.12);
+  assert.ok(!hits.some(i=>/zero|negative/.test(i.id)));
+  legacyMode = true;
+  const legacy = await memory.recall(agentId,null,"唯一检索样本",8);
+  assert.equal(legacy[0].score,1);
+ } finally { await sidecar.stop(); await new Promise<void>(resolve=>proxy.close(()=>resolve())); await fake.stop(); }
+});
+test("普通账本低权重补位，待同步条目保鲜但不覆盖高分语义", () => {
+ const item=(id:string,score:number)=>({id,text:id,createdAt:"",score});
+ const hs=[item("semantic",0.8)];
+ assert.equal(mergeLedgerHits(hs,[item("ledger",1)],8)[1].score,0.4);
+ assert.equal(mergeLedgerHits(hs,[item("pending",1)],8,3,new Set(["pending"]))[1].score,0.8*0.9);
+ assert.equal(mergeLedgerHits([], [item("pending",1)],8,3,new Set(["pending"]))[0].score,0.6);
+ assert.equal(mergeLedgerHits([], [item("ledger",1)],8)[0].score,0.35);
+ assert.deepEqual(mergeLedgerHits(hs,[item("ledger",1)],1).map(i=>i.id),["semantic"]);
+});
 
 test("召回：账本原文和 Hindsight 抽出的同一句话只留一条", () => {
 	const it = (id: string, text: string, score: number) => ({ id, bank: "user", text, kind: "fact", scope: "user", status: "verified", createdAt: "", score }) as never;

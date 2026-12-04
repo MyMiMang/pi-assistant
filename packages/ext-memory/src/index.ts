@@ -95,7 +95,7 @@ export function memoryExtension(host: MemoryHost) {
 			name: "memory_remember",
 			label: "记住",
 			description:
-				"把值得长期记住的信息写进记忆库：用户的名字、偏好、习惯、重要决定、长期目标（kind=fact）；发生过的事、做过的决定（kind=log，按日期记录）；只在短期内有用的提醒（kind=note，默认 7 天后过期）。scope：user=关于用户本人、所有助理共享（fact 默认）；agent=只和你有关；conversation=只在当前对话有效。具体项目或专属约定优先选 agent 或 conversation，只有全局用户偏好才选 user。帮手/后台写入的是 task 草稿，需主会话核验后才会成为长期事实。不要记录密码、密钥等敏感信息。",
+				"把值得长期记住的信息写进记忆库：用户的名字、偏好、习惯、重要决定、长期目标（kind=fact）；发生过的事、做过的决定（kind=log，按日期记录）；只在短期内有用的提醒（kind=note，默认 7 天后过期）。scope：user=跨所有助理生效的全局用户画像与习惯；agent=只和你有关；conversation=只在当前对话有效。具体项目或单助理约定用 agent 或 conversation，只有全局用户偏好才选 user。日常阶段进度由整理/交付自动沉淀，不要反复手动写 note 便签。帮手/后台写入的是 task 草稿，需主会话核验后才会成为长期事实。不要记录密码、密钥等敏感信息。",
 			promptSnippet: "memory_remember: 记住用户的偏好/事实/决定",
 			parameters: Type.Object({
 				content: Type.String({ description: "一句完整、独立可读的陈述，例如“用户叫邓邓，在上海，喜欢简洁的回答”" }),
