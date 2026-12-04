@@ -67,6 +67,7 @@ jobs:
           node --import tsx e2e/current-model-compaction-ui.mjs
           node --import tsx e2e/current-model-compaction-ui.mjs --resume
           node --import tsx e2e/current-model-compaction-ui.mjs --oversized
+          node --import tsx e2e/compaction-archived-tail.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: e2e-screenshots, path: artifacts }

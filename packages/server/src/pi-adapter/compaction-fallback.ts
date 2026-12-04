@@ -186,9 +186,13 @@ export async function compactSession(s: AgentSession, instructions?: string, ope
 			const sdkTokens = messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 			const tailLimit = tailLimitFor(model);
 			const tools = s.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
-			const contextEntries = s.sessionManager.buildContextEntries?.();
-			const cut = contextEntries && findCutPoint(contextEntries, contextEntries.findLastIndex(e => e.type === "compaction") + 1, contextEntries.length, current.keepRecentTokens);
-			const firstKeptId = cut && contextEntries?.[cut.firstKeptEntryIndex]?.id;
+			// Pi 1.7 prepares from the edited projection, not raw context entries.
+			// Feed that same public view to its cut-point helper; retain source IDs for
+			// the persisted-tail check. Omitted tool results must not inflate this cut.
+			const contextEntries: SessionEntry[] = projection.entries.slice(boundary + 1).flatMap(e =>
+				e.messages.map(message => ({ ...e.sourceEntry, type: "message" as const, message })));
+			const cut = findCutPoint(contextEntries, 0, contextEntries.length, current.keepRecentTokens);
+			const firstKeptId = contextEntries[cut.firstKeptEntryIndex]?.id;
 			const oversizedTail = !!firstKeptId && !planTail(model, projection.entries, s.sessionManager.getBranch(), firstKeptId, s.systemPrompt, tools);
 			const hasHistory = messages.filter(m => m.role !== "system").length > 1;
 			if (hasHistory && sdkTokens > 0 && (sdkTokens < current.keepRecentTokens || oversizedTail)

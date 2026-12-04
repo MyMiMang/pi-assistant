@@ -7,6 +7,13 @@ import { boundedCompaction, compactSession } from "../src/pi-adapter/compaction-
 import { admitTurn } from "../src/pi-adapter/preflight-admission.ts";
 import { estimateContextTokens } from "../src/pi-adapter/budget-meter.ts";
 import { channelCapacity } from "../src/pi-adapter/channel-capabilities.ts";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { config } from "../src/config.ts";
+import { createPiSession, disposeSession, PiModels, promptSession, lastAssistantText } from "../src/pi-adapter/index.ts";
+import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { seedArchivedToolHistory } from "./fixtures/compaction-archived-history.ts";
 
 const model = { provider: "adaptive-fixture", id: "chinese", name: "中文测试", api: "openai-completions", contextWindow: 32_000, maxTokens: 1000, baseUrl: "mock://adaptive" } as Model<string>;
 const user = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
@@ -142,4 +149,39 @@ test("长工具轮因额度中断后，SDK 默认尾部超过渠道字符容量�
 	const calls = f.requests();
 	assert.equal(await admitTurn(f.session, { text: "继续" }, () => false), true);
 	assert.equal(f.requests(), calls, "下一条消息复用摘要，不重复整理");
+});
+
+for (const trigger of ["manual", "preflight", "overflow"] as const) test(`真实 SDK ${trigger}：归档后的长工具轮中断，准备与 hook 使用同一工作视图`, async t => {
+	const models = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
+	let requests = 0;
+	models.registerProvider("antigravity", { api: "antigravity-cli", baseUrl: "mock://archived-history", models: [{
+		id: "gemini-4-argon", name: "合成反重力", reasoning: false, input: ["text"], contextWindow: 1_048_576, maxTokens: 8192,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	}], streamSimple: (_model: Model<string>, context: { messages: unknown[] }, options: { piaContextSummary?: boolean }) => {
+		const summary = options.piaContextSummary;
+		if (summary) requests++;
+		else assert.match(JSON.stringify(context.messages), /继续验收/);
+		const stream = createAssistantMessageEventStream();
+		stream.push({ type: "done", reason: "stop", message: reply(summary ? "当前目标：继续验收；停止部署；已执行工具不要重跑。" : "继续验收成功。") });
+		return stream;
+	} });
+	await models.setRuntimeApiKey("antigravity", "offline");
+	const cwd = join(config.workspaceRoot, `archived-compaction-${trigger}`); mkdirSync(cwd, { recursive: true });
+	const s = await createPiSession({ models, cwd, agentDir: join(cwd, "agent"), sessionDir: join(cwd, "sessions"),
+		model: { provider: "antigravity", id: "gemini-4-argon" }, systemPromptAppend: [], tools: [], minimalExtensions: true,
+		extensions: [{ name: "summary", factory: boundedCompaction() }],
+	});
+	t.after(() => disposeSession(s));
+	seedArchivedToolHistory(s.sessionManager); s.refreshContext();
+	const before = readFileSync(s.sessionFile!), settings = s.settingsManager.getCompactionSettings(s.model);
+	if (trigger === "preflight") assert.equal(await admitTurn(s, { text: "继续验收" }, () => false), true);
+	else await compactSession(s, undefined, undefined, { trigger });
+	assert.ok(requests > 0, "真正发出分段摘要，而不是停在 0/0");
+	assert.equal(s.sessionManager.getBranch().filter(e => e.type === "compaction").length, 1);
+	assert.ok(readFileSync(s.sessionFile!).subarray(0, before.length).equals(before), "原文和归档编辑全部保留");
+	assert.deepEqual(s.settingsManager.getCompactionSettings(s.model), settings);
+	const completed = requests;
+	await promptSession(s, "继续验收");
+	assert.equal(lastAssistantText(s), "继续验收成功。");
+	assert.equal(requests, completed, "整理后下一轮无需再次整理");
 });
