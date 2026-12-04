@@ -2,8 +2,8 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
-- beta.107 验收中：统一上下文协调，修复重启恢复与用户发送并发创建双会话、手动整理漏忙及重复恢复；复用 Pi 公开会话/摘要提交、工作视图和渠道规划。29 项定向、浏览器并发/整理/重启通过，完整检查 2,348 通过 / 11 跳过 / 0 失败，发布门禁待完成；真实模型未验证。
-- 最新已发布 [beta.106](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.106)（`11eadc25`，修复 `6b498df5`）：修复已归档长工具轮中断后的 0/0 整理失败，复用公开工作视图、尾部规划与分段摘要。本地 `npm run check` 2,342 通过 / 11 跳过 / 0 失败，37 项定向单测及临时假 AGY 页面整理/原文保留/重启续聊通过；同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47402424417)、Secrets、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47402432117) 全绿，13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实模型未验证，未改用户会话或安装、重启用户 App。
+- 最新已发布 [beta.107](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.107)（`a242bcd5`）：统一上下文协调，修复重启恢复与用户发送并发创建双会话、手动整理漏忙及重复恢复；复用 Pi 公开会话/摘要提交、工作视图和渠道规划。29 项定向与浏览器并发/整理/重启通过，完整检查 2,348 通过 / 11 跳过 / 0 失败；同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47417549684)、两次 Secrets、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47417557177) 全绿，13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实模型未验证，未安装或重启用户 App。
+- 上一已发布 [beta.106](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.106)（`11eadc25`，修复 `6b498df5`）：修复已归档长工具轮中断后的 0/0 整理失败，复用公开工作视图、尾部规划与分段摘要。本地 `npm run check` 2,342 通过 / 11 跳过 / 0 失败，37 项定向单测及临时假 AGY 页面整理/原文保留/重启续聊通过；同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47402424417)、Secrets、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47402432117) 全绿，13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实模型未验证，未改用户会话或安装、重启用户 App。
 - 远程连接新方案尚未合入：后端改动留在总管 `ctx-v2-main` 与开发助理 `ctx-v2-phase0` 的未提交工作区，前端 `ctx-v2-phase0-web` 仍在收尾；聊天里的「阶段 1 合入主仓」仅指总管本地工作区，不能当作远端 main 或完整跨机验收。
 - 上一已发布 [beta.105](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.105)（`a2b7d978`）：
   1. **通用跨助理自动回执**（`a5e86371`）：支持任意跨助理发送带 `receipt` 自动隐藏回执，内置自循环与递归 DAG 防环、后台/帮手/等待/下游防提前结算、幂等去重、退避重试与重启恢复（不含固定人设）；
