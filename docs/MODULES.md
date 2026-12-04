@@ -208,6 +208,7 @@
 | `helper-scope.ts` | 群里的帮手：角色范围说明（代表谁、职责、不归它管的角色，下一层继承）、别的成员列帮手只给概况、点名查才给完整过程、群里人人能看的帮手概况、上一层收下一层结果 |
 | `subagent-resume-info.ts` | 帮手行 + 能否续跑的摘要（subagent_list / 接口用，从 subagents.ts 拆出） |
 | `task-waits.ts`、`task-wait-github.ts`、`task-wait-wake-claims.ts` | 等待调度、GitHub Actions 状态与错误翻译、帮手终态唤醒认领；原接口由 `task-waits.ts` 转发 |
+| `agent-receipts.ts`、`routes/agent-receipts.ts` | 通用跨助理自动回执：SQLite 持久化、自循环/活 DAG 环路与上限 fail-closed 校验、后台作业/帮手/等待/下游回执防提前结算、隐藏 `nudge` 投递与退避重试/重启恢复，以及查询与取消路由 |
 | `work-items.ts` | 长期任务入口（只做 re-export） |
 | `work-items/` | 长期任务：store（表/摘要/看板分组/boardDigest）、guard（看板分组、重复指纹等纯逻辑）、deps（任务依赖：解析 after/编号或名字、防环 wouldCycle、哪些下游可以自动开始 readyDependents、取消时标受阻的下游）、ports（RoomPort：群聊和任务之间唯一接口）、exec（在负责人自己的会话里执行、提交、重复卡点检测、交接单+文件拼进下游执行提示）、watch（停滞检测、上报管理者/用户、等你决定）、actions（新建/编辑（含 after/stage）/改派/暂停/全部暂停等动作、reopenWorkItem 负责人被点名时可重开自己的任务）、launch（launch 开始一次执行、retryLimitReached、前置核验通过后下游自动开始 advanceDependents / 放行暂缓的 startReleased）、verify（核验：通过 / 退回 / 这条路走不通）、lifecycle（成员移出 / 删群时任务的衔接 onRoomWorkEvent）、rework（resumeWithNote 带着回答接着做、reworkByOwner 负责人重做自己的成果）、upstream（上游重新通过核验后把新版本交给下游：在跑的插话、已完成的叫醒管理者）、correction（群里纠正任务的上下文）、tools（管理者/成员/执行会话的 work_* 工具） |
 | `bg-jobs.ts` | 长命令转后台的纯逻辑：5 秒门槛、作业缓冲（末尾 128KB）、30 分钟上限、按所有者整批结束、withBackground 包 BashOperations |

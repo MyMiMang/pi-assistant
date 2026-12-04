@@ -1,3 +1,4 @@
+import { mountAgentReceiptRoutes } from "./routes/agent-receipts.ts";
 import { mountSubagentRoutes } from "./subagent-routes.ts";
 import { mountThemeRoutes } from "./themes/routes.ts";
 import { closeThemeStore } from "./themes/store.ts";
@@ -171,6 +172,7 @@ mountLocalAsrRoutes(app, localOnly, undefined, { service: localAsrService });
 mountAsrRoutes(app);
 const peerBodyLimit = bodyLimit({ maxSize: 128_000 });
 app.use("/api/*", (c, next) => (desktopPeerOrigin(c.req.raw) || isDesktopEdgePairPublic(c.req.method, c.req.path) || (c.get("caller")?.deviceId && edgePairs.owns(c.get("caller").deviceId!))) ? peerBodyLimit(c, next) : next());
+mountAgentReceiptRoutes(app);
 mountAgentRoutes(app);
 mountAgentFolderRoutes(app);
 mountPersonaReviewRoutes(app);

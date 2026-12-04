@@ -1,3 +1,4 @@
+import { cancelReceiptForMessage } from "./agent-receipts.ts";
 /** 撤回一条还没送达的用户消息（单聊插话 / 群消息）。设计：docs/design/recall-pending-message.md */
 import { runtimes } from "./agent-runtime/agent-runtime.ts";
 import { getMessage, markRecalled } from "./messages.ts";
@@ -15,5 +16,6 @@ export function recallUserMessage(messageId: string): RecallResult {
 		if (!recallRoomMessage(m.room_id, messageId)) return refuse;
 	} else if (!m.conversation_id || !runtimes.get(m.conversation_id)?.recallSteering(messageId)) return refuse;
 	markRecalled(messageId);
+	cancelReceiptForMessage(messageId, "消息已撤回");
 	return { ok: true, text: m.content };
 }

@@ -1,3 +1,5 @@
+import { validateReceipt } from "./agent-receipts.ts";
+import { registerAgentReceipt, withReceipt, observeReceiptSend } from "../agent-receipts.ts";
 /** 从 http.ts 拆出的路由（行为不变）。 */
 import { recallUserMessage } from "../recall.ts";
 import { deleteAgentSubagentLimits } from "../subagents.ts";
@@ -179,15 +181,17 @@ export function mountAgentRoutes(app: Hono<Env>) {
 	app.post("/api/agents/:id/messages", async (c) => {
 		const id = c.req.param("id");
 		if (!getAgent(id)) return c.json({ error: "not_found" }, 404);
-		const b = await c.req.json<{ text: string; attachments?: string[]; conversationId?: string; replyToId?: string; clientId?: string; skills?: unknown; delegated?: boolean }>();
+		const b = await c.req.json<{ text: string; attachments?: string[]; conversationId?: string; replyToId?: string; clientId?: string; skills?: unknown; receipt?: unknown; delegated?: boolean }>();
 		if (isRestrictedDesktopText(c.req.raw) && (!b || typeof b.text !== "string" || typeof b.clientId !== "string" || !b.clientId || b.clientId.length > 128 || typeof b.conversationId !== "string" || getConversation(b.conversationId)?.agent_id !== id || Object.keys(b).some(k => !["text", "clientId", "conversationId"].includes(k)))) return c.json({ error: "desktop_text_and_conversation_required" }, 400);
 		if (b.delegated !== undefined && typeof b.delegated !== "boolean") return c.json({ error: "invalid_delegated" }, 400);
 		const conv = b.conversationId && getConversation(b.conversationId)?.agent_id === id ? b.conversationId : currentConversation(id);
 		// 幂等：同 clientId 重复投递直接返回已存在的那条，不再唤醒（也不再校验技能，重试幂等优先）
 		if (b.clientId) {
 			const dup = getMessageByClientId({ conversationId: conv, clientId: b.clientId });
-			if (dup) return c.json(dup);
+			if (dup) return c.json(withReceipt(dup));
 		}
+		const receipt = b.receipt === undefined ? undefined : validateReceipt(b.receipt, id, conv);
+		if (receipt && "error" in receipt) return c.json(receipt.error, receipt.status);
 		// 本次选用技能：只接受 canonical id，服务端按该助理分配表重新校验（fail closed，不自动启用、不接受路径 / 正文）
 		let selectedSkills: NonNullable<ReturnType<typeof resolveSelectedSkills>> = [];
 		if (b.skills !== undefined) {
@@ -216,10 +220,11 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		if (runtime(id, conv).session?.isCompacting && (!isStopCommand(text) || files.length)) return c.json({ error: "正在整理上下文，本次未发送。请等整理结束后再发送。" }, 409);
 		const msg = insertMessage({ agentId: id, conversationId: conv, role: "user", content: text, replyToId: b.replyToId ?? null, replySnapshot: snapshot, clientId: b.clientId ?? null, meta: { attachments: files.map(fileInfo), from: by(c), ...(b.replyToId ? { replyTo: b.replyToId } : {}) } });
 		// 正在工作时：停止词立即停；其他消息插进正在进行的任务（delivery: queued → delivered）
+		const registered = receipt && "value" in receipt ? registerAgentReceipt(receipt.value!, id, conv, msg.id) : undefined;
 		const r = runtime(id, conv);
 		const busy = r.busy;
-		void r.send(text, files.map((f) => attachmentInputFor(id, f)), { messageId: msg.id, quote: snapshot ? formatQuotedContext(snapshot) : undefined, skills: selectedSkills.length ? selectedSkills : undefined, delegated: b.delegated ?? /^【[^】]*(?:总管|派单|审查|整改)[^】]*】/.test(text.trimStart()) });
-		return c.json(busy ? { ...msg, meta: { ...msg.meta, delivery: isStopCommand(text) && !files.length ? "stop" : "queued" } } : msg);
+		observeReceiptSend(registered?.id, r.send(text, files.map((f) => attachmentInputFor(id, f)), { messageId: msg.id, quote: snapshot ? formatQuotedContext(snapshot) : undefined, skills: selectedSkills.length ? selectedSkills : undefined, delegated: b.delegated ?? /^【[^】]*(?:总管|派单|审查|整改)[^】]*】/.test(text.trimStart()) }));
+		return c.json(withReceipt(busy ? { ...msg, meta: { ...msg.meta, delivery: isStopCommand(text) && !files.length ? "stop" : "queued" } } : msg));
 	});
 	app.post("/api/agents/:id/abort", async (c) => {
 		const conv = c.req.query("conversation");

@@ -1,3 +1,4 @@
+import { onReceiptTargetSettled, onReceiptTargetError, disposeAgentReceipts } from "../agent-receipts.ts";
 /** 每个对话一个运行时（独立的 Pi 会话）：发消息 / 插话 / 停止 / 群聊回合 / 整理上下文 / 隐藏触发。 */
 import { createAgentSession } from "./agent-session.ts";
 import { listSubagents, stopAgentSubagents, stopConversationSubagents, isLiveSubagent, agentFast } from "../subagents.ts";
@@ -235,6 +236,7 @@ export class AgentRuntime {
 			});
 			const unBind = bindSession(session, this.id, this.conversationId, null, (aborted) => {
 				if (isSessionBusy(session)) return;
+				onReceiptTargetSettled(this.id, this.conversationId, aborted);
 				this.touch();
 				this.delegated = false;
 				intent.settled();
@@ -381,7 +383,7 @@ export class AgentRuntime {
 			}
 			const error = modelErrorMessage(e);
 			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error } });
-			if (!isSessionBusy(s)) { this.delegated = false; this.touch(); settleAgent(this.id); }
+			if (!isSessionBusy(s)) { onReceiptTargetError(this.id, this.conversationId, error); this.delegated = false; this.touch(); settleAgent(this.id); }
 		});
 		return queued ? "steered" : "started";
 	}
@@ -474,6 +476,7 @@ export class AgentRuntime {
 
 	/** 停止：清掉没送达的插话，拒绝等待中的审批，中止模型请求和正在跑的工具（命令子进程、电脑操作随 abort 信号结束） */
 	async abort(opts: { scope?: "agent" | "conversation" } = {}) {
+		if (!this.busy) onReceiptTargetSettled(this.id, this.conversationId, true);
 		// 先同步失效推进队列与在飞回调，不能等模型abort异步完成再取消。
 		cancelAdvances(this.id, this.conversationId);
 		// 用户说停：这个对话登记中的任务等待一并取消，避免停下后又被唤醒
@@ -548,6 +551,7 @@ export function settleAgent(agentId: string) {
 }
 /** 删除助理时释放它所有对话的会话 */
 export async function disposeRuntime(agentId: string) {
+	disposeAgentReceipts(agentId);
 	for (const cid of new Set(listAdvances({ agentId }).filter((r) => r.status === "queued" || r.status === "started").map((r) => r.conversation_id))) cancelAdvances(agentId, cid, "助理会话已释放，取消尚未完成的主动推进");
 	await stopAgentSubagents(agentId);
 	for (const [k, r] of [...runtimes]) {
@@ -558,6 +562,7 @@ export async function disposeRuntime(agentId: string) {
 	}
 }
 export async function disposeConversationRuntime(conversationId: string) {
+	disposeAgentReceipts(undefined, conversationId);
 	const r = runtimes.get(conversationId);
 	if (!r) {
 		const c = db.prepare("SELECT agent_id FROM conversations WHERE id = ?").get(conversationId) as { agent_id: string } | undefined;

@@ -11,7 +11,7 @@
 - 上一已发布 [beta.101](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.101)（`c43d4761`）：修复 Codex/Gemini 多图回传被误估成超大文本而拦截发送；后台命令结束唤醒空闲助理前补走上下文准入，失败时落系统错误并恢复空闲；上下文超限提示改为先引导点上下文圆环整理。本地 `npm run check` 2,289 通过 / 11 跳过 / 0 失败，同提交 CI（wsl-windows 一次云端卡死后单项重跑通过）、Secrets、五平台构建与安装冒烟全绿；13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实 Codex 多图真机与真实账号升级未验证，未触碰用户运行中 App。
 - 上一已发布 [beta.100](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.100)（`9d288345`）：上下文与记忆重构 v2（阶段 1–4 按需归档/工具网关/分块续跑整理/分类记忆）、Antigravity 多账号平铺管理与免费轻瘦身交接/多账号句柄隔离、右侧栏浏览器前后端提速与导航稳态修复、Hindsight 删除 404 队列解阻、前端中文输入法/弹窗焦点锁/重页按需加载优化及助理电脑镜像 `0.1.5`（内置 CUA `0.70.7`）。本地 `npm run check` 2,286 通过 / 11 跳过 / 0 失败，同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47048510794)、Secrets、[五平台构建及安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47054229252) 全绿，13 项公开资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验；真实账号升级、真实模型/反重力双号/Hindsight 尚未真机验证，未触碰用户运行中 App。
 - 上一已发布基线 [beta.99](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.99)（`487f2766`）：通用 CLI 区分用户输入与 MCP/RPC 回填，等待历史有界分页；长工具轮整理尾巴自适应防死锁，并含升级后孤儿 Cua 守护回收、高级记忆包哈希安装判定与助理电脑后台静默拉齐。发布期间遇到重复草稿，已归档保留未覆写标签。
-- 后续待排期：跨助理自动回执、开发人设约束。
+- 已合入主分支（未打包）：**通用跨助理自动回执**（`agent-receipts.ts`、`routes/agent-receipts.ts`），支持任意消息带 `receipt` 在目标结束/报错/中止/重启未恢复时自动隐藏回执给发起方，内置自循环与递归 DAG 防环、后台/帮手/等待/下游嵌套防提前结算、幂等去重、失败重试与删除/撤回清理（不含任何角色或人设硬编码）；原「开发人设约束」已按用户决定取消。
 - 现有基线包含 beta.91 的底层架构重构阶段 1–4、全屏设置、Antigravity 多账号额度与群聊附件修复；设计见决策 [0036](decisions/0036-portable-working-context.md)–[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md)。
 - 隔离基准复跑：在仓库根目录用 Node 24 执行 `bash scripts/core-arch-benchmark.sh`。证据在 `artifacts/stage4/`，仅用于本地回归，不代表真实服务的缓存命中、计费或性能。
 

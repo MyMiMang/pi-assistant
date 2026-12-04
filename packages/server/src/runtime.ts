@@ -1,3 +1,4 @@
+import { setReceiptDeliverer, setReceiptTargetBusyCheck, startReceiptScheduler } from "./agent-receipts.ts";
 /**
  * Agent 运行时（门面）：每个助理每个对话一个主会话（Pi AgentSession），后台任务各自一个会话。
  * 所有 Pi 调用都经过 pi-adapter。实现拆在 agent-runtime/ 下，这里只做对外导出、启动接线与启动恢复，
@@ -28,6 +29,10 @@ export { initHostAccessWatch, agentBusy, tasks } from "./agent-runtime/backgroun
 
 // ---------------------------------------------------------------- 启动接线与启动恢复
 
+setReceiptTargetBusyCheck((agent, conv) => runtime(agent, conv).busy);
+setReceiptDeliverer(async (r, prompt) => {
+ if (!await runtime(r.caller_agent_id, r.caller_conversation_id).nudge(prompt)) throw new Error("回执 nudge 未送达");
+});
 setRoutineSpawner((agentId, title, instructions, opts) => tasks.spawn(agentId, title, instructions, opts));
 setProactiveSpawner((agentId, title, instructions, opts) => tasks.spawn(agentId, title, instructions, opts));
 // 任务等待：有结果时用一次隐藏触发（nudge）唤醒对应会话；等待本身不耗模型 token。
@@ -67,6 +72,7 @@ export async function bootstrap() {
 	}
 	// 只恢复未发出的推进；已发出而结果未知的不重放。空闲对话现在就送，不等用户再说话。
 	resumeAdvances(undefined, { dispatch: true });
+	startReceiptScheduler();
 }
 
 // 子代理只替换会话身份，工作区、权限、技能与审批仍走同一套扩展。
