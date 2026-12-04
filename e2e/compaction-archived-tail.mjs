@@ -40,10 +40,16 @@ try {
 	const agent = await j("/api/agents", "POST", { name: "归档后整理验证", model: { provider: "antigravity", id: "gemini-4-argon" } });
 	const cid = agent.conversation_id;
 	const idle = () => wait(async () => (await j("/api/agents")).find(a => a.id === agent.id).status === "idle", "本轮完成");
-	await j(`/api/agents/${agent.id}/messages`, "POST", { text: "建立合成会话", conversationId: cid }); await idle();
+	await Promise.all(["建立合成会话", "并发补充要求"].map(text =>
+		j(`/api/agents/${agent.id}/messages`, "POST", { text, conversationId: cid })));
+	await idle();
 	await server.stop();
 	const dir = join(run.data, "agents", agent.id, "sessions");
-	const file = join(dir, readdirSync(dir).find(name => name.endsWith(".jsonl")));
+	const sessions = readdirSync(dir).filter(name => name.endsWith(".jsonl"));
+	assert.equal(sessions.length, 1, "冷启动并发消息只能创建一份会话");
+	const file = join(dir, sessions[0]);
+	const history = SessionManager.open(file).getBranch();
+	for (const marker of ["建立合成会话", "并发补充要求"]) assert.equal(history.filter(e => e.type === "message" && e.message.role === "user" && JSON.stringify(e.message.content).includes(marker)).length, 1);
 	seedArchivedToolHistory(SessionManager.open(file));
 	const original = readFileSync(file);
 	writeFileSync(scenario, "summary"); server = start(); await ready();

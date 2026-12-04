@@ -50,3 +50,4 @@
 | [0038](0038-session-lifecycle-and-stability.md) | 项目归档、空闲内存释放、每日 SQLite 热备与群会话轻量减负 |
 | [0039](0039-claude-warm-fullscreen-and-agy-quota.md) | 默认暖纸日夜双模式、全屏双栏设置工作台与反重力多账号隔离实时额度 |
 | [0040](0040-durable-summary-output.md) | 完整摘要先保存、超长只收短已存结果；整理直接开始，保留进度和暂停 |
+| [0041](0041-conversation-context-coordination.md) | 对话会话唯一性与上下文恢复协调 |

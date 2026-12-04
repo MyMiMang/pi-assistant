@@ -64,7 +64,9 @@ function entryIdOfMessage(session: AgentSession, message: unknown): string | nul
 	return null;
 }
 
-export function subscribeSession(session: AgentSession, fn: (e: AgentEvent) => void): () => void {
+export function subscribeSession(session: AgentSession, listener: (e: AgentEvent) => void): () => void {
+	let active = true;
+	const fn = (event: AgentEvent) => { if (active) listener(event); };
 	const unsubscribePi = session.subscribe((e: AgentSessionEvent) => {
 		const ev = e as { type: string; [k: string]: any };
 		if ((ev as { parentToolCallId?: string }).parentToolCallId) return; // 嵌套调用不单独显示
@@ -133,6 +135,7 @@ export function subscribeSession(session: AgentSession, fn: (e: AgentEvent) => v
 	});
 	const unsubscribeNative = subscribeNativeTools(session.sessionId, fn);
 	return () => {
+		active = false;
 		try { unsubscribePi(); } finally { unsubscribeNative(); }
 	};
 }

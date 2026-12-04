@@ -1,4 +1,5 @@
 import "./setup.ts";
+import { ContextRejection, contextRejectionOf, recordContextRejection } from "../src/pi-adapter/context-rejection.ts";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -37,6 +38,7 @@ async function fixture(t: TestContext, opts: { provider?: string; dynamic?: bool
 		assert.ok(response, "Mock 请求次数超过预期");
 		const send = (reply: AssistantMessage) => {
 			const m = { ...reply, provider: model.provider, model: model.id, api: model.api, timestamp: Date.now() };
+			recordContextRejection(m, contextRejectionOf(reply));
 			stream.push({ type: "start", partial: m });
 			if (m.stopReason === "error") stream.push({ type: "error", reason: "error", error: m });
 			else stream.push({ type: "done", reason: "stop", message: m });
@@ -435,4 +437,57 @@ test("CLI 圆环只取当前模型工具 reported，含缓存，不加 Pi 估算
 	assert.equal(contextUsage(f.s).tokens, 500, "保留最近一次有效工具报告");
 	f.s.model!.id = "other";
 	assert.equal(contextUsage(f.s).tokens, null);
+});
+
+test("手动整理同步占位，用户/后台消息等待成功后送达，取消不偷偷续跑", {timeout:15000}, async t => {
+ const { isSessionBusy } = await import("../src/pi-adapter/index.ts");
+ const { sendBgResult } = await import("../src/pi-adapter/bg-shell.ts");
+ for(const cancelled of [false,true]) {
+  const f=await fixture(t,{provider:"ordinary-fixture",defaultSummary:true});await f.seed();
+  let enter!:()=>void, release!:()=>void;
+  const entered=new Promise<void>(r=>{enter=r;});const gate=new Promise<void>(r=>{release=r;});
+  f.faux.setResponses([async()=>{enter();await gate;return f.reply("完整摘要");},...Array.from({length:6},()=>f.reply("收到后续输入"))]);
+  const compact=compactSession(f.s);
+  assert.equal(isSessionBusy(f.s),true,"SDK abort 等待之前即忙");
+  await entered;
+  const sent=promptSession(f.s,"整理期间用户的新要求");
+  const bg=sendBgResult(f.s,"后台结果不可丢");
+  const hidden=triggerHidden(f.s,"lifecycle-hidden","后台通知");
+  const completed=Promise.allSettled([compact,sent,bg,hidden]);
+  assert.equal(f.s.messages.some(m=>JSON.stringify(m).includes("整理期间用户的新要求")),false);
+  const stopping=cancelled ? abortSession(f.s) : undefined;
+  release();
+  await stopping;
+  const results=await completed;
+  assert.equal(isSessionBusy(f.s),false);
+  if(cancelled) assert.equal(results.every(r=>r.status==="rejected"),true);
+  else {
+   assert.equal(results.every(r=>r.status==="fulfilled"),true,JSON.stringify(results));
+   for(const marker of ["整理期间用户的新要求","后台结果不可丢","后台通知"])
+    assert.ok(f.s.messages.some(m=>JSON.stringify(m).includes(marker)),marker);
+  }
+ }
+});
+
+test("普通 API 的 Pi 溢出恢复耗尽后不再由宿主发第二次摘要",async t=>{
+ const f=await fixture(t,{provider:"ordinary-fixture",defaultSummary:true});await f.seed();
+ const before=f.requestedProviders.length;
+ f.faux.setResponses([f.overflow(),f.reply("完整摘要"),f.overflow(),f.reply("不应生成第二份摘要")]);
+ await promptSession(f.s,"只执行一次恢复");
+ assert.equal(f.requestedProviders.length-before,3);
+ assert.equal(f.s.sessionManager.getBranch().filter(e=>e.type==="compaction").length,1);
+});
+
+
+test("CLI 本地超限按结构化资格恢复，不依赖英文提示，恢复后仍只尝试一次",async t=>{
+ for(const recoverable of [true,false]) {
+  const f=await fixture(t,{defaultSummary:true,contextWindow:400_000});await f.seed();
+  const failure={...f.reply("",0),stopReason:"error" as const,errorMessage:"本地容量拒绝，无英文恢复标记"};
+  recordContextRejection(failure,new ContextRejection(failure.errorMessage,recoverable));
+  const before=f.requestedProviders.length;
+  f.faux.setResponses([failure,f.reply("完整摘要"),f.reply("恢复成功")]);
+  await promptSession(f.s,"不要重复已完成操作");
+  assert.equal(f.requestedProviders.length-before,recoverable?3:1);
+  assert.equal(f.s.sessionManager.getBranch().filter(e=>e.type==="compaction").length,recoverable?1:0);
+ }
 });

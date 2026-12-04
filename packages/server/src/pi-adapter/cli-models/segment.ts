@@ -1,3 +1,4 @@
+import { recordContextRejection } from "../context-rejection.ts";
 /**
  * 把 claude 的简单事件（cli-agents/events.ts）拼成 Pi 的一条助理消息和事件流。
  *
@@ -203,12 +204,13 @@ export class SegmentBuilder {
 	}
 
 	/** 出错或被中止。出错前没起好（没发过 start）时直接发 error。 */
-	fail(reason: "error" | "aborted", errorMessage: string): void {
+	fail(reason: "error" | "aborted", errorMessage: string, cause?: unknown): void {
 		if (this.ended) return;
 		this.closeAll();
 		this.ended = true;
 		this.message.stopReason = reason;
 		this.message.errorMessage = errorMessage;
+		recordContextRejection(this.message, cause);
 		this.stream.push({ type: "error", reason, error: this.message });
 		this.stream.end();
 	}

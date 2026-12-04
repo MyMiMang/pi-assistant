@@ -140,6 +140,8 @@
 | `test/fast-mode.test.ts`、`test/cli-models-codex-channel.test.ts` | 合成登录 + 本地 SSE、假 Codex 的真实 Pi 会话，验证 Fast 开关、default 回显、同线程状态缓存、摘要排除及历史保护；目录与 HTTP 能力见 codex-service-http、cli-agents-codex 测试 |
 | `scripts/core-arch-benchmark.sh`、`test/core-arch-benchmark.test.ts` | 复用隔离 Mock、假 CLI 和工作视图专项测试，汇总四阶段回归证据 |
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
+| `test/conversation-lifecycle.test.ts` | 真实运行时并发创建、失败重试及停止/释放中加载失效的临时 Mock 回归 |
+| `pi-adapter/context-rejection.ts` | 本地发送容量拒绝的结构化原因与恢复资格，消息弱引用传递，不靠展示文字决定恢复 |
 | `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；active run 同步占位覆盖 Pi 异步 preflight/准入/恢复忙状态；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `test/prompt-preflight.test.ts`、`test/cache-warming.test.ts` | Pi 1.7 离线回归：发送即忙、preflight 插话 FIFO/撤回与隐藏/后台队列；主/群对话 idle 保活、其他默认 streaming，公开 usage 事件经既有账本落账且不延长空闲寿命 |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox 与完整延迟工具集合（`piaDeferredTools`），并在字符受限渠道提供仅作用于内存的 fresh `tight` 工作视图折叠回调（不改写 JSONL），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |

@@ -1,3 +1,4 @@
+import { ContextRejection } from "../context-rejection.ts";
 import { channelCapabilities } from "../channel-capabilities.ts";
 import { gatewayErrorResult, projectCliTools, resolveGatewayCall } from "./tool-gateway.ts";
 /**
@@ -314,6 +315,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			return { mode: "continuation", chars: inputChars(input), tokens: options?.piaContextSummary ? estimatedSummaryTokens(frame) : estimateContextTokens(frame, model), frame };
 		}
 		const plan = p.choosePlan();
+		if (plan.mode === "fresh") p.tightenFresh();
 		const input = (plan.mode === "fresh" ? p.oversizedFresh() : undefined) ?? p.project(plan).input;
 		const frame = { ...p.payloadFor(plan, input), tools: p.tools };
 		return { mode: plan.mode, chars: inputChars(input), tokens: measure(frame), frame };
@@ -332,10 +334,10 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			const measure = intent?.piaContextSummary ? estimatedSummaryTokens : estimatedPayloadTokens;
 			// User-message transport limits do not apply to MCP/RPC tool replies.
 			if ((userInput && backend.freshInputMaxChars !== undefined && chars > backend.freshInputMaxChars) || (contextTokens ?? measure(framing)) > inputBudget(model, options?.maxTokens)) {
-				// A fresh user input can enter the existing one-shot overflow recovery.
-				// A tool result has already executed: do not turn a blocked return into a retry.
+				// Preserve the legacy display marker for fresh inputs. Structured eligibility
+				// forbids restarting an executed tool turn or an ongoing recovery.
 				const overflow = allowRecovery ? "（context window exceeded）" : "";
-				throw new Error(intent?.piaContextSummary ? SUMMARY_INPUT_TOO_LARGE : recovery ? "历史已整理，本次输入仍超出模型容量，尚未发送。" : `本次发送上下文超出模型容量，尚未发送。${overflow}`);
+				throw new ContextRejection(intent?.piaContextSummary ? SUMMARY_INPUT_TOO_LARGE : recovery ? "历史已整理，本次输入仍超出模型容量，尚未发送。" : `本次发送上下文超出模型容量，尚未发送。${overflow}`, allowRecovery && !intent?.piaContextSummary && !recovery);
 			}
 		};
 		// 同一轮续接也先核对宿主上下文与指纹，避免把结果交给已换工作目录的进程。
@@ -354,7 +356,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 					try {
 						const extra = [...cont.results.values(), ...cont.extras];
 						check([{ type: "text", text: extra.flatMap(m => typeof m.content === "string" ? [m.content] : m.content.flatMap(p => p.type === "text" ? [p.text] : [])).join("\n") }], { messages, systemPrompt, tools }, { allowRecovery: false, userInput: false, contextTokens: intent?.piaContextSummary ? undefined : estimateContextTokens({ messages, systemPrompt, tools }, model) });
-					} catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
+					} catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error), error); }
 				}
 				b.start();
 				watch(existing, options?.signal);
@@ -371,7 +373,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						if (protectContinuation) check(input, frame, { allowRecovery: false, userInput: false });
 					});
 				}
-				catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error)); }
+				catch (error) { kill(key); return b.fail("error", error instanceof Error ? error.message : String(error), error); }
 				await pump(existing, b, model, options, { messages, canRetryFresh: false });
 				return;
 			}
@@ -424,7 +426,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 					plan = { mode: "fresh", reason: `${backend.label} 找不到要续用的会话`, input: freshInput() };
 					continue;
 				}
-				return b.fail("error", msg);
+				return b.fail("error", msg, e);
 			}
 			if (!started) {
 				started = true;

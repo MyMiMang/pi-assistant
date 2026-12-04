@@ -1,4 +1,5 @@
 import "./setup.ts";
+import { contextRejectionOf } from "../src/pi-adapter/context-rejection.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeContext, type Api, type Message, type Model } from "@earendil-works/pi-ai";
@@ -60,6 +61,17 @@ test("字符受限 resume 丢失后 fresh 免费折叠，仍超限保持拦截�
    assert.ok(inputChars(renderFreshInput(history))>60000);
   }
   channel.disposeAll();
+  requests.length=0;
+  const cold=createCliChannel(backend,new SyncStore(null));
+  const predicted=cold.predictFrame(target,normalizeContext({messages:history,tools:[tool]}),options)!;
+  assert.equal(predicted.mode,"fresh");
+  assert.equal(predicted.chars>60000,oversized,"预检与发送都采用同一免费折叠视图");
+  const coldStream=cold.streamSimple(target,normalizeContext({messages:history,tools:[tool]}),options);
+  for await(const _ of coldStream){};
+  await coldStream.result();
+  if(!oversized)assert.deepEqual(requests[0].input,(predicted.frame as {input:unknown}).input);
+  else assert.equal(requests.length,0);
+  cold.disposeAll();
  }
 });
 
@@ -128,7 +140,10 @@ for (const mode of ["ordinary", "summary", "oversized"] as const) test(`CLI cont
   assert.equal(resumes, mode === "ordinary" ? 1 : 0);
   assert.equal(requests.length, 1, "拒绝回填时不重新执行工具");
   if (summary) assert.match(result.errorMessage!, /单次整理请求/);
-  if (mode === "oversized") assert.doesNotMatch(result.errorMessage!, /context window exceeded/);
+  if (mode === "oversized") {
+   assert.doesNotMatch(result.errorMessage!, /context window exceeded/);
+   assert.equal(contextRejectionOf(result)?.recoverable,false,"已在恢复中的回填失败不能再开启恢复");
+  }
   assert.deepEqual(history, snapshot, "预算与 normalizeContext 不改写原历史");
  } finally { channel.disposeAll(); }
 });

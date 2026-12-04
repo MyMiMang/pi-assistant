@@ -33,6 +33,7 @@ import { guardTools } from "./tool-guard.ts";
 import { releaseNativeSessionContext } from "./cli-models/session-context.ts";
 
 import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, hasActiveContextRun, runWithContextRecovery, syncContextOwnership } from "./context-ownership.ts";
+import { pendingCompaction, cancelCompaction } from "./compaction-fallback.ts";
 import { attachContextSendBudget } from "./context-send-budget.ts";
 export { subscribeContextSession as subscribeSession, contextUsage, sessionStats } from "./context-ownership.ts";
 export type { AgentEvent, NativeToolEvent } from "./session-events.ts";
@@ -240,6 +241,8 @@ export { INTERJECTION_PREFIX, isAbortedMessage, lastAssistantError } from "./run
  * 模型能马上读到（而不是等整轮做完才看到，followUp 的旧行为）。
  */
 export function promptSession(session: AgentSession, text: string, images?: { type: "image"; data: string; mimeType: string }[], leading?: string, once = false): Promise<void> {
+	const compacting = !hasActiveContextRun(session) && pendingCompaction(session);
+	if (compacting) return compacting.then(() => promptSession(session, text, images, leading, once));
 	const img = images?.length ? { images } : {};
 	// leading 放在最前面（如 Pi 原生 `/skill:name`），保证 Pi 的 skill 命令展开能命中；插话前缀随后
 	const cmd = leading ? `${leading} ` : "";
@@ -258,7 +261,7 @@ export function clearQueued(s: AgentSession) {
 		/* 旧版 SDK 没有 */
 	}
 }
-export const isSessionBusy = (s: AgentSession) => s.isStreaming || hasActiveContextRun(s);
+export const isSessionBusy = (s: AgentSession) => s.isStreaming || s.isCompacting || !!pendingCompaction(s) || hasActiveContextRun(s);
 /** 手动“整理上下文”：让 Pi 把较早的对话压缩成摘要（Pi 原生 compaction）。 */
 export { compactSession } from "./compaction-fallback.ts";
 
@@ -285,10 +288,10 @@ export function skillCommand(session: AgentSession, skills: SkillInvocationInput
 	if (!s) throw new Error(`技能未加载：${want.name}`);
 	return `/skill:${s.name}`;
 }
-export const abortSession = (s: AgentSession) => (cancelContextRecovery(s), clearQueued(s), s.abort());
+export const abortSession = (s: AgentSession) => (cancelContextRecovery(s), cancelCompaction(s), clearQueued(s), s.abort());
 /** 结束会话：先发 session_shutdown（让 MCP 等扩展关闭子进程/连接），再释放 */
 export async function disposeSession(s: AgentSession) {
-	cancelContextRecovery(s);
+	cancelContextRecovery(s); cancelCompaction(s);
 	try {
 		const runner = s.extensionRunner;
 		if (runner?.hasHandlers("session_shutdown")) await runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -300,6 +303,8 @@ export async function disposeSession(s: AgentSession) {
 /** 往上下文注入一条不显示给用户的信息（例如后台任务结果），在下一轮对话时生效。 */
 /** 发一条模型可见、聊天里不显示的消息并立刻开始一轮（忙时排在当前轮之后） */
 export async function triggerHidden(session: AgentSession, customType: string, text: string) {
+	const compacting = !hasActiveContextRun(session) && pendingCompaction(session);
+	if (compacting) { await compacting; return triggerHidden(session, customType, text); }
 	if (!session.isStreaming && hasActiveContextRun(session)) {
 		session.agent.followUp({ role: "custom", customType, content: text, display: false, timestamp: Date.now() });
 		return;

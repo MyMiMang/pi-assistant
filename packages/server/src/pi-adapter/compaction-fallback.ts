@@ -15,8 +15,15 @@ import { runBlockCompaction } from "./compaction-runner.ts";
 type ModelRef = { provider: string; id: string };
 export type CompactionTrigger = "preflight" | "overflow" | "manual";
 export class CompactionCardError extends Error {}
-type ManualCompaction = { error?: string; handled?: boolean; operationId?: string; trigger?: CompactionTrigger };
+type ManualCompaction = { cancelled?: boolean; error?: string; handled?: boolean; operationId?: string; trigger?: CompactionTrigger };
 const manual = new Map<string, ManualCompaction>();
+const pending = new WeakMap<AgentSession, Promise<{ tokensBefore: number; summary: string }>>();
+export const pendingCompaction = (s: AgentSession) => pending.get(s);
+export function cancelCompaction(s: AgentSession) {
+	const slot = manual.get(s.sessionId);
+	if (slot) slot.cancelled = true;
+	s.abortCompaction();
+}
 const managed = new WeakSet<object>();
 export const resetManagedCompaction = (s: AgentSession) => managed.delete(s.sessionManager);
 export const isManagedCompaction = (s: AgentSession) => managed.has(s.sessionManager);
@@ -88,6 +95,7 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			trigger: slot?.trigger ?? (event.reason === "threshold" ? "preflight" : event.reason ?? "manual"),
 			focus: event.customInstructions?.trim() || undefined };
 		try {
+			if (slot?.cancelled) throw new Error("整理已取消");
 			if (!model) throw new Error("没有可用的整理模型。");
 			const selectedRoute = route(model);
 			const selection = options.selection?.();
@@ -169,7 +177,14 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 	});
 };
 
-export async function compactSession(s: AgentSession, instructions?: string, operationId?: string, options?: { trigger: CompactionTrigger }) {
+export function compactSession(s: AgentSession, instructions?: string, operationId?: string, options?: { trigger: CompactionTrigger }) {
+	if (pending.has(s)) return Promise.reject(new Error("此对话正在整理。"));
+	const operation = performCompaction(s, instructions, operationId, options);
+	pending.set(s, operation);
+	void operation.finally(() => { if (pending.get(s) === operation) pending.delete(s); }).catch(() => {});
+	return operation;
+}
+async function performCompaction(s: AgentSession, instructions?: string, operationId?: string, options?: { trigger: CompactionTrigger }) {
 	if (manual.has(s.sessionId)) throw new Error("此对话正在整理。");
 	const slot: ManualCompaction = { operationId, trigger: options?.trigger };
 	manual.set(s.sessionId, slot);

@@ -1,3 +1,4 @@
+import { contextRejectionOf } from "./context-rejection.ts";
 import { estimateContextTokens } from "./budget-meter.ts";
 /** 编程工具拥有上下文；Pi 只在明确溢出时整理一次，并继续已有输入。 */
 import { calculateContextTokens, convertToLlm, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -15,7 +16,7 @@ export const contextOwnershipExtension = (settingsManager: SettingsManager): Ext
 	pi.on("model_select", (event) => { settingsManager.setCompactionEnabled(!cliOwnsContext(event.model)); });
 };
 
-import { admitTurn, type AdmissionInput } from "./preflight-admission.ts";
+import { admitTurn, turnOverBudget, type AdmissionInput } from "./preflight-admission.ts";
 
 type Run = { cancelled: boolean; recovering?: boolean; settled?: Extract<AgentEvent, { type: "settled" }> };
 const runs = new WeakMap<AgentSession, Run>();
@@ -89,7 +90,7 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		if (!admitted) return;
 		await submit();
 		const last = s.messages.at(-1);
-		if (once || run.cancelled || run.settled?.aborted || !s.model || !channelCapabilities(s.model).supportsSummary || s.model !== model || last?.role !== "assistant" || last.provider !== model?.provider || last.model !== model.id || last.stopReason !== "error" || !explicitContextOverflow(last)) return;
+		if (!cliOwnsContext(model) || once || run.cancelled || run.settled?.aborted || !s.model || !channelCapabilities(s.model).supportsSummary || s.model !== model || last?.role !== "assistant" || last.provider !== model?.provider || last.model !== model.id || last.stopReason !== "error" || !(contextRejectionOf(last)?.recoverable ?? explicitContextOverflow(last))) return;
 		// 明确溢出的请求没有正文或工具调用才可安全重试。已发生的步骤保留，不重放。
 		if (last.content.some((b) => b.type === "toolCall" || (b.type === "text" && b.text.trim()) || (b.type === "thinking" && b.thinking.trim()))) return;
 		const failed = s.sessionManager.getBranch().findLast(e => e.type === "message" && (e.message === last ||
@@ -102,12 +103,15 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		catch (error) { if (error instanceof CompactionCardError) return; throw error; }
 		if (run.cancelled || s.model !== model) return;
 		run.recovering = true;
+		outcome = "handed_off";
+		const content = "（系统通知）上下文已整理。请继续完成上文尚未回答的用户请求；已完成的步骤不要重做，状态不明的操作先核实。";
+		if (turnOverBudget(s, { text: content, customType: "cli-context-recovery" })) throw new Error("历史已整理，恢复请求仍超出当前渠道容量，尚未发送。");
 		await s.sendCustomMessage({
-			customType: "cli-context-recovery",
-			content: "（系统通知）上下文已整理。请继续完成上文尚未回答的用户请求；已完成的步骤不要重做，状态不明的操作先核实。",
+			customType: "cli-context-recovery", content,
 			display: false,
 		}, { triggerTurn: true });
-		if (!run.cancelled && s.model === model) outcome = "recovered";
+		const final = s.messages.at(-1);
+		if (!run.cancelled && s.model === model && final?.role === "assistant" && final.stopReason !== "error" && final.stopReason !== "aborted") outcome = "recovered";
 	} finally {
 		offEntry();
 		runs.delete(s); // 最终 settled 的监听器必须已经能读到空闲状态。

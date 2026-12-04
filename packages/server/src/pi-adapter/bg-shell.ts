@@ -9,6 +9,7 @@
  */
 import { createBashToolDefinition, createLocalBashOperations, type AgentSession, type BashOperations, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { pendingCompaction } from "./compaction-fallback.ts";
 import { hasActiveContextRun, runWithContextRecovery } from "./context-ownership.ts";
 import { BgDetached, type BgOwner, bgLimits, getJob, jobLine, killJob, killOwner, listJobs, tailOf, waitJob, withBackground } from "../bg-jobs.ts";
 
@@ -84,7 +85,9 @@ export function bgJobsExtension(owner: BgOwner) {
 }
 
 /** 把一段模型可见（聊天里不显示）的文字送进会话：这一轮还在跑就 steer，已空闲就开新一轮 */
-export async function sendBgResult(session: AgentSession, content: string) {
+export async function sendBgResult(session: AgentSession, content: string): Promise<void> {
+	const compacting = !hasActiveContextRun(session) && pendingCompaction(session);
+	if (compacting) { await compacting; return sendBgResult(session, content); }
 	if (!session.isStreaming && hasActiveContextRun(session)) {
 		session.agent.steer({ role: "custom", customType: BG_CUSTOM_TYPE, content, display: false, timestamp: Date.now() });
 		return;

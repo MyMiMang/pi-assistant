@@ -49,6 +49,7 @@ export class AgentRuntime {
 	private unsub: (() => void) | null = null;
 	private creating: Promise<AgentSession | null> | null = null;
 	private ensuring = 0;
+	private sessionRevision = 0;
 	private preparing = 0;
 	private delegated = false;
 	lastActiveAt = Date.now();
@@ -61,7 +62,6 @@ export class AgentRuntime {
 		readonly conversationId: string,
 	) {}
 
-	/** 这个助理的思考强度（已按当前模型收敛到支持的档位） */
 	thinkingFor(a: AgentRow) {
 		const m = this.modelFor(a);
 		const legacy = this.legacyAgyFor(a);
@@ -145,7 +145,6 @@ export class AgentRuntime {
 		return cliModelError(getAgent(this.id)?.model_provider) ?? "还没有可用的模型。请先在「设置 → 模型」里登录一个模型服务并选择默认模型。";
 	}
 
-	/** 取（必要时重建）会话；服务重启中断的后台命令在助理下次开口前告诉它一次 */
 	async ensure(): Promise<AgentSession | null> {
 		this.touch();
 		this.ensuring++;
@@ -174,15 +173,24 @@ export class AgentRuntime {
 		}
 	}
 
-	private async ensureSession(): Promise<AgentSession | null> {
+	private ensureSession(): Promise<AgentSession | null> {
 		if (this.creating) return this.creating;
+		const revision = this.sessionRevision;
+		const pending = Promise.resolve().then(() => this.loadSession(revision));
+		this.creating = pending;
+		void pending.finally(() => { if (this.creating === pending) this.creating = null; }).catch(() => {});
+		return pending;
+	}
+
+	private async loadSession(revision: number): Promise<AgentSession | null> {
 		const a = getAgent(this.id)!;
 		const model = await this.resolveModel(a).catch(e => {
 			if (cliServiceFor(a.model_provider)) return null;
 			throw e;
 		});
-		if (!model) return null;
+		if (!model || revision !== this.sessionRevision) return null;
 		const ds = await desktopStatus(this.id).catch(() => null);
+		if (revision !== this.sessionRevision) return null;
 		const desk = ds?.state === "running" ? "on" : ds?.available ? "off" : "none";
 		const thinking = this.thinkingFor(a);
 		// 模型 / 思考强度不在 key 里：用 session.setModel / setThinkingLevel 原地切换，不重建会话
@@ -195,75 +203,77 @@ export class AgentRuntime {
 				await applyModelSettings(s, models, model, thinking).catch((e) => console.warn(`[model] ${e instanceof Error ? e.message : e}`));
 				if (!isSessionBusy(s)) this.setSendThinking(s, a);
 			}
-			return this.session;
+			return revision === this.sessionRevision ? this.session : null;
 		}
 		if (this.session && isSessionBusy(this.session)) return this.session; // 运行中先不切换
-		this.creating = (async () => {
-			this.detachSession();
-			this.pendingUserEntries.length = 0;
-			const sessionFile = getConversation(this.conversationId)?.session_file;
-			const effectiveFile = sessionFile ? await trimOversizedSessionFile(sessionFile).catch(() => sessionFile) : sessionFile;
-			if (effectiveFile && effectiveFile !== sessionFile) setConversationSession(this.conversationId, effectiveFile);
-			const session = await createAgentSession(a, {
-				sessionDir: "sessions",
-				sessionFile: effectiveFile,
-				// 从消息另开、且分支点在首条消息之前：新会话只记父关系，等首条消息落盘（官方 newSession({ parentSession }) 语义）
-				parentSession: conversationForkParent(this.conversationId),
-				model,
-				thinking,
-				rules: room?.rules ?? chatRules,
-				conversationId: this.conversationId,
-				taskId: null,
-				ext: { allowSpawn: true, actor: room ? "group" : this.conversationId === hiddenConversation(this.id) ? "background" : "main" },
-			});
-			// 请求级 Fast：每次请求重新读这个助理的开关（公开 hook，不重建会话；与 thinking / 模型无关）
-			const fast = attachFastMode(session, () => agentFast(this.id));
-			const intent = attachSendIntent(session, (m) => {
-				const p = scopedProtocol(m.api) && customProviders?.list().find((p) => p.id === m.provider);
-				if (!p) return;
-				const row = p.models.find((x) => x.id === m.id && effectiveApi(p, x) === m.api && cleanEndpoint(effectiveBaseUrl(p, x)) === cleanEndpoint(m.baseUrl));
-				return row ? effectiveRelayModel(p, row).effectiveCapability ?? {} : {};
-			}, (m) => {
-				const current = models.getModel(m.provider, m.id);
-				return !!current && current.api === m.api && cleanEndpoint(current.baseUrl) === cleanEndpoint(m.baseUrl);
-			});
-			this.setSendThinking(session, a);
-			const file = sessionFileOf(session);
-			if (file && file !== getConversation(this.conversationId)?.session_file) setConversationSession(this.conversationId, file);
-			const unUser = subscribeSession(session, (e) => {
-				if (e.type === "user_start") this.allowEmptyNudge = false;
-				if (e.type !== "user_start" || !e.text.startsWith(INTERJECTION_PREFIX) || /（(?:子代理|帮手)事件 /.test(e.text)) return;
-				const mid = this.steering.shift();
-				if (mid) (this.steerInputs.delete(mid), updateMessage(mid, { meta: { delivery: "delivered", deliveredAt: Date.now() } }));
-			});
-			const unBind = bindSession(session, this.id, this.conversationId, null, (aborted) => {
-				if (isSessionBusy(session)) return;
-				onReceiptTargetSettled(this.id, this.conversationId, aborted);
-				this.touch();
-				this.delegated = false;
-				intent.settled();
-				this.dropSteering(aborted ? "stopped" : "delivered");
-				settleAgent(this.id);
-				if (aborted) cancelAdvances(this.id, this.conversationId);
-				else drainAdvances(this.id, this.conversationId);
-				for (const w of [...this.waiters]) w(aborted);
-			}, undefined, this.pendingUserEntries, fast, () => this.allowEmptyNudge);
-			this.unsub = () => (unUser(), unBind());
-			this.session = session;
-			this.modelKey = key;
-			return session;
-		})();
-		try {
-			return await this.creating;
-		} finally {
-			this.creating = null;
-		}
+		await this.clearSession();
+		if (revision !== this.sessionRevision) return null;
+		this.pendingUserEntries.length = 0;
+		const sessionFile = getConversation(this.conversationId)?.session_file;
+		const effectiveFile = sessionFile ? await trimOversizedSessionFile(sessionFile).catch(() => sessionFile) : sessionFile;
+		if (revision !== this.sessionRevision) return null;
+		const session = await createAgentSession(a, {
+			sessionDir: "sessions",
+			sessionFile: effectiveFile,
+			// 从消息另开、且分支点在首条消息之前：新会话只记父关系，等首条消息落盘（官方 newSession({ parentSession }) 语义）
+			parentSession: conversationForkParent(this.conversationId),
+			model,
+			thinking,
+			rules: room?.rules ?? chatRules,
+			conversationId: this.conversationId,
+			taskId: null,
+			ext: { allowSpawn: true, actor: room ? "group" : this.conversationId === hiddenConversation(this.id) ? "background" : "main" },
+		});
+		if (revision !== this.sessionRevision) { await disposeSession(session); return null; }
+		// 请求级 Fast：每次请求重新读这个助理的开关（公开 hook，不重建会话；与 thinking / 模型无关）
+		const fast = attachFastMode(session, () => agentFast(this.id));
+		const intent = attachSendIntent(session, (m) => {
+			const p = scopedProtocol(m.api) && customProviders?.list().find((p) => p.id === m.provider);
+			if (!p) return;
+			const row = p.models.find((x) => x.id === m.id && effectiveApi(p, x) === m.api && cleanEndpoint(effectiveBaseUrl(p, x)) === cleanEndpoint(m.baseUrl));
+			return row ? effectiveRelayModel(p, row).effectiveCapability ?? {} : {};
+		}, (m) => {
+			const current = models.getModel(m.provider, m.id);
+			return !!current && current.api === m.api && cleanEndpoint(current.baseUrl) === cleanEndpoint(m.baseUrl);
+		});
+		this.setSendThinking(session, a);
+		const file = sessionFileOf(session);
+		if (file && file !== getConversation(this.conversationId)?.session_file) setConversationSession(this.conversationId, file);
+		const unUser = subscribeSession(session, (e) => {
+			if (this.session !== session) return;
+			if (e.type === "assistant_start" || e.type === "compaction_start") setAgentStatus(this.id, "running");
+			if (e.type === "user_start") this.allowEmptyNudge = false;
+			if (e.type !== "user_start" || !e.text.startsWith(INTERJECTION_PREFIX) || /（(?:子代理|帮手)事件 /.test(e.text)) return;
+			const mid = this.steering.shift();
+			if (mid) (this.steerInputs.delete(mid), updateMessage(mid, { meta: { delivery: "delivered", deliveredAt: Date.now() } }));
+		});
+		const unBind = bindSession(session, this.id, this.conversationId, null, (aborted) => {
+			if (this.session !== session || isSessionBusy(session)) return;
+			onReceiptTargetSettled(this.id, this.conversationId, aborted);
+			this.touch();
+			this.delegated = false;
+			intent.settled();
+			this.dropSteering(aborted ? "stopped" : "delivered");
+			settleAgent(this.id);
+			if (aborted) cancelAdvances(this.id, this.conversationId);
+			else drainAdvances(this.id, this.conversationId);
+			for (const w of [...this.waiters]) w(aborted);
+		}, undefined, this.pendingUserEntries, fast, () => this.allowEmptyNudge);
+		this.unsub = () => (unUser(), unBind());
+		this.session = session;
+		this.modelKey = key;
+		return session;
 	}
 
 	/** 把附件整理成模型输入（看图模型收到图片本身；文档附上文字摘录） */
 	private async withAttachments(s: AgentSession, text: string, files?: AttachmentInput[], onUnsent?: () => void) {
 		this.preparing++;
-		try { return await this.prepareInput(s, text, files, onUnsent); }
+		const revision = this.sessionRevision;
+		try {
+			const input = await this.prepareInput(s, text, files, onUnsent);
+			if (revision !== this.sessionRevision || s !== this.session) { input.cancel?.(); throw new Error("会话已停止或替换，本次未发送。"); }
+			return input;
+		}
 		finally { this.preparing--; this.touch(); }
 	}
 
@@ -299,11 +309,7 @@ export class AgentRuntime {
 		for (const mid of ids) updateMessage(mid, { meta: { delivery: state } });
 	}
 
-	/**
-	 * 发一条用户消息。助理空闲：开始新一轮。
-	 * 正在工作：整条是停止词 → 立刻全部停下；否则作为插话在下一个工具边界送达（Pi steer），
-	 * 消息上标 delivery = queued → delivered，界面显示“已送达正在进行的任务”。
-	 */
+	/** 空闲开始新轮；忙时停止词中止，其余消息走 steer 并映射送达状态。 */
 	async send(text: string, files?: AttachmentInput[], opts: { messageId?: string; quote?: string; skills?: SkillInvocationInput[]; delegated?: boolean } = {}): Promise<"started" | "steered" | "stopped" | "none"> {
 		this.touch();
 		if ((this.busy || listSubagents(this.id).some((r) => isLiveSubagent(r.status))) && !files?.length && isStopCommand(text)) {
@@ -377,6 +383,7 @@ export class AgentRuntime {
 		else if (opts.delegated) this.delegated = true;
 		promptSession(s, input.text, input.images, skillCmd, input.once).catch((e: unknown) => {
 			if ("cancel" in input) input.cancel?.();
+			if (this.session !== s) return;
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "failed" } });
 			if (opts.messageId) {
 				this.steering = this.steering.filter((x) => x !== opts.messageId);
@@ -423,10 +430,7 @@ export class AgentRuntime {
 	}
 
 	private waiters = new Set<(aborted: boolean) => void>();
-	/**
-	 * 群聊回合：发一条（模型可见的）消息，等这一轮彻底结束。
-	 * 返回是否被中止、出错信息、本轮最后的回复文字、用掉的 token。
-	 */
+	/** 群聊发送并等待结算，返回中止、错误、回复与本轮用量。 */
 	async turn(text: string, files?: AttachmentInput[], opts: { onToolStep?: (done: number) => void } = {}): Promise<{ ok: boolean; aborted: boolean; error?: string; text: string; tokens: number }> {
 		this.touch();
 		const selectionError = this.selectionGuard(files);
@@ -478,6 +482,7 @@ export class AgentRuntime {
 
 	/** 停止：清掉没送达的插话，拒绝等待中的审批，中止模型请求和正在跑的工具（命令子进程、电脑操作随 abort 信号结束） */
 	async abort(opts: { scope?: "agent" | "conversation" } = {}) {
+		this.sessionRevision++;
 		if (!this.busy) onReceiptTargetSettled(this.id, this.conversationId, true);
 		// 先同步失效推进队列与在飞回调，不能等模型abort异步完成再取消。
 		cancelAdvances(this.id, this.conversationId);
@@ -495,10 +500,14 @@ export class AgentRuntime {
 	}
 
 	get busy() {
-		return !!this.session && isSessionBusy(this.session);
+		return !!this.creating || this.ensuring > 0 || this.preparing > 0 || (!!this.session && isSessionBusy(this.session));
 	}
 
 	detachSession(logTag?: string): Promise<void> {
+		this.sessionRevision++;
+		return this.clearSession(logTag);
+	}
+	private clearSession(logTag?: string): Promise<void> {
 		const s = this.session;
 		this.unsub?.(); this.unsub = null; this.session = null; this.modelKey = "";
 		return s ? disposeSession(s).catch((e) => { if (logTag) console.warn(logTag, e); }) : Promise.resolve();
@@ -516,8 +525,9 @@ export class AgentRuntime {
 		if (!s) throw new Error("还没有可用的模型");
 		if (isSessionBusy(s)) throw new Error("助理正在工作，等这一轮结束再整理");
 		const focus = typeof instructions === "string" ? instructions.trim() : "";
+		setAgentStatus(this.id, "running");
 		try { return await compactSession(s, focus || undefined, operationId); }
-		finally { this.touch(); }
+		finally { this.touch(); settleAgent(this.id); }
 	}
 
 	/** 让助理在后台接着做一轮（指令对模型可见，聊天里不显示）。返回 false 表示这一轮没能触发（无会话/模型或 Pi 报错）——
