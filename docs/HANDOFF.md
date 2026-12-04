@@ -2,7 +2,12 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
-- 最新已发布 [beta.104](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.104)（`ee573ad0`）：
+- 最新已发布 [beta.105](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.105)（`a2b7d978`）：
+  1. **通用跨助理自动回执**（`a5e86371`）：支持任意跨助理发送带 `receipt` 自动隐藏回执，内置自循环与递归 DAG 防环、后台/帮手/等待/下游防提前结算、幂等去重、退避重试与重启恢复（不含固定人设）；
+  2. **聊天记录多词组合搜索与结果高亮 + 基础记忆 LIKE 转义**（`message-search.ts`、`ChatHistorySearch.tsx`、`search-highlight.ts`、`memory/basic.ts`）：支持半角/全角空白多词 AND 搜索、紧凑摘要窗口与防 XSS `<mark>` 高亮，修复基础记忆 `%`/`_`/`\` 通配符误匹配；
+  3. **服务端长时运行内存隐患体检修复**（12 处常驻缓存/定时器/WS/群聊/会话释放有界闭环，`memory-bounds.test.ts` 覆盖）。
+  本地 Node 24 隔离全量验收：2,350 项服务端测试（2,339 通过 / 11 跳过 / 0 失败）、170 项前端单测与 3 组聊天搜索浏览器 E2E 全绿；同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47344380919)（6/6）、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/47344380818)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47349859570) 一次性全绿，13 项公开资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。跨助理自动回执真实付费模型/真崩溃端到端、Safari/WKWebView 真机高亮与 24h+ 生产长时挂机内存曲线待实机观察，未触碰用户运行中 App。
+- 上一已发布 [beta.104](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.104)（`ee573ad0`）：
   1. **桌面 Pi 连接另一台 Mac**（`b1b4d2dc`）：复用 `d7381ff6` 独立配对/签名校验、Mac & Windows 桌面壳安全存储与前端左上角切换/邀请/批准界面，适配新版全屏设置与侧栏文件夹折叠并修稳关闭弹窗还焦（连续 5/5 浏览器回归通过）；
   2. **高级记忆（Hindsight）接入层 4 处硬伤校准**（`57e7c669`）：启用 `preferObservations: true` / `minScores: { semantic: 0.35 }` 并保留真实 `scores.final` 跨库排序、账本待同步保鲜与常规低权补位、心智模型全局总结受保护配额、默认项目事实收敛至 `agent`（52 项记忆专项全绿）。
   本地整合 170 项前端单测、桌面互访跨端单测、两条沙盒线路回归与 5/5 UI 回归全绿；同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47273784504)（6/6）、Secrets、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47277717069)（第 2 次尝试全绿，第 1 次仅 macOS-arm64 `hdiutil verify` 瞬时抖动）全通过，13 项公开资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实两台电脑跨网异地配对（Mac→Mac、Windows→Mac）与真实 Hindsight 大模型抽取待用户升级后实测，未触碰用户运行中 App。
@@ -11,7 +16,6 @@
 - 上一已发布 [beta.101](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.101)（`c43d4761`）：修复 Codex/Gemini 多图回传被误估成超大文本而拦截发送；后台命令结束唤醒空闲助理前补走上下文准入，失败时落系统错误并恢复空闲；上下文超限提示改为先引导点上下文圆环整理。本地 `npm run check` 2,289 通过 / 11 跳过 / 0 失败，同提交 CI（wsl-windows 一次云端卡死后单项重跑通过）、Secrets、五平台构建与安装冒烟全绿；13 项资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验。真实 Codex 多图真机与真实账号升级未验证，未触碰用户运行中 App。
 - 上一已发布 [beta.100](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.100)（`9d288345`）：上下文与记忆重构 v2（阶段 1–4 按需归档/工具网关/分块续跑整理/分类记忆）、Antigravity 多账号平铺管理与免费轻瘦身交接/多账号句柄隔离、右侧栏浏览器前后端提速与导航稳态修复、Hindsight 删除 404 队列解阻、前端中文输入法/弹窗焦点锁/重页按需加载优化及助理电脑镜像 `0.1.5`（内置 CUA `0.70.7`）。本地 `npm run check` 2,286 通过 / 11 跳过 / 0 失败，同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47048510794)、Secrets、[五平台构建及安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47054229252) 全绿，13 项公开资产、6 项更新签名、Linux SHA256 与公开 `latest.json` 已核验；真实账号升级、真实模型/反重力双号/Hindsight 尚未真机验证，未触碰用户运行中 App。
 - 上一已发布基线 [beta.99](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.99)（`487f2766`）：通用 CLI 区分用户输入与 MCP/RPC 回填，等待历史有界分页；长工具轮整理尾巴自适应防死锁，并含升级后孤儿 Cua 守护回收、高级记忆包哈希安装判定与助理电脑后台静默拉齐。发布期间遇到重复草稿，已归档保留未覆写标签。
-- 已合入主分支（beta.105 候选，待发布）：1）**通用跨助理自动回执**（`a5e86371`，`agent-receipts.ts`、`routes/agent-receipts.ts`），支持任意跨助理消息带 `receipt` 自动隐藏回执，含 DAG 防环、防提前结算、退避重试与重启恢复（不含固定人设）；2）**聊天记录多词组合搜索与安全高亮**（`message-search.ts`、`ChatHistorySearch.tsx`、`search-highlight.ts`）及基础记忆 LIKE 通配符转义；3）**服务端长时内存体检修复**（12 处常驻 Map/定时器/WS/群聊/会话释放有界闭环，`memory-bounds.test.ts` 覆盖）。
 - 现有基线包含 beta.91 的底层架构重构阶段 1–4、全屏设置、Antigravity 多账号额度与群聊附件修复；设计见决策 [0036](decisions/0036-portable-working-context.md)–[0039](decisions/0039-claude-warm-fullscreen-and-agy-quota.md)。
 - 隔离基准复跑：在仓库根目录用 Node 24 执行 `bash scripts/core-arch-benchmark.sh`。证据在 `artifacts/stage4/`，仅用于本地回归，不代表真实服务的缓存命中、计费或性能。
 
