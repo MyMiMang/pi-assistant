@@ -412,7 +412,7 @@ export function AgentEditor({ agent, folderId, onDone, onCancel, submitLabel, sh
 	if (profile)
 		return (
 			<div className="pa-profile" data-testid="agent-profile">
-				<div className="pa-profile-body space-y-4">{body}</div>
+				<div className="pa-profile-body scrollbar-thin space-y-4">{body}</div>
 				{footer}
 			</div>
 		);

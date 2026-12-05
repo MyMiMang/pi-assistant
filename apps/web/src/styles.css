@@ -40,14 +40,49 @@
   --font-mono: var(--mono, ui-monospace, Menlo, monospace);
 }
 
-.dark { color-scheme: dark; }
 :root { color-scheme: light; }
+:root.dark, .dark { color-scheme: dark; }
 .prose { --tw-prose-body: var(--fg); --tw-prose-headings: var(--fg); --tw-prose-bold: var(--fg); --tw-prose-links: var(--acc); --tw-prose-code: var(--fg); --tw-prose-quotes: var(--mut); --tw-prose-bullets: var(--mut2); --tw-prose-counters: var(--mut2); --tw-prose-hr: var(--line); --tw-prose-th-borders: var(--line); --tw-prose-td-borders: var(--line); font-size: inherit; line-height: inherit; }
 .prose pre { @apply rounded-lg text-[13px] leading-relaxed; background: #0d1117 !important; }
 .prose code:not(pre code) { border-radius: 5px; background: var(--hover); padding: 1px 5px; font-size: .86em; }
 .prose code::before, .prose code::after { content: none; }
 .prose :where(table) { @apply text-sm; }
-.scrollbar-thin { scrollbar-width: thin; }
+.scrollbar-thin {
+  --pa-sb-thumb: color-mix(in srgb, var(--fg) 26%, transparent);
+  --pa-sb-thumb-hover: color-mix(in srgb, var(--fg) 42%, transparent);
+  --pa-sb-track: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pa-sb-thumb) var(--pa-sb-track);
+}
+@supports not (scrollbar-color: auto) {
+  .scrollbar-thin { scrollbar-width: auto; }
+  .scrollbar-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+  .scrollbar-thin::-webkit-scrollbar-track, .scrollbar-thin::-webkit-scrollbar-corner { background: var(--pa-sb-track); }
+  .scrollbar-thin::-webkit-scrollbar-thumb { border-radius: 999px; border: 2px solid transparent; background-clip: content-box; background-color: var(--pa-sb-thumb); }
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover { background-color: var(--pa-sb-thumb-hover); }
+}
+@media (min-width: 640px) {
+  .pa-sm-scrollbar-thin {
+    --pa-sb-thumb: color-mix(in srgb, var(--fg) 26%, transparent);
+    --pa-sb-thumb-hover: color-mix(in srgb, var(--fg) 42%, transparent);
+    --pa-sb-track: transparent;
+    scrollbar-width: thin;
+    scrollbar-color: var(--pa-sb-thumb) var(--pa-sb-track);
+  }
+  @supports not (scrollbar-color: auto) {
+    .pa-sm-scrollbar-thin { scrollbar-width: auto; }
+    .pa-sm-scrollbar-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+    .pa-sm-scrollbar-thin::-webkit-scrollbar-track, .pa-sm-scrollbar-thin::-webkit-scrollbar-corner { background: var(--pa-sb-track); }
+    .pa-sm-scrollbar-thin::-webkit-scrollbar-thumb { border-radius: 999px; border: 2px solid transparent; background-clip: content-box; background-color: var(--pa-sb-thumb); }
+    .pa-sm-scrollbar-thin::-webkit-scrollbar-thumb:hover { background-color: var(--pa-sb-thumb-hover); }
+  }
+}
+@media (prefers-contrast: more) {
+  .scrollbar-thin, .pa-sm-scrollbar-thin {
+    --pa-sb-thumb: color-mix(in srgb, var(--fg) 72%, transparent);
+    --pa-sb-thumb-hover: var(--fg);
+  }
+}
 .safe-bottom { padding-bottom: max(env(safe-area-inset-bottom), 0.5rem); }
 .safe-top { padding-top: env(safe-area-inset-top); }
 

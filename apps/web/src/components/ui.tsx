@@ -93,7 +93,7 @@ export function Modal({ open, onClose, title, children, wide, fixed, testId, ari
 						</Button>
 					</div>
 				)}
-				<div className={cx("min-h-0 flex-1 overscroll-contain", fixed ? "overflow-hidden" : "overflow-y-auto")}>{children}</div>
+				<div className={cx("min-h-0 flex-1 overscroll-contain", fixed ? "overflow-hidden" : "scrollbar-thin overflow-y-auto")}>{children}</div>
 			</div>
 		</div>,
 		document.body,

@@ -99,7 +99,7 @@ export function SidePanelDock({ docked, width }: { docked: boolean; width: numbe
 			<div className="pa-workspace-content" data-testid="workspace-content">
 				{keys.map((key) => {
 					const entry = entries[key];
-					return <section key={key} hidden={active !== key} className={`pa-workspace-instance ${entry.fixed ? "fixed-content" : "scroll-content"}`} data-workspace-key={key} data-testid={entry.testId} data-docked={!full ? "1" : undefined} role="tabpanel" aria-label={entry.title}>{entry.content}</section>;
+					return <section key={key} hidden={active !== key} className={`pa-workspace-instance ${entry.fixed ? "fixed-content" : "scroll-content scrollbar-thin"}`} data-workspace-key={key} data-testid={entry.testId} data-docked={!full ? "1" : undefined} role="tabpanel" aria-label={entry.title}>{entry.content}</section>;
 				})}
 			</div>
 		</aside>

@@ -71,7 +71,7 @@ function InfoPane({ agentId, request }: { agentId: string; request: { tab: Detai
 	if (!agent) return null;
 	return (
 		<div className="pa-info flex h-full flex-col" data-agent-id={agentId}>
-			<header className="pa-info-head">
+			<header className="pa-info-head scrollbar-thin">
 				<div className="pa-info-identity" data-testid="agent-info-heading">
 					<Avatar agentId={agent.id} text={agent.avatar} color={agent.color} size={64} running={agent.status === "running"} testId="agent-info-avatar" />
 					<h2 className="pa-info-name">{agent.name}</h2>
@@ -236,7 +236,7 @@ function Files({ agentId }: { agentId: string }) {
 						{more && (
 							<details className="pa-info-details" data-testid={`agent-files-${g.key}-more`}>
 								<summary>全部 {items.length} 个<small>其余 {items.length - Math.min(images.length, SHOWN_IMAGES) - Math.min(docs.length, SHOWN_DOCS)} 个</small></summary>
-								<div className="pa-info-details-body max-h-96 overflow-y-auto">
+								<div className="pa-info-details-body scrollbar-thin max-h-96 overflow-y-auto">
 									{imageGrid(images.slice(SHOWN_IMAGES))}
 									{docs.slice(SHOWN_DOCS).map(docRow)}
 								</div>

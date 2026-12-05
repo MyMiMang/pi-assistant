@@ -157,7 +157,7 @@ function SearchResults({ path, conversationId, q, jump }: { path: string; conver
 	const count = page.items.length;
 	return (
 		<>
-			{count > 0 && <ul className="max-h-[min(48dvh,28rem)] divide-y divide-line overflow-y-auto overscroll-contain" aria-label="聊天记录搜索结果">
+			{count > 0 && <ul className="scrollbar-thin max-h-[min(48dvh,28rem)] divide-y divide-line overflow-y-auto overscroll-contain" aria-label="聊天记录搜索结果">
 				{page.items.map((item) => {
 					const date = new Date(item.createdAt);
 					const ts = date.getTime();

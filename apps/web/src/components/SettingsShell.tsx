@@ -111,7 +111,7 @@ export function SettingsShell({
 				<nav
 					data-testid="settings-nav"
 					aria-label={t("设置")}
-					className="flex shrink-0 gap-1 overflow-x-auto px-2 pb-2 [scrollbar-width:none] sm:min-h-0 sm:flex-1 sm:flex-col sm:gap-0.5 sm:overflow-x-visible sm:overflow-y-auto sm:px-2.5 sm:pb-4 sm:[scrollbar-gutter:stable]"
+					className="pa-sm-scrollbar-thin flex shrink-0 gap-1 overflow-x-auto px-2 pb-2 [scrollbar-width:none] sm:min-h-0 sm:flex-1 sm:flex-col sm:gap-0.5 sm:overflow-x-visible sm:overflow-y-auto sm:px-2.5 sm:pb-4 sm:[scrollbar-gutter:stable]"
 				>
 					{SETTINGS_GROUPS.map((g) => (
 						<Fragment key={g.title}>
@@ -147,7 +147,7 @@ export function SettingsShell({
 			<div
 				key={activeKey}
 				data-testid="settings-content"
-				className="pa-settings-main min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-bg [scrollbar-gutter:stable]"
+				className="pa-settings-main scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-bg [scrollbar-gutter:stable]"
 			>
 				<div className="safe-bottom mx-auto w-full max-w-[980px] px-4 py-5 sm:px-10 sm:py-8">
 					{currentItem && (

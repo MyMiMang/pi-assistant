@@ -326,7 +326,7 @@ export function ThinkingButton({ testid, levels, current, effective, invalidSett
 				createPortal(
 					<div ref={menuRef} style={style} className="pa-pop pa-think-pop flex flex-col rounded-xl border border-line bg-card p-3 shadow-lg" data-testid={`${testid}-menu`}>
 						{/* 小屏（≤640 走底部弹窗）时自身可滚动，弹层不被裁 */}
-						<div className="min-h-0 flex-1 overflow-y-auto">
+						<div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
 							{pending ? (
 								<div className="pa-think flex flex-col gap-2" data-testid={`${testid}-model-state`}>
 									<div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-mut uppercase"><Brain size={12} /> 思考强度</div>
@@ -445,7 +445,7 @@ export function ModelMenu({ id, models, providers, value, thinking, fast, picks,
 					<ThinkingSlider testid="thinking" levels={thinking.levels} current={thinking.current} effective={thinking.effective} invalidSetting={thinking.invalidSetting} serviceDefault={thinking.serviceDefault} followLabel={thinking.followLabel} modelName={pickedName} fast={fast} onPick={thinking.onPick} />
 				</div>
 			)}
-			<div className={cx("min-h-0 flex-1 overflow-y-auto", inline && "max-h-72 overscroll-contain")} data-testid={inline ? `${id}-scroll` : undefined}>
+			<div className={cx("scrollbar-thin min-h-0 flex-1 overflow-y-auto", inline && "max-h-72 overscroll-contain")} data-testid={inline ? `${id}-scroll` : undefined}>
 				{!models.length &&
 					(loading ? <div className="p-3 text-sm text-mut" data-testid={`${id}-loading`} role="status">正在加载模型…</div> : error ? (
 						<div className="p-3 text-sm text-mut" data-testid={`${id}-error`} role="alert">
@@ -697,7 +697,7 @@ export function ModelPoolMenu({ id, models, providers, value, picks, onToggle, p
 				<input autoFocus className="min-w-0 flex-1 bg-transparent text-sm outline-none" placeholder="搜索模型或服务…" value={q} onChange={(e) => setQ(e.target.value)} data-testid={`${id}-search`} />
 			</label>
 			<div className="px-2.5 pb-1 text-[11px] text-mut2">{value.length ? `已选 ${value.length} 个；派活时在池内按任务挑，失败只在池内换` : "一个都不选 = 跟随主会话当前模型"}</div>
-			<div className="min-h-0 flex-1 overflow-y-auto">
+			<div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
 				{!models.length && <div className="p-3 text-sm text-mut">还没有配置模型服务：在 设置 › 模型 里添加</div>}
 				{!!models.length && !shown.length && <div className="p-3 text-sm text-mut">没有匹配的模型</div>}
 				{frequent.length > 0 && (

@@ -46,13 +46,13 @@ export function RemotePeerSwitch({ compact = false }: { compact?: boolean }) {
 		<button ref={trigger} className="pa-chip" type="button" aria-controls={open ? panelId : undefined} data-testid={compact ? "remote-peer-quick-switch" : "remote-peer-switch"} aria-haspopup="dialog" aria-expanded={open} onClick={() => { setError(""); setOpen(!open); }}>
 			<Monitor size={15} /><span>切换电脑</span><ChevronDown size={13} />
 		</button>
-		{open && createPortal(<div ref={panel} id={panelId} role="dialog" aria-label="切换电脑" data-testid="remote-peer-menu" className="pa-card fixed z-50 w-[344px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto !p-0 shadow-xl" style={{ ...position, maxHeight: `calc(100dvh - ${position.top + 8}px)` }}>
+		{open && createPortal(<div ref={panel} id={panelId} role="dialog" aria-label="切换电脑" data-testid="remote-peer-menu" className="pa-card scrollbar-thin fixed z-50 w-[344px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto !p-0 shadow-xl" style={{ ...position, maxHeight: `calc(100dvh - ${position.top + 8}px)` }}>
 			<div className="space-y-3 p-4">
 				<p className="text-xs text-mut">切换后，整个界面将显示所选电脑上的助理、对话与设置。</p>
 				<Button className="w-full justify-start" variant={activePeerId === null ? "primary" : "ghost"} onClick={() => choose(null)}><Monitor size={16} />本机{activePeerId === null && <Check size={15} />}</Button>
 				<details open={peers.length <= 3}>
 					<summary className="cursor-pointer py-2 text-xs text-mut">已连接电脑（{peers.length}）</summary>
-					<ul className="max-h-64 space-y-1 overflow-y-auto">
+					<ul className="scrollbar-thin max-h-64 space-y-1 overflow-y-auto">
 						{peers.map(peer => <li key={peer.id} className="rounded-lg border border-line p-2">
 							<div className="flex min-w-0 items-center gap-1">
 								<Button disabled={busy} className="min-w-0 flex-1 justify-start" variant={activePeerId === peer.id ? "primary" : "ghost"} onClick={() => choose(peer.id)}>
