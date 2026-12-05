@@ -317,7 +317,7 @@ await step("手机配对：认领 → 电脑确认 → 获得设备 token", asyn
 	await pp.getByRole("button", { name: "连接" }).click();
 	await page.getByText("新设备请求连接").waitFor();
 	await page.screenshot({ path: join(SHOTS, "10-device-approval.png") });
-	await page.getByRole("button", { name: "允许连接" }).click();
+	await page.getByRole("button", { name: "允许（日常使用）" }).click();
 	await pp.waitForFunction(() => JSON.parse(localStorage.getItem("pia.conn") ?? "null")?.token, null, { timeout: 10_000 });
 	const conn = await pp.evaluate(() => JSON.parse(localStorage.getItem("pia.conn")));
 	if (!conn?.token?.startsWith("hh_")) throw new Error("没有拿到 token");
@@ -387,7 +387,7 @@ await step("主屏 App（与浏览器存储隔离）：未配对页输入配对�
 		await ap.getByTestId("pair-code-submit").click();
 		await ap.getByText("请在电脑上点击「允许连接」").waitFor();
 		await page.getByText("新设备请求连接").waitFor();
-		await page.getByRole("button", { name: "允许连接" }).click();
+		await page.getByRole("button", { name: "允许（日常使用）" }).click();
 		await ap.getByTestId("pair-done").waitFor();
 		await ap.locator("main textarea").waitFor({ timeout: 15_000 });
 		const conn = await ap.evaluate(() => JSON.parse(localStorage.getItem("pia.conn")));
@@ -1819,13 +1819,13 @@ await step("Linux 服务器版：控制台设置码 → 网页首次设置成为
 		await pp.locator("[data-testid=pair-code-input]").fill(pcode);
 		await pp.locator("[data-testid=pair-code-submit]").click();
 		// 主人网页上弹出批准框
-		await op.getByRole("button", { name: "允许连接" }).click();
+		await op.getByRole("button", { name: "允许（日常使用）" }).click();
 		await pp.locator("[data-testid=pair-done]").waitFor();
 		await op.keyboard.press("Escape");
 		await op.goto(`${SB}/?settings=remote`);
 		await op.locator("[data-testid=settings-dialog]").waitFor();
 		await op.getByText("手机", { exact: false }).first().waitFor().catch(() => {});
-		await op.locator("[data-testid=settings-content]").getByText("主人", { exact: true }).first().waitFor();
+		await op.locator("[data-testid=settings-content]").getByText("完全控制", { exact: true }).first().waitFor();
 		await op.screenshot({ path: join(SHOTS, "71-server-owner-devices.png") });
 		// 手机不是主人：管理接口 403
 		const pr = await pp.evaluate(async () => {
