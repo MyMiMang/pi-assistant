@@ -146,7 +146,7 @@
 | `test/prompt-preflight.test.ts`、`test/cache-warming.test.ts` | Pi 1.7 离线回归：发送即忙、preflight 插话 FIFO/撤回与隐藏/后台队列；主/群对话 idle 保活、其他默认 streaming，公开 usage 事件经既有账本落账且不延长空闲寿命 |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox 与完整延迟工具集合（`piaDeferredTools`），并在字符受限渠道提供仅作用于内存的 fresh `tight` 工作视图折叠回调（不改写 JSONL），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
 | `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
-| `test/fixtures/compaction-archived-history.ts`、`test/compaction-adaptive.test.ts`、`e2e/compaction-archived-tail.mjs` | 已归档长工具轮中断的合成夹具；真实 SDK 三种整理入口、页面整理与重启续聊共用，验证投影切点、原文保留和配置恢复 |
+| `test/fixtures/compaction-archived-history.ts`、`test/compaction-adaptive.test.ts`、`e2e/compaction-archived-tail.mjs` | 已归档长工具轮中断与 20,033 token 空前缀边界的合成夹具；真实 SDK 三种整理入口、页面整理（--cut-boundary 为发送前自动整理）与重启续聊共用，验证投影切点、原文保留和配置恢复 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生能力、单聊/群聊容量与整理阈值、线路限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算水位归档、超限发送前 tight 免费紧缩（保护最近四组/锚点/新输入）、compact 全量折叠、当前分支按 ID 回查原文 |
 | `pi-adapter/tool-packs.ts` | 按组延迟声明、SDK 搜索、已完成回合闲置回收；CLI 启用包或 `query`/`tool_search` 新启用非包延迟工具时附目录与 `run_pack_tool` 指引，沿用原审批 |

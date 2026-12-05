@@ -207,10 +207,13 @@ async function performCompaction(s: AgentSession, instructions?: string, operati
 			const contextEntries: SessionEntry[] = projection.entries.slice(boundary + 1).flatMap(e =>
 				e.messages.map(message => ({ ...e.sourceEntry, type: "message" as const, message })));
 			const cut = findCutPoint(contextEntries, 0, contextEntries.length, current.keepRecentTokens);
+			// A total above keepRecentTokens does not guarantee a non-empty prefix:
+			// the message crossing that budget can still be the first retained entry.
+			const emptyPrefix = !contextEntries.slice(0, cut.firstKeptEntryIndex).some(e => e.type === "message" && e.message.role !== "system");
 			const firstKeptId = contextEntries[cut.firstKeptEntryIndex]?.id;
 			const oversizedTail = !!firstKeptId && !planTail(model, projection.entries, s.sessionManager.getBranch(), firstKeptId, s.systemPrompt, tools);
 			const hasHistory = messages.filter(m => m.role !== "system").length > 1;
-			if (hasHistory && sdkTokens > 0 && (sdkTokens < current.keepRecentTokens || oversizedTail)
+			if (hasHistory && sdkTokens > 0 && (emptyPrefix || oversizedTail)
 				&& (options?.trigger === "preflight" || options?.trigger === "overflow"
 					|| oversizedTail || estimateContextTokens({ messages: convertToLlm(projection.messages), systemPrompt: s.systemPrompt, tools }, model) > tailLimit)) {
 				const modelKey = `${model.provider}/${model.id}`;

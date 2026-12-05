@@ -128,7 +128,7 @@ async function turn(text, seq) {
 		process.exit(2);
 	}
 	if (scenario === "error") return resultErr("模型出错了");
-	if (scenario === "summary") {
+	if (scenario === "summary" || (scenario === "summary-or-text" && text.includes("<conversation>"))) {
 		if (tools.length || !text.includes("<conversation>")) return resultErr("summary fixture expected no tools and conversation");
 		const { handoff } = await import("./working-handoff.mjs");
 		respond(handoff("反重力"));
@@ -257,7 +257,7 @@ async function turn(text, seq) {
 		return;
 	}
 	// text：回一句话
-	const final = `你好，收到：${text}`;
+	const final = `你好，收到：${scenario === "summary-or-text" ? text.slice(-256) : text}`;
 	respond(final);
 	resultOk(final);
 }

@@ -6,14 +6,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { seedArchivedToolHistory } from "../packages/server/test/fixtures/compaction-archived-history.ts";
+import { seedArchivedToolHistory, seedCutBoundaryHistory } from "../packages/server/test/fixtures/compaction-archived-history.ts";
 import { makeTempRun, startTempServer, browserEnv, cleanupTempRun } from "./fixtures/temp-server.mjs";
 import { artifactDir } from "./fixtures/artifacts.mjs";
 import { stableShot } from "./fixtures/stable-shot.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const run = makeTempRun("pia-archived-compaction-");
-const out = artifactDir("compaction-archived-tail");
+const cutBoundary = process.argv.includes("--cut-boundary");
+const out = artifactDir(cutBoundary ? "compaction-cut-boundary" : "compaction-archived-tail");
 const scenario = join(run.runDir, "scenario"), trace = join(run.runDir, "trace.jsonl"), command = join(run.runDir, "fake-agy.cjs");
 writeFileSync(scenario, "text");
 writeFileSync(command, `#!/usr/bin/env node
@@ -50,35 +51,43 @@ try {
 	const file = join(dir, sessions[0]);
 	const history = SessionManager.open(file).getBranch();
 	for (const marker of ["建立合成会话", "并发补充要求"]) assert.equal(history.filter(e => e.type === "message" && e.message.role === "user" && JSON.stringify(e.message.content).includes(marker)).length, 1);
-	seedArchivedToolHistory(SessionManager.open(file));
+	(cutBoundary ? seedCutBoundaryHistory : seedArchivedToolHistory)(SessionManager.open(file));
+	const previousCompactions = SessionManager.open(file).getBranch().filter(e => e.type === "compaction").length;
 	const original = readFileSync(file);
-	writeFileSync(scenario, "summary"); server = start(); await ready();
+	writeFileSync(scenario, cutBoundary ? "summary-or-text" : "summary"); server = start(); await ready();
 	browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true, env: browserEnv(run) });
 	const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "zh-CN" });
 	page.setDefaultTimeout(30_000);
 	const errors = []; page.on("pageerror", e => errors.push(e.message));
 	await page.goto(`${base}/?agent=${agent.id}`);
-	await page.getByTestId("context-ring").click(); await page.getByTestId("context-compact").click();
-	const dialog = page.getByTestId("compact-dialog");
-	await stableShot(page, dialog, join(out, "before-compact.png"));
-	await page.getByTestId("compact-instructions").fill("保留停止部署和待验收事项");
-	await page.getByTestId("compact-focus").click();
-	await dialog.waitFor({ state: "hidden" });
-	await page.getByTestId("context-ring").click();
+	if (cutBoundary) {
+		await stableShot(page, page.getByTestId("main-conversation"), join(out, "before-compact.png"));
+		const input = page.locator('[data-testid="main-conversation"] textarea:not(.pa-card textarea)');
+		await input.fill("现在好了继续"); await input.press("Enter");
+	} else {
+		await page.getByTestId("context-ring").click(); await page.getByTestId("context-compact").click();
+		const dialog = page.getByTestId("compact-dialog");
+		await stableShot(page, dialog, join(out, "before-compact.png"));
+		await page.getByTestId("compact-instructions").fill("保留停止部署和待验收事项");
+		await page.getByTestId("compact-focus").click();
+		await dialog.waitFor({ state: "hidden" });
+		await page.getByTestId("context-ring").click();
+	}
 	const card = page.getByTestId("main-conversation").getByTestId("compaction-progress").last();
 	await wait(async () => (await card.innerText()).includes("上下文已整理"), "整理完成进度卡");
 	assert.doesNotMatch(await card.innerText(), /0 \/ 0/);
-	await stableShot(page, card, join(out, "after-compact.png"));
+	await idle();
+	await stableShot(page, cutBoundary ? page.getByTestId("main-conversation") : card, join(out, "after-compact.png"));
 	await server.stop();
 	assert.ok(readFileSync(file).subarray(0, original.length).equals(original), "整理只追加，原历史不删改");
 	const manager = SessionManager.open(file);
-	assert.equal(manager.getBranch().filter(e => e.type === "compaction").length, 1);
+	assert.equal(manager.getBranch().filter(e => e.type === "compaction").length, previousCompactions + 1);
 	assert.match(manager.buildSessionProjection().messages.find(m => m.role === "compactionSummary").summary, /停止部署/);
 	const turns = () => readFileSync(trace, "utf8").trim().split("\n").map(JSON.parse).filter(e => e.event === "turn");
 	const summaries = turns().filter(e => e.text.includes("<conversation>"));
 	assert.ok(summaries.length > 0);
 	assert.ok(turns().every(e => e.text.length <= 60_000), "实际假 AGY 收到的每一帧均在字符限制内");
-	writeFileSync(scenario, "text"); server = start(); await ready();
+	writeFileSync(scenario, cutBoundary ? "summary-or-text" : "text"); server = start(); await ready();
 	await page.reload();
 	await page.getByText("已连接", { exact: true }).waitFor();
 	const box = page.locator('[data-testid="main-conversation"] textarea:not(.pa-card textarea)');
@@ -88,14 +97,21 @@ try {
 	assert.equal(turns().filter(e => e.text.includes("<conversation>")).length, summaries.length, "重启续聊不重复整理");
 	assert.match(turns().at(-1).text, /停止部署/);
 	const messages = await j(`/api/agents/${agent.id}/messages?conversation=${cid}&limit=8`);
-	assert.ok(!messages.some(m => m.status === "error"));
+	assert.ok(!messages.some(m => m.status === "error"), JSON.stringify(messages.filter(m => m.status === "error")));
 	const reply = messages.find(m => m.role === "assistant" && m.content.includes("继续验收，仍然停止部署"));
 	const bubble = page.locator(`[data-mid="${reply.id}"]`);
 	await bubble.waitFor(); await bubble.scrollIntoViewIfNeeded();
 	assert.match(await bubble.innerText(), /继续验收，仍然停止部署/);
 	await stableShot(page, page.getByTestId("main-conversation"), join(out, "after-restart.png"));
 	assert.deepEqual(errors, []);
-	console.log(`PASS：已归档长工具轮经 ${summaries.length} 次假模型请求完成整理，原文保留，重启续聊成功。`);
+	console.log(`PASS：${cutBoundary ? "空前缀边界自动整理" : "已归档长工具轮"}经 ${summaries.length} 次假模型请求完成整理，原文保留，重启续聊成功。`);
+} catch (error) {
+	const page = browser?.contexts()[0]?.pages()[0];
+	if (page) {
+		writeFileSync(join(out, "failure.txt"), await page.locator("body").innerText());
+		await page.screenshot({ path: join(out, "failure.png") });
+	}
+	throw error;
 } finally {
 	writeFileSync(join(out, "server.log"), server?.logs() ?? "");
 	await browser?.close(); await server?.stop(); cleanupTempRun(run);

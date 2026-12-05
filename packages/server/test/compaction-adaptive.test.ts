@@ -13,7 +13,7 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { config } from "../src/config.ts";
 import { createPiSession, disposeSession, PiModels, promptSession, lastAssistantText } from "../src/pi-adapter/index.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
-import { seedArchivedToolHistory } from "./fixtures/compaction-archived-history.ts";
+import { seedArchivedToolHistory, seedCutBoundaryHistory } from "./fixtures/compaction-archived-history.ts";
 
 const model = { provider: "adaptive-fixture", id: "chinese", name: "中文测试", api: "openai-completions", contextWindow: 32_000, maxTokens: 1000, baseUrl: "mock://adaptive" } as Model<string>;
 const user = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
@@ -151,7 +151,7 @@ test("长工具轮因额度中断后，SDK 默认尾部超过渠道字符容量�
 	assert.equal(f.requests(), calls, "下一条消息复用摘要，不重复整理");
 });
 
-for (const trigger of ["manual", "preflight", "overflow"] as const) test(`真实 SDK ${trigger}：归档后的长工具轮中断，准备与 hook 使用同一工作视图`, async t => {
+for (const seed of [seedArchivedToolHistory, seedCutBoundaryHistory]) for (const trigger of ["manual", "preflight", "overflow"] as const) test(`真实 SDK ${trigger}：${seed.name} 准备与 hook 使用同一工作视图`, async t => {
 	const models = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
 	let requests = 0;
 	models.registerProvider("antigravity", { api: "antigravity-cli", baseUrl: "mock://archived-history", models: [{
@@ -172,12 +172,20 @@ for (const trigger of ["manual", "preflight", "overflow"] as const) test(`真实
 		extensions: [{ name: "summary", factory: boundedCompaction() }],
 	});
 	t.after(() => disposeSession(s));
-	seedArchivedToolHistory(s.sessionManager); s.refreshContext();
+	seed(s.sessionManager); s.refreshContext();
+	const compactionsBefore = s.sessionManager.getBranch().filter(e => e.type === "compaction").length;
+	if (seed === seedCutBoundaryHistory) {
+		const entries = s.sessionManager.buildSessionProjection().entries;
+		const boundary = entries.findLastIndex(e => e.sourceEntry.type === "compaction" && e.messages.length > 0);
+		const tail = entries.slice(boundary + 1).flatMap(e => e.messages.map(message => ({ ...e.sourceEntry, type: "message" as const, message })));
+		assert.equal(tail.reduce((n, e) => n + estimateTokens(e.message), 0), 20_033);
+		assert.equal(findCutPoint(tail, 0, tail.length, 20_000).firstKeptEntryIndex, 0);
+	}
 	const before = readFileSync(s.sessionFile!), settings = s.settingsManager.getCompactionSettings(s.model);
 	if (trigger === "preflight") assert.equal(await admitTurn(s, { text: "继续验收" }, () => false), true);
 	else await compactSession(s, undefined, undefined, { trigger });
 	assert.ok(requests > 0, "真正发出分段摘要，而不是停在 0/0");
-	assert.equal(s.sessionManager.getBranch().filter(e => e.type === "compaction").length, 1);
+	assert.equal(s.sessionManager.getBranch().filter(e => e.type === "compaction").length, compactionsBefore + 1);
 	assert.ok(readFileSync(s.sessionFile!).subarray(0, before.length).equals(before), "原文和归档编辑全部保留");
 	assert.deepEqual(s.settingsManager.getCompactionSettings(s.model), settings);
 	const completed = requests;
