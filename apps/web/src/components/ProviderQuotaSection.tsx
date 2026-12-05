@@ -7,7 +7,7 @@
  */
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api } from "../api";
+import { ApiError, api, getActivePeerId } from "../api";
 import type { ProviderQuotaSnapshot, ProviderQuotaWindow } from "../types";
 import { formatQuotaResetTime, formatQuotaUpdatedAt, quotaBarColor, quotaPeriodRank, TierTag, toQuotaPercent } from "./AgyQuotaPanel";
 import { Button, cx } from "./ui";
@@ -31,7 +31,7 @@ export function knownQuotaMode(provider: string): "active" | "passive" | null {
 }
 
 function quotaCacheKey(provider: string, modelId?: string | null): string {
-	return `${provider}\0${modelId ?? ""}`;
+	return `${getActivePeerId() ?? "local"}\0${provider}\0${modelId ?? ""}`;
 }
 
 export function readCachedProviderQuota(provider: string, modelId?: string | null): ProviderQuotaSnapshot | null {
@@ -65,7 +65,7 @@ export function deleteCachedProviderQuota(provider: string, modelId?: string | n
 		quotaCache.delete(quotaCacheKey(provider, modelId));
 		return;
 	}
-	const prefix = `${provider}\0`;
+	const prefix = `${getActivePeerId() ?? "local"}\0${provider}\0`;
 	for (const key of quotaCache.keys()) {
 		if (key.startsWith(prefix)) quotaCache.delete(key);
 	}

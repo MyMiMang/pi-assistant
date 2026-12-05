@@ -2,11 +2,10 @@ import { create } from "zustand";
 import { getTheme } from "./themes/registry";
 import { contrastFgForColor } from "./themes/manifest";
 import { bindAppearanceBridge, handleThemeEvent } from "./themes/live-preview";
-import { api } from "./api";
+import { api, getTargetEpoch } from "./api";
 import { loadLayout, type LayoutPrefs, saveLayout } from "./layout";
 import { loadSelection, mergeMessages, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
 import type { Agent, AgentFolder, Conversation, Device, Helper, Message, Room, SystemInfo } from "./types";
-
 type Theme = "light" | "dark" | "system";
 const backgroundHelper = (r: Helper) => r.kind !== "heartbeat" && !r.parent_subagent_id; // tasks = 用户看得见的帮手（含旧后台任务、定时任务；巡检安静、下一层归上一层），信息面板执行记录和侧栏运行数用（决策 0027）
 export interface SubagentTab { id: string; task: string; agent_id: string; conversation_id: string; roomId: string | null }
@@ -97,7 +96,6 @@ interface State {
 	removeOptimisticRoomMessage: (roomId: string, clientId: string) => void;
 	handle: (e: any) => void;
 }
-
 /** 引用跳远时的历史窗口状态：列表是围绕目标的连续有界窗口，不是实时末尾。 */
 export interface HistoryWindow {
 	/** 窗口外还有更新的消息：可「加载较新消息」/「回到最新」；false = 窗口已接到实时末尾 */
@@ -105,7 +103,6 @@ export interface HistoryWindow {
 	/** 窗口外新到的消息数（不跨 gap 合并进列表，只提示） */
 	newCount: number;
 }
-
 /** 消息加载状态；conv = 当前这批消息属于哪个对话（用于判断能不能和迟到的 history 合并） */
 export interface MsgState {
 	loading: boolean; error: string | null; loaded: boolean;
@@ -118,7 +115,6 @@ const MSG_BASE: MsgState = { loading: false, error: null, loaded: false, conv: n
 export const PAGE = 50;
 /** 群聊首屏 / 每次向上加载的条数（与单聊一致）。 */
 export const ROOM_PAGE = 50;
-
 /** 每个助理的最新请求代号：晚返回的旧请求不能覆盖新目标 */
 const reqGen: Record<string, number> = {};
 const aborters: Record<string, AbortController | undefined> = {};
@@ -148,10 +144,12 @@ function persistSelection(key: string, patch: { agentId?: string | null; conv?: 
 	const next: Selection = { agentId: patch.agentId !== undefined ? patch.agentId : cur.agentId, convs: patch.conv ? { ...cur.convs, [patch.conv.agentId]: patch.conv.convId } : cur.convs };
 	saveSelection(key, next);
 }
-
 const isVisible = () => document.visibilityState === "visible";
 let readTimer: number | undefined;
-
+export function invalidateStoreRequests() {
+	clearTimeout(readTimer);
+	for (const id of Object.keys(reqGen)) { aborters[id]?.abort(); delete aborters[id]; reqGen[id]++; }
+}
 export const useStore = create<State>((set, get) => ({
 	conn: "connecting", system: null,
 	agents: [], agentFolders: null, agentFoldersError: false,
@@ -186,10 +184,12 @@ export const useStore = create<State>((set, get) => ({
 		set({ system, selKey: selectionKey(system.serverId, system.deviceId) });
 	},
 	async loadAgents() {
+		const epoch = getTargetEpoch();
 		const [agents, folders] = await Promise.all([
 			api<Agent[]>("/api/agents"),
 			api<AgentFolder[]>("/api/agent-folders").then((v) => (Array.isArray(v) ? v : null), () => null),
 		]);
+		if (epoch !== getTargetEpoch()) return;
 		const st = get();
 		const stored = loadSelection(st.selKey).agentId;
 		const requested = new URLSearchParams(location.search).get("agent");
@@ -233,7 +233,7 @@ export const useStore = create<State>((set, get) => ({
 			if (reqGen[id] !== req.gen) return;
 			set((s) => ({ msgState: { ...s.msgState, [id]: { ...MSG_BASE, ...(s.msgState[id] ?? {}), loading: false, error: errText(e), loaded: s.msgState[id]?.loaded ?? false } } }));
 		}
-		void get().loadTasks(id);
+		void get().loadTasks(id).catch(() => {});
 		void api(`/api/agents/${id}/read`, { method: "POST" }).catch(() => {});
 	},
 	async loadConversations(id) {
@@ -376,7 +376,7 @@ export const useStore = create<State>((set, get) => ({
 	async newConversation(agentId) {
 		const c = await api<Conversation>(`/api/agents/${agentId}/conversations`, { method: "POST", json: {} });
 		await get().switchConversation(agentId, c.id);
-		void get().loadConversations(agentId);
+		void get().loadConversations(agentId).catch(() => {});
 	},
 	async loadTasks(id) {
 		const rows = await api<Helper[]>(`/api/subagents?agent=${encodeURIComponent(id)}`);
@@ -487,7 +487,7 @@ export const useStore = create<State>((set, get) => ({
 				patchRooms((l) => (l.some((m) => m.id === e.id) ? l.filter((m) => m.id !== e.id) : l));
 				if (!e.taskId) patchMsgs(e.agentId, (l) => l.filter((m) => m.id !== e.id));
 				break;
-			case "rooms.changed": void get().loadRooms(); break;
+			case "rooms.changed": void get().loadRooms().catch(() => {}); break;
 			case "work.items": set({ workVersion: get().workVersion + 1 }); break;
 			case "room.state":
 				set({ rooms: get().rooms.map((r) => (r.id === e.roomId ? { ...r, state: e.state } : r)) });
@@ -501,14 +501,15 @@ export const useStore = create<State>((set, get) => ({
 			case "agent.read":
 				set({ agents: get().agents.map((a) => (a.id === e.agentId ? { ...a, unread: 0 } : a)) });
 				break;
-			case "agents.changed": void get().loadAgents(); break;
-			case "models.changed": void get().loadSystem(); break; // 本机命令行渠道后台注册完：重拉系统信息，模型选择（useConfiguredModels 依赖 system）跟着重新拉列表
+			case "agents.changed": void get().loadAgents().catch(() => {}); break;
+			case "models.changed": void get().loadSystem().catch(() => {}); break; // 本机命令行渠道后台注册完：重拉系统信息，模型选择（useConfiguredModels 依赖 system）跟着重新拉列表
 			case "subagent.updated": {
 				const t = e.subagent as Helper, list = get().tasks[t.agent_id] ?? [];
 				if (backgroundHelper(t)) set({ tasks: { ...get().tasks, [t.agent_id]: list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list] } });
 				break;
 			}
 			case "file.created": set({ fileVersion: get().fileVersion + 1 }); break;
+			case "devices.changed": if (get().system?.deviceId) void get().loadSystem().catch(() => {}); break;
 			case "device.pending":
 				if (get().system?.local) set({ pendingDevices: [...get().pendingDevices, e.device] });
 				break;
@@ -529,7 +530,7 @@ export const useStore = create<State>((set, get) => ({
 				set({ tunnelSteps: [...cur, { step: e.step, state: e.state, detail: e.detail }] });
 				break;
 			}
-			case "settings.changed": void get().loadSystem(); break;
+			case "settings.changed": void get().loadSystem().catch(() => {}); break;
 			case "conversations.changed": {
 				const prev = get().convs[e.agentId]?.current;
 				if (!get().convs[e.agentId] && e.agentId !== get().current) break;
@@ -564,7 +565,6 @@ export const useStore = create<State>((set, get) => ({
 		}
 	},
 }));
-
 /** 应用主题到 <html>：data-skin（主题）、data-mode（明暗）、.dark（Tailwind dark: 变体）、自选强调色及其高对比前景色。 */
 export function applyTheme(theme: Theme, accent: string, skin = useStore.getState().skin) {
 	const def = getTheme(skin);

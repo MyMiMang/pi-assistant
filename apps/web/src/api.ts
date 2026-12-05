@@ -27,7 +27,40 @@ export function saveConn(c: Conn | null) {
 }
 let conn: Conn | null = loadConn();
 export const getConn = () => conn;
-export const base = () => (conn && conn.base && conn.base !== location.origin ? conn.base : "");
+/** 手机 / 入口域名 PWA 模式：靠配对凭证或外部地址连回电脑，这时不允许走本机代理切换别的电脑。 */
+const remoteConn = () => !!conn?.token || !!(conn?.base && conn.base !== location.origin);
+
+// ---------------------------------------------------------------- 本机代理接管另一台电脑
+// 前缀只存内存（持久化由 remote-peers.ts 放 sessionStorage），远端凭证由本机代理附带，前端不碰。
+let activePeerId: string | null = null;
+/** 目标代次：切换电脑时 +1；之前发出的请求即使晚到也直接丢弃，不写进新目标的状态。 */
+let targetEpoch = 0;
+export const getActivePeerId = () => (activePeerId && !remoteConn() ? activePeerId : null);
+export const invalidateTargetRequests = () => ++targetEpoch;
+export const getTargetEpoch = () => targetEpoch;
+export function setActivePeer(peerId: string | null) {
+	if ((peerId || null) === activePeerId) return;
+	activePeerId = peerId || null;
+	targetEpoch++;
+}
+/** 代理告诉我们对方收回了授权（401 + x-pia-peer-auth-error）时通知界面。 */
+let peerAuthListener: (() => void) | null = null;
+export const onPeerAuthError = (fn: (() => void) | null) => void (peerAuthListener = fn);
+
+export const base = () => {
+	const peer = getActivePeerId();
+	if (peer) return `/peer/${encodeURIComponent(peer)}`;
+	return conn && conn.base && conn.base !== location.origin ? conn.base : "";
+};
+/** 当前目标的 WebSocket 地址：本机、/peer/:id 代理、HTTPS 远程地址统一由这里拼。 */
+export function wsUrl(path: string): string {
+	const u = new URL(`${base()}${path}`, location.origin);
+	u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+	return u.toString();
+}
+/** 只有不经本机代理时才附带手机配对凭证。 */
+const authToken = () => (getActivePeerId() ? undefined : conn?.token);
+const switchedError = () => new DOMException("目标电脑已切换，丢弃旧请求", "AbortError");
 
 export class ApiError extends Error {
 	constructor(
@@ -39,39 +72,61 @@ export class ApiError extends Error {
 	}
 }
 
-async function apiResponse(path: string, init: RequestInit & { json?: unknown } = {}): Promise<Response> {
+type ApiInit = RequestInit & { json?: unknown };
+async function readError(res: Response): Promise<ApiError> {
+	let msg = res.statusText;
+	let data: unknown;
+	try {
+		const j = await res.json();
+		// 新接口用 {error: code, message: 中文}；旧接口用 {error: 中文}。优先显示可读的中文说明。
+		msg = (j as { message?: string }).message ?? (j as { error?: string }).error ?? msg;
+		data = j;
+	} catch {
+		/* ignore */
+	}
+	return new ApiError(res.status, msg, data);
+}
+function requestInit(init: ApiInit, token: string | undefined): RequestInit {
 	const headers = new Headers(init.headers);
-	if (conn?.token) headers.set("authorization", `Bearer ${conn.token}`);
+	if (token) headers.set("authorization", `Bearer ${token}`);
 	let body = init.body;
 	if (init.json !== undefined) {
 		headers.set("content-type", "application/json");
 		body = JSON.stringify(init.json);
 	}
-	const res = await fetch(base() + path, { ...init, headers, body });
-	if (!res.ok) {
-		let msg = res.statusText;
-		let data: unknown;
-		try {
-			const j = await res.json();
-			// 新接口用 {error: code, message: 中文}；旧接口用 {error: 中文}。优先显示可读的中文说明。
-			msg = (j as { message?: string }).message ?? (j as { error?: string }).error ?? msg;
-			data = j;
-		} catch {
-			/* ignore */
-		}
-		throw new ApiError(res.status, msg, data);
-	}
-	return res;
+	return { ...init, headers, body };
 }
 
-export async function api<T = any>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
-	const res = await apiResponse(path, init);
+/** 本机管理接口（已连接电脑列表、配对）：永远直连本机，不走代理前缀，也不带手机凭证。 */
+export async function localApi<T = any>(path: string, init: ApiInit = {}): Promise<T> {
+	const res = await fetch(path, requestInit(init, undefined));
+	if (!res.ok) throw await readError(res);
 	const ct = res.headers.get("content-type") ?? "";
 	return (ct.includes("json") ? res.json() : res.text()) as Promise<T>;
 }
 
+async function apiResponse(path: string, init: ApiInit = {}): Promise<Response> {
+	const epoch = targetEpoch;
+	const peer = getActivePeerId();
+	const res = await fetch(base() + path, requestInit(init, authToken()));
+	if (epoch !== targetEpoch) throw switchedError();
+	if (peer && res.status === 401 && res.headers.get("x-pia-peer-auth-error") === "1") peerAuthListener?.();
+	if (!res.ok) throw await readError(res);
+	return res;
+}
+export async function api<T = any>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+	const epoch = targetEpoch;
+	const res = await apiResponse(path, init);
+	const ct = res.headers.get("content-type") ?? "";
+	const value = await (ct.includes("json") ? res.json() : res.text());
+	if (epoch !== targetEpoch) throw switchedError();
+	return value as T;
+}
 export async function fetchBlob(path: string, signal?: AbortSignal): Promise<Blob> {
-	return (await apiResponse(path, { signal })).blob();
+	const epoch = targetEpoch;
+	const blob = await (await apiResponse(path, { signal })).blob();
+	if (epoch !== targetEpoch) throw switchedError();
+	return blob;
 }
 
 /**
@@ -79,10 +134,8 @@ export async function fetchBlob(path: string, signal?: AbortSignal): Promise<Blo
  * 认证方式与 fetchBlob 一致（带登录凭证），只走授权资源地址。
  */
 export async function fetchBlobLimited(path: string, maxBytes: number, signal?: AbortSignal): Promise<{ blob: Blob; oversized: boolean }> {
-	const headers = new Headers();
-	if (conn?.token) headers.set("authorization", `Bearer ${conn.token}`);
-	const res = await fetch(base() + path, { headers, signal });
-	if (!res.ok) throw new ApiError(res.status, res.statusText);
+	const epoch = targetEpoch;
+	const res = await apiResponse(path, { signal });
 	const len = Number(res.headers.get("content-length"));
 	if (Number.isFinite(len) && len > maxBytes) {
 		try {
@@ -103,6 +156,7 @@ export async function fetchBlobLimited(path: string, maxBytes: number, signal?: 
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
+			if (epoch !== targetEpoch) { await reader.cancel(); throw switchedError(); }
 			if (done) break;
 			total += value.byteLength;
 			if (total > maxBytes) {
@@ -136,7 +190,6 @@ export async function viewUrl(path: string): Promise<string> {
 	const { url } = await api<{ url: string }>(`${path}/view-link`);
 	return base() + url;
 }
-
 export async function download(path: string, name: string, expectedType?: string) {
 	const res = await apiResponse(path);
 	if (expectedType && res.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== expectedType) {
@@ -503,27 +556,31 @@ export function connectWs(onEvent: Handler, onState: (s: "connecting" | "open" |
 	let ws: WebSocket | null = null;
 	let retry = 500;
 	let stopped = false;
+	const epoch = targetEpoch;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	const open = () => {
-		if (stopped) return;
+		if (stopped || epoch !== targetEpoch) return;
 		onState("connecting");
-		const b = base() || location.origin;
-		ws = new WebSocket(`${b.replace(/^http/, "ws")}/ws`);
+		ws = new WebSocket(wsUrl("/ws"));
 		ws.onopen = () => {
+			if (stopped || epoch !== targetEpoch) return;
 			retry = 500;
-			if (conn?.token) ws!.send(JSON.stringify({ type: "auth", token: conn.token }));
+			if (authToken()) ws!.send(JSON.stringify({ type: "auth", token: authToken() }));
 		};
 		ws.onmessage = (m) => {
+			if (stopped || epoch !== targetEpoch) return;
 			const e = JSON.parse(m.data);
 			if (e.type === "hello") onState("open");
 			onEvent(e);
 		};
 		ws.onclose = (ev) => {
+			if (stopped || epoch !== targetEpoch) return;
 			if (ev.code === 4401) {
 				onState("unauthorized");
 				return;
 			}
 			onState("closed");
-			setTimeout(open, retry);
+			timer = setTimeout(open, retry);
 			retry = Math.min(retry * 2, 15_000);
 		};
 	};
@@ -532,6 +589,7 @@ export function connectWs(onEvent: Handler, onState: (s: "connecting" | "open" |
 	return () => {
 		stopped = true;
 		clearInterval(ping);
+		clearTimeout(timer);
 		ws?.close();
 	};
 }

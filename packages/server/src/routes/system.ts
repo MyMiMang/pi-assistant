@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 /** 从 http.ts 拆出的路由（行为不变）。 */
 import { type AsrDeclaration } from "../voice/index.ts";
 import { memoryHealth } from "../memory/hindsight/health.ts";
@@ -56,7 +57,7 @@ const itemJson = (i: ItemRow, trial = new Set<string>()) => ({ trial: trial.has(
 
 export function mountSystemRoutes(app: Hono<Env>) {
 	// ---------------------------------------------------------------- 系统
-	app.get("/api/system/public", (c) => c.json({ serverId: identity().serverId, publicKey: identity().publicKey, name: BRAND.name, server: config.headless, setup: config.headless && !hasOwner() }));
+	app.get("/api/system/public", (c) => c.json({ serverId: identity().serverId, publicKey: identity().publicKey, name: BRAND.name, hostName: hostname(), server: config.headless, setup: config.headless && !hasOwner() }));
 	app.get("/api/system", async (c) => {
 		await waitCliForDefaultModel(); // 默认模型是本机命令行渠道的、还在后台注册时，最多等 5 秒，免得启动瞬间误判「没有模型」弹出向导
 		const ob = onboardingState();
@@ -90,7 +91,7 @@ export function mountSystemRoutes(app: Hono<Env>) {
 		});
 	});
 	app.get("/api/settings", (c) => c.json({ entryDomain: entryDomain(), remoteEnabled: getSetting("remoteEnabled", false), sandbox: getSetting("sandbox", config.sandbox), onboarded: getSetting("onboarded", false) }));
-	app.put("/api/settings", async (c) => {
+	app.put("/api/settings", localOnly, async (c) => {
 		const b = await c.req.json<{ entryDomain?: string | null; remoteEnabled?: boolean; sandbox?: string; onboarded?: boolean }>();
 		if (b.entryDomain === "" || b.entryDomain === null) setSetting("entryDomain", null);
 		else if (b.entryDomain !== undefined) {

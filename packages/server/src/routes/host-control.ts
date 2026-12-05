@@ -5,7 +5,7 @@ import { workspaceOf } from "../files.ts";
 import { getAgent, listAgents } from "../runtime.ts";
 import { listActions } from "../action-log.ts";
 import { boundedWithoutApps, draftHostSettings, FULL_CONFIRM, TIERS, tierOf, type HostTier, hostPlan, setHostEnv, hostSettings, hostStatus, hostActive, macGrantPermissions, macPermissions, manifestHash, saveHostSettings, setHostPaused, startDaemon, stopDaemon, suggestApps, type HostApp } from "../host-control.ts";
-import { localOnly, type Env } from "./common.ts";
+import { isAdmin, localOnly, type Env } from "./common.ts";
 
 // ---------------------------------------------------------------- 操作这台电脑（Cua bounded）
 const hostManifest = (s = hostSettings()) => (setHostEnv({ workspaceOf, agentIds: () => listAgents().map((a) => a.id) }), hostPlan(s));
@@ -28,7 +28,7 @@ export function mountHostControlRoutes(app: Hono<Env>) {
 		const last = listActions({ target: "host", limit: 1 })[0];
 		const agent = last ? getAgent(last.agent_id) : null;
 		const activity = { active: st.enabled && hostActive(last), agent: agent?.name ?? last?.agent_id ?? null, summary: last ? last.summary || last.tool : null };
-		return c.json({ settings: s, status: st, activity, manifest: yaml, manifestHash: manifestHash(yaml), tiers: Object.fromEntries(listAgents().map((a) => [a.id, tierOf(a.id, s)])), fullConfirm: FULL_CONFIRM, permissions: c.get("caller").local ? await macPermissions() : null });
+		return c.json({ settings: s, status: st, activity, manifest: yaml, manifestHash: manifestHash(yaml), tiers: Object.fromEntries(listAgents().map((a) => [a.id, tierOf(a.id, s)])), fullConfirm: FULL_CONFIRM, permissions: isAdmin(c) ? await macPermissions() : null });
 	});
 	app.get("/api/host-control/apps", localOnly, async (c) => c.json(await suggestApps()));
 	/** 按草稿设置预览权限计划：不保存、不影响正在运行的守护进程（用户确认后才写） */

@@ -1,3 +1,4 @@
+import { approveDevice, setDeviceOwner, startDevicePair } from "../device-access";
 import { Bell, CheckCircle2, Copy, Info, Loader2, QrCode, Smartphone, Trash2, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
@@ -10,7 +11,6 @@ import { HostControlSettings } from "./HostControl";
 import { ChannelsSettings } from "./Channels";
 import { EmailSettings } from "./Email";
 import { DesktopSettings } from "./DesktopSettings";
-import { DesktopPairApprovals } from "./DesktopPairApprovals";
 import type { Device, PermCheck } from "../types";
 import { ModelServicesPanel } from "./ModelServices";
 import { SETTINGS_ALIAS, SettingsShell } from "./SettingsShell";
@@ -61,7 +61,6 @@ export default function Settings() {
 			{settings === "remote" && (
 				<>
 					<RemoteTab />
-					{system?.local && !system.deviceId && <DesktopPairApprovals />}
 					<div className="mt-6"><Downloads group="远程访问" /></div>
 				</>
 			)}
@@ -95,6 +94,7 @@ function RemoteTab() {
 	const system = useStore((s) => s.system)!;
 	const [pair, setPair] = useState<{ url: string; directUrl: string; shortCode: string; qr: string; expiresAt: number; viaEntry: boolean; remote: boolean; preApproved?: boolean } | null>(null);
 	const [preApproved, setPreApproved] = useState(false);
+	const [pairOwner, setPairOwner] = useState(false);
 	const [devices, setDevices] = useState<Device[]>([]);
 	const [left, setLeft] = useState(0);
 	const [pushState, setPushState] = useState<string>(typeof Notification !== "undefined" ? Notification.permission : "unsupported");
@@ -174,7 +174,7 @@ function RemoteTab() {
 			</section>
 			{system.local && (
 				<section>
-					<H desc="用手机相机扫码，在电脑上点“允许”后即可使用（也可以勾选免确认）。二维码 5 分钟内有效、只能用一次。">配对新设备</H>
+					<H desc="手机扫码，或在另一台电脑复制链接粘贴连接，再在这里批准。配对链接 5 分钟内有效、只能用一次。">配对新设备</H>
 					{pair && left > 0 ? (
 						<div className="flex flex-col items-center gap-3 rounded-xl border border-zinc-200 p-4 sm:flex-row sm:items-start dark:border-zinc-800">
 							<img src={pair.qr} alt="配对二维码" className="h-48 w-48 rounded-lg bg-white p-2" />
@@ -195,7 +195,7 @@ function RemoteTab() {
 								</div>
 								<div className="flex gap-2">
 									<Input readOnly value={pair.url} />
-									<Button variant="outline" size="icon" onClick={() => void copyText(pair.url)} aria-label="复制"><Copy size={15} /></Button>
+									<Button variant="outline" onClick={() => void copyText(pair.url)}><Copy size={15} />复制配对链接</Button>
 								</div>
 								{!pair.remote && <div className="text-xs text-amber-600">提示：先开启远程访问，手机才能在外网扫码连接。</div>}
 							</div>
@@ -203,13 +203,14 @@ function RemoteTab() {
 					) : (
 						<div className="space-y-3">
 							<label className="flex items-start gap-2 text-sm">
-								<input type="checkbox" className="mt-0.5 accent-[var(--acc)]" checked={preApproved} onChange={(e) => setPreApproved(e.target.checked)} data-testid="pre-approved" />
+								<input type="checkbox" className="mt-0.5 accent-[var(--acc)]" checked={preApproved} onChange={(e) => { setPreApproved(e.target.checked); if (!e.target.checked) setPairOwner(false); }} data-testid="pre-approved" />
 								<span>
 									扫码后无需在电脑上确认
 									<span className="block text-xs text-mut2">二维码是一次性钥匙，请勿发给别人。 <Help>适合人不在电脑旁时（比如把二维码截图发给自己的手机）。5 分钟内有效、只能用一次。</Help></span>
 								</span>
 							</label>
-							<Button variant="primary" onClick={async () => setPair(await api("/api/pair/start", { method: "POST", json: { preApproved } }))}>
+							{preApproved && <label className="ml-6 flex items-start gap-2 text-sm"><input type="checkbox" checked={pairOwner} onChange={e => setPairOwner(e.target.checked)} data-testid="pre-approved-owner" /><span>同时授予完全控制（等同本机）<span className="block text-xs text-mut">可改全部设置，仅为你信任的设备开启。</span></span></label>}
+							<Button variant="primary" onClick={async () => { setOwnerErr(""); try { const p = await startDevicePair(preApproved, pairOwner); setPair(p); setLeft(Math.max(0, Math.round((p.expiresAt - Date.now()) / 1000))); } catch (e) { setOwnerErr(String(e)); } }}>
 								<QrCode size={16} /> 生成配对二维码
 							</Button>
 						</div>
@@ -218,33 +219,31 @@ function RemoteTab() {
 			)}
 			<section>
 				<H desc="已配对的设备可以随时访问助理。丢失设备时请立即移除。">已配对设备</H>
-				<div className="space-y-1.5">
+				<div className="max-h-80 space-y-1.5 overflow-y-auto">
 					{devices.length === 0 && <div className="text-sm text-zinc-500">还没有配对的设备</div>}
 					{devices.map((d) => (
-						<div key={d.id} className="flex items-center gap-3 rounded-lg bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800/50">
+						<div key={d.id} className="flex flex-wrap items-center gap-3 rounded-lg bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800/50">
 							<Smartphone size={16} className="text-zinc-400" />
 							<div className="min-w-0 flex-1">
 								<div className="truncate font-medium">
-									{d.name} {d.id === system.deviceId && <Badge tone="accent">本设备</Badge>} {!!d.owner && <Badge tone="accent">主人</Badge>} {d.status === "pending" && <Badge tone="amber">待确认</Badge>}
+									{d.name} {d.id === system.deviceId && <Badge tone="accent">本设备</Badge>} {!!d.owner && <Badge tone="accent">完全控制</Badge>} {d.status === "pending" && <Badge tone="amber">待确认</Badge>}
 								</div>
 								<div className="text-xs text-zinc-500">{d.last_seen_at ? `最近使用 ${fmtTime(d.last_seen_at)}` : `添加于 ${fmtTime(d.created_at)}`}</div>
 							</div>
 							{system.local && d.status === "pending" && (
-								<Button size="sm" variant="outline" onClick={async () => (await api(`/api/devices/${d.id}/approve`, { method: "POST" }), loadDevices())} data-testid="device-approve">
-									批准
-								</Button>
+								<div className="flex flex-wrap gap-1">{[false, true].map(owner => <Button key={String(owner)} size="sm" variant="outline" onClick={async () => { setOwnerErr(""); try { await approveDevice(d.id, owner); await loadDevices(); } catch (e) { setOwnerErr(String(e)); } }} data-testid={owner ? "device-approve-owner" : "device-approve"}>{owner ? "完全控制批准" : "批准"}</Button>)}</div>
 							)}
-							{system.local && system.server && d.status === "active" && (
-								<Button size="sm" variant="ghost" title="主人设备可以改所有设置、批准新设备" onClick={async () => {
+							{system.local && d.status === "active" && (
+								<Button size="sm" variant="ghost" title="完全控制等同在本机操作，可改所有设置、批准新设备" onClick={async () => {
 									setOwnerErr("");
 									try {
-										await api(`/api/devices/${d.id}/owner`, { method: "POST", json: { owner: !d.owner } });
+										await setDeviceOwner(d.id, !d.owner);
 									} catch (e) {
 										setOwnerErr(e instanceof Error ? e.message : String(e));
 									}
 									void loadDevices();
 								}} data-testid="device-owner">
-									{d.owner ? "取消主人" : "设为主人"}
+									{d.owner ? "取消完全控制" : "授予完全控制"}
 								</Button>
 							)}
 							{(system.local || d.id === system.deviceId) && (

@@ -1,5 +1,5 @@
 // Service Worker：应用外壳缓存 + Web Push 通知
-const CACHE = "pia-shell-v3";
+const CACHE = "pia-shell-v4";
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/theme-boot.js", "/manifest.webmanifest", "/icon-192.png"])).then(() => self.skipWaiting()));
 });
@@ -8,7 +8,7 @@ self.addEventListener("activate", (e) => {
 });
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/") || url.pathname === "/ws") return;
+  if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/") || url.pathname.startsWith("/peer/") || url.pathname.startsWith("/hooks/dl/") || url.pathname === "/ws") return;
   // 网络优先，离线时用缓存（导航请求回落到 /）
   e.respondWith(
     fetch(e.request)

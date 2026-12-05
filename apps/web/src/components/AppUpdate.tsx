@@ -6,6 +6,8 @@
  */
 import { CheckCircle2, Download, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { getActivePeerId } from "../api";
+import { useRemotePeers } from "../remote-peers";
 import { useStore } from "../store";
 import { Button, ErrorBox, Help } from "./ui";
 
@@ -36,11 +38,13 @@ const ago = (ms: number) => {
 
 export function AppUpdate() {
 	const system = useStore((s) => s.system);
-	const inv = tauri();
+	const remote = useRemotePeers(s => s.activePeerId) !== null;
+	const inv = remote ? null : tauri();
 	const [st, setSt] = useState<UpdState | null>(null);
 	const [err, setErr] = useState("");
 	const call = async <T,>(cmd: string, args?: Record<string, unknown>) => {
 		try {
+			if (getActivePeerId()) throw new Error("请在对方电脑上更新应用");
 			return await inv!<T>(cmd, args);
 		} catch (e) {
 			setErr(String(e));
@@ -50,7 +54,7 @@ export function AppUpdate() {
 	useEffect(() => {
 		if (!inv) return;
 		let alive = true;
-		const tick = () => inv<UpdState>("app_update_status").then((s) => alive && setSt(s), (e) => alive && setErr(String(e)));
+		const tick = () => !getActivePeerId() && inv<UpdState>("app_update_status").then((s) => alive && setSt(s), (e) => alive && setErr(String(e)));
 		void tick();
 		const busy = st && ["checking", "downloading", "installing"].includes(st.phase);
 		const id = setInterval(tick, busy ? 500 : 3000);
@@ -68,7 +72,7 @@ export function AppUpdate() {
 					<span className="text-mut">当前版本</span>
 					<code data-testid="about-version">{ver ?? "未知"}</code>
 				</div>
-				{server ? (
+				{remote ? <p className="text-xs text-mut">更新对方电脑的应用请在对方电脑上操作</p> : server ? (
 					<p className="text-xs text-mut">
 						在服务器上运行 <code className="rounded bg-hover px-1">pi-assistant upgrade</code> 升级 <Help>升级会保留所有数据（助理、对话、登录状态）。也可以用 --version 指定版本。</Help>
 					</p>

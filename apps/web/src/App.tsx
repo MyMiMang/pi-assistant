@@ -17,50 +17,76 @@ import { ImageViewerHost } from "./components/ImageViewer";
 import { ThemePreviewBanner } from "./components/ThemePreviewBanner";
 import { useThemeLibrary } from "./themes/live-preview";
 import { useWorkspace } from "./workspace";
-import type { DesktopPeerPort } from "./desktop-peer-port";
+import { useRemotePeers } from "./remote-peers";
+import { RemotePeerBanner } from "./components/RemotePeerBanner";
+import { RemotePeerConnectModal } from "./components/RemotePeerConnectModal";
+import "./themes/remote-peer.css";
 
 const Settings = lazy(() => import("./components/Settings"));
 const Onboarding = lazy(() => import("./components/Onboarding"));
 
-export default function App({ desktopPeers }: { desktopPeers?: DesktopPeerPort } = {}) {
+export default function App() {
+	const { activePeerId, connectionVersion, loadPeers } = useRemotePeers();
+	const [ready, setReady] = useState(false);
+	useEffect(() => { let live = true; void loadPeers().finally(() => { if (live) setReady(true); }); return () => { live = false; }; }, []);
+	useEffect(() => { document.documentElement.classList.toggle("pa-peer-control", !!activePeerId); return () => document.documentElement.classList.remove("pa-peer-control"); }, [activePeerId]);
+	return <div className="pa-target-shell">
+		<RemotePeerBanner />
+		<div className="pa-target-content">{ready ? <TargetApp key={`${activePeerId ?? "local"}:${connectionVersion}`} /> : <div className="p-8 text-sm text-mut">正在连接…</div>}</div>
+		<RemotePeerConnectModal />
+	</div>;
+}
+function TargetApp() {
+	const { activePeerId, peerError, retry, openConnectModal, switchToPeer } = useRemotePeers();
 	const { system, current, drawer, settings, set, loadSystem, loadAgents, selectAgent, handle, layout, setLayout, room, loadRooms, selectRoom, subagent, subagentTabs, convs } = useStore();
 	const width = useWindowWidth();
 	const L = resolveLayout(width, layout);
 	const dockShown = useSidePanelShown();
 	const workspaceExpanded = useWorkspace((s) => s.expanded);
 	const workspaceCoversChat = dockShown && (!L.previewDocked || workspaceExpanded);
-	const [peerOpen, setPeerOpen] = useState(false);
 	const [fatal, setFatal] = useState<null | "unpaired" | "offline">(null);
 	/** 模型配置已存在但此刻读不出（凭据 / 目录暂时失败）：提示可恢复错误，不重走首次向导覆盖配置 */
 	const [modelWarnClosed, setModelWarnClosed] = useState(false);
 	/** Linux 服务器版：setup = 还没有主人设备（输设置码）；server = 已设置过（找主人设备要配对码） */
 	const [setupMode, setSetupMode] = useState<null | "setup" | "server">(null);
 	useEffect(() => {
-		if (fatal !== "unpaired") return;
+		if (activePeerId || fatal !== "unpaired") return;
 		void fetch("/api/system/public")
 			.then((r) => (r.ok ? r.json() : null))
 			.then((p: { server?: boolean; setup?: boolean } | null) => setSetupMode(p?.setup ? "setup" : p?.server ? "server" : null))
 			.catch(() => {});
-	}, [fatal]);
+	}, [fatal, activePeerId]);
 
 	useEffect(() => {
 		let stop: (() => void) | undefined;
 		let firstOpen = true;
+		let alive = true;
 		(async () => {
 			const c = getConn();
 			if (c && c.base && c.base !== location.origin) await refreshFromRendezvous();
 			try {
 				await loadSystem();
-				void useThemeLibrary.getState().refresh();
+				if (!alive) return;
+				void useThemeLibrary.getState().refresh().catch(() => {});
 				await loadAgents();
+				if (!alive) return;
 				await loadRooms().catch(() => {});
+				if (!alive) return;
 			} catch (e) {
-				setFatal(e instanceof ApiError && e.status === 401 ? "unpaired" : "offline");
+				if (!alive) return;
+				const unauthorized = e instanceof ApiError && e.status === 401;
+				setFatal(unauthorized ? "unpaired" : "offline");
+				set({ conn: unauthorized ? "unauthorized" : "closed" });
+				if (activePeerId) useRemotePeers.setState({ peerError: { kind: unauthorized ? "unauthorized" : "offline", message: unauthorized ? "授权已被对方撤销，请重新配对。" : "请确认对方电脑已开机、应用正在运行，并且开启了远程访问。" } });
 				return;
 			}
 			stop = connectWs(handle, (s) => {
+				if (!alive) return;
 				set({ conn: s });
+				if (activePeerId && s === "closed") useRemotePeers.setState({ peerError: { kind: "offline", message: "连不上对方电脑，请确认对方已开机并开启远程访问。" } });
 				if (s === "open") {
+					useRemotePeers.setState({ peerError: null });
+					setFatal(null);
 					// 首次连接：上面初始 loadSystem/loadAgents/loadRooms 已经拉过快照，不再重复拉一遍
 					// （否则首屏聊天 JSON 会被拉两次）。断线重连才需要重新同步。
 					if (firstOpen) {
@@ -68,12 +94,12 @@ export default function App({ desktopPeers }: { desktopPeers?: DesktopPeerPort }
 						return;
 					}
 					// 重连后重新拉取快照，保证所有设备一致
-					void loadSystem();
+					void loadSystem().catch(() => {});
 					void loadAgents().then(() => {
 						const st = useStore.getState();
-						if (st.room) void selectRoom(st.room);
-						else if (st.current) void selectAgent(st.current);
-					});
+						if (st.room) void selectRoom(st.room).catch(() => {});
+						else if (st.current) void selectAgent(st.current).catch(() => {});
+					}).catch(() => {});
 					void loadRooms().catch(() => {});
 				}
 				if (s === "unauthorized") setFatal("unpaired");
@@ -87,21 +113,27 @@ export default function App({ desktopPeers }: { desktopPeers?: DesktopPeerPort }
 		};
 		navigator.serviceWorker?.addEventListener("message", onMsg);
 		return () => {
+			alive = false;
 			stop?.();
 			navigator.serviceWorker?.removeEventListener("message", onMsg);
 		};
-	}, []);
+	}, [activePeerId]);
 
 	useEffect(() => {
 		const st = useStore.getState();
 		// 这里只补首次快照的加载；侧栏 selectAgent 已启动/完成的请求不再重复。
-		if (current && !st.room && !st.msgState[current]?.loading && !st.msgState[current]?.loaded) void selectAgent(current);
+		if (current && !st.room && !st.msgState[current]?.loading && !st.msgState[current]?.loaded) void selectAgent(current).catch(() => {});
 	}, [current]);
 	useEffect(() => {
-		if (room) void selectRoom(room);
+		if (room) void selectRoom(room).catch(() => {});
 	}, [room]);
 	const tabs = subagentTabs.filter((t) => room ? t.roomId === room : !t.roomId && t.agent_id === current && t.conversation_id === convs[current ?? ""]?.current);
 
+	if (activePeerId && (fatal || peerError)) return <main className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center" data-testid="remote-peer-recovery">
+		<h1 className="text-lg font-semibold">{fatal === "unpaired" || peerError?.kind === "unauthorized" ? "授权已被对方撤销" : "连不上对方电脑"}</h1>
+		<p className="max-w-md text-sm text-mut">{peerError?.message ?? "请确认对方电脑已开机、应用正在运行；授权失效时请重新配对。"}</p>
+		<div className="flex flex-wrap justify-center gap-2"><Button onClick={retry}>重试连接</Button><Button onClick={() => openConnectModal(activePeerId)}>重新配对</Button><Button variant="primary" onClick={() => switchToPeer(null)}>切回本机</Button></div>
+	</main>;
 	if (fatal)
 		return (
 			<div className="flex min-h-full flex-col items-center justify-center gap-4 overflow-y-auto p-8 text-center" data-testid={fatal === "unpaired" ? "unpaired" : "offline"}>
@@ -137,7 +169,6 @@ export default function App({ desktopPeers }: { desktopPeers?: DesktopPeerPort }
 		<div
 			className={`pa-app ${L.sideDocked ? "side-docked" : "side-hidden"} ${L.sideDrawer ? "side-drawer" : ""}`}
 			style={{ ["--side-w" as string]: `${layout.sideW}px` }}
-			inert={peerOpen}
 		>
 			<div className="pa-bg-layer" aria-hidden="true">
 				<i className="pa-b1" />
@@ -148,7 +179,7 @@ export default function App({ desktopPeers }: { desktopPeers?: DesktopPeerPort }
 			{L.sideDrawer && !workspaceCoversChat && <div className={`fixed inset-0 z-40 bg-black/40 transition-opacity ${drawer ? "opacity-100" : "pointer-events-none opacity-0"}`} onClick={() => set({ drawer: false })} />}
 			{(L.sideDocked || L.sideDrawer) && (
 				<div inert={workspaceCoversChat} className={`pa-drawer transition-transform ${L.sideDrawer ? (drawer ? "translate-x-0" : "-translate-x-[110%]") : ""}`}>
-					<Sidebar desktopPeers={desktopPeers} onPeerOpen={setPeerOpen} />
+					<Sidebar />
 					{L.sideDocked && <Resizer side="right" value={layout.sideW} onChange={(v) => setLayout({ sideW: clampSide(v) })} onReset={() => setLayout({ sideW: SIDE.def })} onCollapse={() => setLayout({ sideCollapsed: true })} label="调整助理列表宽度" />}
 				</div>
 			)}

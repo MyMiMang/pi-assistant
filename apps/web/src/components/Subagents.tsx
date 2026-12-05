@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
-import { api, getAgentSubagentSettings, setAgentSubagentSettings, type SubagentSettingsResponse } from "../api";
+import { getActivePeerId, getTargetEpoch, api, getAgentSubagentSettings, setAgentSubagentSettings, type SubagentSettingsResponse } from "../api";
 import type { Message } from "../types";
 import { Button, Help } from "./ui";
 import { SidePanel, activateWorkspace } from "./SidePanel";
@@ -193,7 +193,8 @@ type HelperQuery = { agentId?: string; conversation?: string; room?: string };
 // 同一个查询只开一个 3 秒轮询：「执行」入口和群成员 / 单聊顶部的工作状态共用同一份帮手列表
 const pollers = new Map<string, { rows: Subagent[]; subs: Set<(v: Subagent[]) => void>; timer?: ReturnType<typeof setInterval> }>();
 function useSubagentRows({ agentId, conversation, room }: HelperQuery) {
-	const key = new URLSearchParams({ ...(agentId ? { agent: agentId } : {}), ...(conversation ? { conversation } : {}), ...(room ? { room } : {}) }).toString();
+	const query = new URLSearchParams({ ...(agentId ? { agent: agentId } : {}), ...(conversation ? { conversation } : {}), ...(room ? { room } : {}) }).toString();
+	const key = `${getActivePeerId() ?? "local"}:${query}`;
 	const [rows, setRows] = useState<Subagent[]>(() => pollers.get(key)?.rows ?? []);
 	useEffect(() => {
 		const p = pollers.get(key) ?? { rows: [], subs: new Set() };
@@ -201,7 +202,8 @@ function useSubagentRows({ agentId, conversation, room }: HelperQuery) {
 		p.subs.add(setRows);
 		setRows(p.rows);
 		if (!p.timer) {
-			const load = () => void api<Subagent[]>(`/api/subagents?${key}`).then((v) => { p.rows = v; p.subs.forEach((f) => f(v)); }).catch(() => {});
+			const epoch = getTargetEpoch();
+			const load = () => epoch === getTargetEpoch() && void api<Subagent[]>(`/api/subagents?${query}`).then((v) => { p.rows = v; p.subs.forEach((f) => f(v)); }).catch(() => {});
 			load();
 			p.timer = setInterval(load, 3000);
 		}

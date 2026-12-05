@@ -1,5 +1,5 @@
 import { MAX_UPLOAD_SIZE, UPLOAD_CHUNK_SIZE } from "@pi-assistant/shared";
-import { api } from "./api.ts";
+import { api, getTargetEpoch } from "./api.ts";
 import type { Attachment } from "./types.ts";
 
 /** 只报告服务端确认的字节数；不把网络已发送当成上传成功。 */
@@ -10,6 +10,7 @@ export async function uploadChunks(path: string, file: File, onProgress?: Upload
 	if (file.size > MAX_UPLOAD_SIZE) throw new Error("单个文件不能超过 2GB。");
 	if (!Number.isSafeInteger(chunkSize) || chunkSize < 1 || chunkSize > UPLOAD_CHUNK_SIZE) throw new Error("上传分块大小无效。");
 	signal?.throwIfAborted();
+	const epoch = getTargetEpoch();
 	let uploadId: string | undefined;
 	try {
 		// 创建请求不随 signal 中断：即便用户此时取消，也先取回编号再清理，避免留下未知会话。
@@ -36,7 +37,7 @@ export async function uploadChunks(path: string, file: File, onProgress?: Upload
 		} while (offset < file.size);
 		throw new Error("文件上传未完成，请重试。");
 	} catch (error) {
-		if (uploadId) {
+		if (uploadId && epoch === getTargetEpoch()) {
 			try {
 				await api(`${path}/${encodeURIComponent(uploadId)}`, { method: "DELETE" });
 			} catch { /* 清理失败不覆盖原始错误，也不复用已取消的 signal。 */ }

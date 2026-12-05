@@ -6,7 +6,7 @@ import { Hand, Loader2, Maximize2, MonitorPlay, Pause, Play, Power, Settings2, U
 import { t } from "../i18n";
 import { idleLabel } from "../routine-schedule";
 import { useEffect, useRef, useState } from "react";
-import { api, base } from "../api";
+import { api, wsUrl } from "../api";
 import { useStore } from "../store";
 import { Badge, Button, cx, ErrorBox, useConfirm } from "./ui";
 
@@ -71,7 +71,7 @@ export function DesktopView({ agentId }: { agentId: string }) {
 			const { default: RFB } = await import("@novnc/novnc");
 			const { ticket } = await api(`/api/agents/${agentId}/desktop/ticket`, { method: "POST", json: { screen: watching } });
 			if (cancelled || !box.current) return;
-			const url = `${(base() || location.origin).replace(/^http/, "ws")}/desktop/ws?ticket=${encodeURIComponent(ticket)}`;
+			const url = wsUrl(`/desktop/ws?ticket=${encodeURIComponent(ticket)}`);
 			const r = new RFB(box.current, url);
 			r.viewOnly = true;
 			r.scaleViewport = true;

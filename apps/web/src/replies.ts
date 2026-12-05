@@ -1,3 +1,4 @@
+import { getActivePeerId } from "./api";
 /**
  * 消息「引用回复」的纯逻辑（无 React / 无 DOM），便于 node:test 直接验证。
  * 设计见 docs/design/message-replies-ui.md。
@@ -218,8 +219,9 @@ export function resolveAgentReplyTarget(ref: ReplyRef | null, agentName: string)
 }
 
 // ------------------------------------------------------------------ draft key（每对话 / 群 / 子代理独立）
+const targetScope = () => getActivePeerId() ? `peer:${getActivePeerId()}:` : "";
 export const replyDraftKey = {
-	agent: (agentId: string, conversationId?: string | null) => `a:${agentId}:${conversationId ?? ""}`,
-	room: (roomId: string) => `r:${roomId}`,
-	subagent: (subagentId: string) => `s:${subagentId}`,
+	agent: (agentId: string, conversationId?: string | null) => `${targetScope()}a:${agentId}:${conversationId ?? ""}`,
+	room: (roomId: string) => `${targetScope()}r:${roomId}`,
+	subagent: (subagentId: string) => `${targetScope()}s:${subagentId}`,
 };

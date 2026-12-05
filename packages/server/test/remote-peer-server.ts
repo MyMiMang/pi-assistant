@@ -1,0 +1,15 @@
+import "./setup.ts";
+process.env.PIA_PORT="0";
+process.env.PIA_SECRETS="file";
+process.env.PIA_TRUST_LOOPBACK=process.env.PIA_TEST_REMOTE==="1"?"0":"1";
+const {initModels}=await import("../src/models.ts");
+const {memoryCredentialStore}=await import("./in-memory-credentials.ts");
+await initModels(memoryCredentialStore());
+const {createPairCode,claimPairCode,pairStatus}=await import("../src/auth.ts");
+const claim=claimPairCode(createPairCode({preApproved:true,grantOwner:true}).code,"fixture admin","test");
+if(!claim.ok)throw new Error("fixture setup failed");
+const token=pairStatus(claim.deviceId).token;
+const {startHttp}=await import("../src/http.ts");
+const server=startHttp();
+if(!server.listening)await new Promise<void>(r=>server.once("listening",r));
+process.send?.({port:(server.address() as import("node:net").AddressInfo).port,token});

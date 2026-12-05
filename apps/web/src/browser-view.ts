@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { sameBrowserIdentity, type BrowserFrame, type BrowserPageInfo, type BrowserState } from "@pi-assistant/shared";
-import { api, base } from "./api";
+import { api, wsUrl } from "./api";
 import { createBrowserFrameState, decodeBrowserFrame, drawBrowserFrame } from "./browser-frame";
 import { createBrowserWheel } from "./browser-wheel";
 
@@ -82,7 +82,7 @@ export function useBrowserView(agentId: string, pageId: string | null, visible: 
 		};
 		void api<{ ticket: string }>(`/api/agents/${agentId}/browser/ticket`, { method: "POST", json: { pageId } }).then(({ ticket }) => {
 			if (!live) return;
-			const url = new URL(`${base()}/browser/ws`, location.origin); url.protocol = url.protocol === "https:" ? "wss:" : "ws:"; url.searchParams.set("ticket", ticket);
+			const url = new URL(wsUrl("/browser/ws")); url.searchParams.set("ticket", ticket);
 			ws = new WebSocket(url);
 			ws.onmessage = (event) => {
 				if (!live) return;

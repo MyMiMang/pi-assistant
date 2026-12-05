@@ -99,14 +99,14 @@ export const formatShortCode = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;
  * 同时生成一个好输入的短码（ABCD-EFGH），和二维码里的长码是同一张“票”：任一个用掉，另一个也作废。
  * 用途：iOS「添加到主屏幕」的 App 和 Safari 不共享存储，需要在 App 里手动输一次。
  */
-export function createPairCode(opts: { preApproved?: boolean } = {}) {
+export function createPairCode(opts: { preApproved?: boolean; grantOwner?: boolean } = {}) {
 	const code = b64url(randomBytes(24));
 	let short = newShortCode();
 	const expiresAt = now() + CODE_TTL;
 	db.prepare("DELETE FROM pair_codes WHERE expires_at < ? OR used_at IS NOT NULL").run(now());
 	while (db.prepare("SELECT 1 FROM pair_codes WHERE short_hash = ?").get(sha256(short))) short = newShortCode();
-	db.prepare("INSERT INTO pair_codes(code_hash, expires_at, pre_approved, short_hash) VALUES(?, ?, ?, ?)").run(sha256(code), expiresAt, opts.preApproved ? 1 : 0, sha256(short));
-	return { code, shortCode: formatShortCode(short), expiresAt, preApproved: !!opts.preApproved };
+	db.prepare("INSERT INTO pair_codes(code_hash, expires_at, pre_approved, short_hash, grant_owner) VALUES(?, ?, ?, ?, ?)").run(sha256(code), expiresAt, opts.preApproved === true ? 1 : 0, sha256(short), opts.preApproved === true && opts.grantOwner === true ? 1 : 0);
+	return { code, shortCode: formatShortCode(short), expiresAt, preApproved: !!opts.preApproved, grantOwner: opts.preApproved === true && opts.grantOwner === true };
 }
 
 /** code 可以是二维码里的长码，也可以是手输的短码（大小写、空格、横线都行）。 */
@@ -114,7 +114,7 @@ export function claimPairCode(code: string, name: string, platform: string): { o
 	failures = failures.filter((t) => t > now() - 15 * 60_000);
 	if (failures.length >= MAX_FAILURES) return { ok: false, error: "too_many_attempts" };
 	const short = normalizeShortCode(code);
-	type Row = { code_hash: string; expires_at: number; used_at: number | null; pre_approved: number; owner: number };
+	type Row = { code_hash: string; expires_at: number; used_at: number | null; pre_approved: number; owner: number; grant_owner: number };
 	const row = (short ? db.prepare("SELECT * FROM pair_codes WHERE short_hash = ?").get(sha256(short)) : db.prepare("SELECT * FROM pair_codes WHERE code_hash = ?").get(sha256(code))) as Row | undefined;
 	if (!row || row.used_at || row.expires_at < now()) {
 		failures.push(now());
@@ -133,7 +133,7 @@ export function claimPairCode(code: string, name: string, platform: string): { o
 		return { ok: true, deviceId: id, preApproved: true };
 	}
 	if (row.pre_approved) {
-		approveDevice(id);
+		approveDevice(id, { owner: !!row.grant_owner });
 		return { ok: true, deviceId: id, preApproved: true };
 	}
 	bus.emit({ type: "device.pending", device: getDevice(id) });
@@ -142,11 +142,12 @@ export function claimPairCode(code: string, name: string, platform: string): { o
 /** 测试用：清空失败计数。 */
 export const _resetPairFailures = () => void (failures = []);
 
-export function approveDevice(id: string) {
+export function approveDevice(id: string, opts?: { owner?: boolean }) {
 	const d = getDevice(id);
 	if (!d || d.status !== "pending") return false;
 	const token = `hh_${b64url(randomBytes(32))}`;
 	db.prepare("UPDATE devices SET status = 'active', token_hash = ? WHERE id = ?").run(sha256(token), id);
+	if (opts?.owner !== undefined) db.prepare("UPDATE devices SET owner = ? WHERE id = ?").run(opts.owner ? 1 : 0, id);
 	issuedTokens.set(id, token);
 	setTimeout(() => issuedTokens.delete(id), 10 * 60_000).unref();
 	bus.emit({ type: "devices.changed" });
@@ -163,13 +164,13 @@ export function revokeDevice(id: string) {
 	bus.emit({ type: "device.revoked", deviceId: id });
 }
 /** 手机轮询配对结果；批准后 token 只返回一次。 */
-export function pairStatus(id: string): { status: string; token?: string } {
+export function pairStatus(id: string): { status: string; token?: string; owner?: boolean } {
 	const d = getDevice(id);
 	if (!d) return { status: "unknown" };
 	if (d.status === "active") {
 		const token = issuedTokens.get(id);
 		issuedTokens.delete(id);
-		return token ? { status: "active", token } : { status: "active" };
+		return { status: "active", owner: !!d.owner, ...(token ? { token } : {}) };
 	}
 	return { status: d.status };
 }
@@ -187,7 +188,7 @@ export const hasOwner = () => !!db.prepare("SELECT 1 FROM devices WHERE status =
 export function setOwner(id: string, owner: boolean) {
 	const d = getDevice(id);
 	if (!d || d.status !== "active") return false;
-	if (!owner && d.owner && (db.prepare("SELECT COUNT(*) AS n FROM devices WHERE status = 'active' AND owner = 1").get() as { n: number }).n <= 1) throw new Error("至少要保留一台主人设备");
+	if (!config.trustLoopback && !owner && d.owner && (db.prepare("SELECT COUNT(*) AS n FROM devices WHERE status = 'active' AND owner = 1").get() as { n: number }).n <= 1) throw new Error("至少要保留一台主人设备");
 	db.prepare("UPDATE devices SET owner = ? WHERE id = ?").run(owner ? 1 : 0, id);
 	bus.emit({ type: "devices.changed" });
 	return true;

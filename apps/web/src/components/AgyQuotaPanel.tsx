@@ -5,14 +5,15 @@
 import type { AgyAccountQuota, AgyQuotaBucket, AgyQuotaGroup, AgyQuotaMapResponse } from "@pi-assistant/shared";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api, base } from "../api";
+import { ApiError, api, base, getActivePeerId } from "../api";
+import { useStore } from "../store";
 import { Button, cx } from "./ui";
 
 export const AGY_ACCOUNTS_URL = "/api/agy-rt-import";
 export const AGY_DEFAULT_QUOTA_KEY = "__default__";
 
 export function isLocalAgyPage() {
-	return !base() && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+	return (getActivePeerId() ? !!useStore.getState().system?.local : !base()) && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 }
 
 async function agyQuotaApi<T>(suffix: "/quota" | "/quota/refresh", json?: object, signal?: AbortSignal) {

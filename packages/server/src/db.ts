@@ -163,6 +163,7 @@ for (const [table, col, ddl] of [
 	["pair_codes", "pre_approved", "INTEGER NOT NULL DEFAULT 0"],
 	["pair_codes", "short_hash", "TEXT"],
 	["pair_codes", "owner", "INTEGER NOT NULL DEFAULT 0"],
+	["pair_codes", "grant_owner", "INTEGER NOT NULL DEFAULT 0"],
 	["devices", "owner", "INTEGER NOT NULL DEFAULT 0"],
 	["agents", "conversation_id", "TEXT"],
 	["agents", "memory_provider", "TEXT"],
@@ -219,3 +220,10 @@ for (const a of db.prepare("SELECT id, session_file, created_at FROM agents WHER
 	db.prepare("UPDATE messages SET conversation_id = ? WHERE agent_id = ? AND conversation_id IS NULL").run(id, a.id);
 	db.prepare("UPDATE tasks SET conversation_id = ? WHERE agent_id = ? AND conversation_id IS NULL").run(id, a.id);
 }
+
+db.exec(`CREATE TABLE IF NOT EXISTS remote_peers (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, server_id TEXT NOT NULL UNIQUE,
+ public_key TEXT NOT NULL, base_url TEXT NOT NULL, entry_origin TEXT,
+ device_id TEXT NOT NULL, sealed_token TEXT NOT NULL,
+ owner INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used_at INTEGER
+)`);

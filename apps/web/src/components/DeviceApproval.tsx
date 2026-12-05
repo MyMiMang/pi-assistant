@@ -1,32 +1,39 @@
-import { Smartphone } from "lucide-react";
+import { Monitor, Smartphone } from "lucide-react";
+import { useState } from "react";
 import { api } from "../api";
+import { approveDevice, devicePlatformLabel } from "../device-access";
 import { useStore } from "../store";
-import { Button, Modal } from "./ui";
+import { Button, ErrorBox, Modal } from "./ui";
 
-/** 电脑端确认新设备配对（防止二维码被偷拍后被冒用）。 */
+/** 对方申请连接：只有明确选择完全控制才传 owner:true。 */
 export default function DeviceApproval() {
 	const { pendingDevices, set } = useStore();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState("");
 	const d = pendingDevices[0];
-	const close = () => set({ pendingDevices: pendingDevices.slice(1) });
+	const close = () => { set({ pendingDevices: useStore.getState().pendingDevices.filter(x => x.id !== d.id) }); setError(""); };
 	if (!d) return null;
-	return (
-		<Modal open onClose={close} title="新设备请求连接">
-			<div className="space-y-4 p-5 text-center">
-				<Smartphone size={40} className="mx-auto text-accent" />
-				<div>
-					<div className="font-semibold">{d.name}</div>
-					<div className="text-sm text-zinc-500">{d.platform}</div>
-				</div>
-				<p className="text-sm text-zinc-500">允许后，这台设备可以随时访问你的助理。只批准你自己的设备。</p>
-				<div className="flex justify-center gap-2">
-					<Button variant="outline" onClick={async () => (await api(`/api/devices/${d.id}/reject`, { method: "POST" }), close())}>
-						拒绝
-					</Button>
-					<Button variant="primary" onClick={async () => (await api(`/api/devices/${d.id}/approve`, { method: "POST" }), close())}>
-						允许连接
-					</Button>
-				</div>
+	const act = async (owner: boolean | null) => {
+		setBusy(true); setError("");
+		try {
+			if (owner === null) await api(`/api/devices/${encodeURIComponent(d.id)}/reject`, { method: "POST" });
+			else await approveDevice(d.id, owner);
+			close();
+		} catch (e) { setError(e instanceof Error ? e.message : "操作失败，请重试"); }
+		finally { setBusy(false); }
+	};
+	const platform = devicePlatformLabel(d.platform);
+	return <Modal open onClose={() => !busy && close()} title="新设备请求连接">
+		<div className="space-y-4 p-5 text-center">
+			{platform === "手机端" ? <Smartphone size={40} className="mx-auto text-accent" /> : <Monitor size={40} className="mx-auto text-accent" />}
+			<div><div className="break-words font-semibold">{d.name}</div><div className="text-sm text-mut">{platform} · {d.platform}</div></div>
+			<p className="text-sm text-mut">日常使用可访问助理和对话。完全控制等同在这台电脑本地操作，可改全部设置。只批准你信任的设备。</p>
+			{error && <ErrorBox text={error} />}
+			<div className="flex flex-wrap justify-center gap-2">
+				<Button disabled={busy} variant="outline" onClick={() => void act(null)}>拒绝</Button>
+				<Button disabled={busy} variant="primary" onClick={() => void act(false)}>允许（日常使用）</Button>
+				<Button disabled={busy} variant="outline" onClick={() => void act(true)}>允许并授予完全控制</Button>
 			</div>
-		</Modal>
-	);
+		</div>
+	</Modal>;
 }

@@ -14,7 +14,6 @@ import { initModels, models } from "../src/models.ts";
 import { MOCK_MODEL, MOCK_PROVIDER, registerMockProvider } from "../src/pi-adapter/mock-provider.ts";
 import { runtime, disposeConversationRuntime } from "../src/runtime.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
-import { restrictDesktopText } from "../src/routes/desktop-pair.ts";
 import { setRoomHooks } from "../src/agent-runtime/room-hooks.ts";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { runtimes } from "../src/agent-runtime/agent-runtime.ts";
@@ -23,7 +22,7 @@ await initModels(memoryCredentialStore());
 await registerMockProvider(models);
 setSetting("defaultModel", { provider: MOCK_PROVIDER, id: MOCK_MODEL });
 const app = new Hono<Env>();
-app.use("*", (c,next) => { if(c.req.header("x-fixture-desktop")) restrictDesktopText(c.req.raw); c.set("caller",{local:true,deviceId:null,ip:"fixture"}); return next(); });
+app.use("*", (c,next) => { c.set("caller",{local:true,deviceId:null,ip:"fixture"}); return next(); });
 mountAgentRoutes(app); mountAgentReceiptRoutes(app);
 const server = serve({fetch:app.fetch,hostname:"127.0.0.1",port:0});
 await once(server,"listening");
@@ -214,11 +213,9 @@ test("real queued message recall, busy abort and stop text",async()=>{
  await waitFor(()=>R.getAgentReceipt(stop.body.receipt.id)?.status==="fired");
  assert.ok(["stopped","aborted"].includes(R.getAgentReceipt(stop.body.receipt.id)!.outcome!));
 });
-test("desktop restriction, room target and caller cap fail closed",async()=>{
+test("room target and caller cap fail closed",async()=>{
  const a=agent(),b=agent();
- const response=await fetch(base+"/api/agents/"+b.id+"/messages",{method:"POST",headers:{"content-type":"application/json","x-fixture-desktop":"1"},body:JSON.stringify({text:"x",clientId:"desktop",conversationId:b.cid,receipt:{agentId:a.id}})});
- assert.equal(response.status,400);
- assert.equal(db.prepare("SELECT 1 FROM messages WHERE client_id='desktop'").get(),undefined);
+
  setRoomHooks({info:(id,cid)=>id===a.id && cid===a.cid ? {key:"fixture",rules:[]} : null,projectContext:()=>"",extensions:()=>[],busyInRoom:()=>false});
  assert.equal((await send(b,a)).body.code,"invalid_receipt_target");
  setRoomHooks({info:()=>null,projectContext:()=>"",extensions:()=>[],busyInRoom:()=>false});

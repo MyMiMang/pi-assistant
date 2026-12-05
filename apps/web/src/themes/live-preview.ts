@@ -4,6 +4,7 @@
  * 预览只改运行时 DOM 与临时 `<style id="pa-theme-preview">`，绝不写 localStorage；
  * 连续推送多版预览时保留最初进入预览前的快照，点击「取消恢复」可无损还原。
  */
+import { getTargetEpoch } from "../api";
 import type { ThemeManifestV1 } from "@pi-assistant/shared";
 import { create } from "zustand";
 import { loadCustomThemes, pushThemePreviewToServer, saveThemeToServer, syncThemesFromServer, unregisterPreviewTheme } from "./custom-store.ts";
@@ -33,7 +34,9 @@ export const useThemeLibrary = create<ThemeLibraryStore>((set, get) => ({
 	themesDir: "",
 	preview: null,
 	async refresh() {
+		const epoch = getTargetEpoch();
 		const r = await syncThemesFromServer();
+		if (epoch !== getTargetEpoch()) return [];
 		set({ themes: r.themes, ...(r.themesDir ? { themesDir: r.themesDir } : {}) });
 		if (!get().preview && bridge) {
 			try {

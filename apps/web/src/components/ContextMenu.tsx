@@ -88,9 +88,11 @@ export function AppContextMenuHost() {
 			const shown = items.filter((x): x is MenuItem => !!x);
 			setMenu(shown.length ? { x: e.clientX, y: e.clientY, items: shown } : null);
 		};
+		window.addEventListener("pia-target-reset", close);
 		document.addEventListener("mousedown", rememberSelection, true);
 		document.addEventListener("contextmenu", onMenu);
 		return () => {
+			window.removeEventListener("pia-target-reset", close);
 			document.removeEventListener("mousedown", rememberSelection, true);
 			document.removeEventListener("contextmenu", onMenu);
 		};

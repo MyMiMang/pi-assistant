@@ -36,6 +36,7 @@ export function openImageViewer(item: ViewerImage) {
 
 /** 全局挂载一次（App.tsx） */
 export function ImageViewerHost() {
+	useEffect(() => { const close = () => useViewer.getState().close(); window.addEventListener("pia-target-reset", close); return () => window.removeEventListener("pia-target-reset", close); }, []);
 	const item = useViewer((s) => s.item);
 	const close = useViewer((s) => s.close);
 	if (!item) return null;

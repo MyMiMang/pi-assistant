@@ -1,7 +1,7 @@
 import { Check, ChevronDown, CircleHelp, type LucideIcon, X } from "lucide-react";
 import { type ButtonHTMLAttributes, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { fetchBlob } from "../api";
+import { getActivePeerId, fetchBlob } from "../api";
 import { copyText } from "../clipboard";
 import { escLayers } from "../esc-layer";
 import { useBackdropDismiss, useModalFocus } from "../modal-focus";
@@ -39,9 +39,9 @@ export function Avatar({ text, color, size = 36, running, agentId, src, testId }
 	useEffect(() => {
 		if (src) return setUrl(src);
 		if (!isImg) return setUrl(null);
-		const key = `${agentId}:${text}`;
+		const key = `${getActivePeerId() ?? "local"}:${agentId}:${text}`;
 		let p = avatarCache.get(key);
-		if (!p) avatarCache.set(key, (p = fetchBlob(`/api/agents/${agentId}/avatar?v=${text.slice(4)}`).then((b) => URL.createObjectURL(b))));
+		if (!p) avatarCache.set(key, (p = fetchBlob(`/api/agents/${agentId}/avatar?v=${text.slice(4)}`).then((b) => URL.createObjectURL(b)).catch(e => { avatarCache.delete(key); throw e; })));
 		let live = true;
 		p.then((u) => live && setUrl(u)).catch(() => {});
 		return () => void (live = false);

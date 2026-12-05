@@ -7,7 +7,7 @@
  * - 内置主题只读：`isBuiltinSkin` 保护，另存走新 id，绝不覆盖 / 删除内置。
  */
 import { stripReferenceImages, type ThemeManifestV1 } from "@pi-assistant/shared";
-import { ApiError, api } from "../api.ts";
+import { ApiError, api, getActivePeerId, getTargetEpoch } from "../api.ts";
 import type { ServerThemesResponse, ThemeSchemaInfo } from "../types.ts";
 import { customSkinId, manifestIdFromSkin, manifestToCss, themeDefFromManifest, validateThemeManifestCompat } from "./manifest.ts";
 import { registerTheme, REMOVED_SKINS, THEMES, unregisterTheme } from "./registry.ts";
@@ -24,7 +24,11 @@ export interface StorageLike {
 
 function safeStorage(): StorageLike | null {
 	try {
-		return typeof localStorage !== "undefined" ? localStorage : null;
+		if (typeof localStorage === "undefined") return null;
+		const peer = getActivePeerId();
+		if (!peer) return localStorage;
+		const prefix = `peer:${peer}:`;
+		return { getItem: key => localStorage.getItem(prefix + key), setItem: (key, value) => localStorage.setItem(prefix + key, value), removeItem: key => localStorage.removeItem(prefix + key) };
 	} catch {
 		return null;
 	}
@@ -211,12 +215,13 @@ let migratedOnce = false;
  * - 服务端尚未提供该接口或离线时优雅降级为本地库存，不阻塞启动。
  */
 export async function syncThemesFromServer(): Promise<{ themes: ThemeManifestV1[]; themesDir: string; synced: boolean }> {
+	const epoch = getTargetEpoch();
 	const local = loadCustomThemes();
 	try {
 		const res = await api<ServerThemesResponse>("/api/themes");
 		let list = filterValidThemes(Array.isArray(res?.themes) ? res.themes : []);
 		const themesDir = typeof res?.themesDir === "string" ? res.themesDir : "";
-		if (!migratedOnce && local.length) {
+		if (!getActivePeerId() && !migratedOnce && local.length) {
 			migratedOnce = true;
 			const remoteIds = new Set(list.map((m) => m.id));
 			const missing = local.filter((m) => !remoteIds.has(m.id));
@@ -234,9 +239,11 @@ export async function syncThemesFromServer(): Promise<{ themes: ThemeManifestV1[
 				}
 			}
 		}
+		if (epoch !== getTargetEpoch()) throw new DOMException("目标已切换", "AbortError");
 		installCustomThemeList(list);
 		return { themes: list, themesDir, synced: true };
-	} catch {
+	} catch (e) {
+		if (epoch !== getTargetEpoch()) throw e;
 		installCustomThemes();
 		return { themes: local, themesDir: "", synced: false };
 	}

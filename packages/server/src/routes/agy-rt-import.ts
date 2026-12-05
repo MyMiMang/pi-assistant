@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { AgyRtError, createAgyRtImport, type AgyRtBackend } from "../cli-agents/agy-rt-import.ts";
-import type { Env } from "./common.ts";
+import { isAdmin, type Env } from "./common.ts";
 import type { createAgyAccountVault } from "../cli-agents/agy-account-vault.ts";
 import type { createAgyQuotaService } from "../cli-agents/agy-quota.ts";
 
@@ -10,7 +10,7 @@ export function mountAgyRtImport(app: Hono<Env>, backend?: AgyRtBackend, account
 	const path = "/api/agy-rt-import";
 	const guard = async (c: import("hono").Context<Env>, next: import("hono").Next) => {
 		c.header("Cache-Control", "no-store");
-		if (!c.get("caller").local) return c.json({ error: "local_only" }, 403);
+		if (!isAdmin(c)) return c.json({ error: "local_only" }, 403);
 		await next();
 	};
 	app.get(path, guard, async c => {

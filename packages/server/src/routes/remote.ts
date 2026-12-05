@@ -71,8 +71,8 @@ export function mountRemoteRoutes(app: Hono<Env>) {
 	});
 	// ---------------------------------------------------------------- 配对与设备
 	app.post("/api/pair/start", localOnly, async (c) => {
-		const b = await c.req.json<{ preApproved?: boolean }>().catch(() => ({}) as { preApproved?: boolean });
-		const { code, shortCode, expiresAt, preApproved } = createPairCode({ preApproved: b.preApproved === true });
+		const b = await c.req.json<{ preApproved?: boolean; owner?: boolean }>().catch(() => ({}) as { preApproved?: boolean; owner?: boolean });
+		const { code, shortCode, expiresAt, preApproved, grantOwner } = createPairCode({ preApproved: b.preApproved === true, grantOwner: b.preApproved === true && b.owner === true });
 		const id = identity();
 		const t = tunnelStatus();
 		const reqOrigin = new URL(c.req.url).origin;
@@ -81,7 +81,7 @@ export function mountRemoteRoutes(app: Hono<Env>) {
 		// 入口域名可用（已成功注册 Rendezvous）时，二维码指向固定入口；否则直连隧道/本机地址
 		const viaEntry = !!(t.url && entryDomain() && t.rendezvous.state === "ok");
 		const url = viaEntry ? `https://${entryDomain()}/pair#${params}` : `${direct}/pair#${params}`;
-		return c.json({ url, directUrl: `${direct}/pair#${params}`, shortCode, viaEntry, expiresAt, preApproved, qr: await QRCode.toDataURL(url, { margin: 1, width: 320 }), remote: !!t.url });
+		return c.json({ url, directUrl: `${direct}/pair#${params}`, shortCode, viaEntry, expiresAt, preApproved, owner: grantOwner, qr: await QRCode.toDataURL(url, { margin: 1, width: 320 }), remote: !!t.url });
 	});
 	app.post("/api/pair/claim", async (c) => {
 		const ip = c.get("caller").ip;
@@ -96,7 +96,10 @@ export function mountRemoteRoutes(app: Hono<Env>) {
 		return c.json(pairStatus(c.req.param("id")));
 	});
 	app.get("/api/devices", (c) => c.json(listDevices()));
-	app.post("/api/devices/:id/approve", localOnly, (c) => c.json({ ok: approveDevice(c.req.param("id")!) }));
+	app.post("/api/devices/:id/approve", localOnly, async (c) => {
+		const b = await c.req.json<{ owner?: boolean }>().catch(() => ({ owner: false }));
+		return c.json({ ok: approveDevice(c.req.param("id")!, { owner: b.owner === true }) });
+	});
 	app.post("/api/devices/:id/reject", localOnly, (c) => (rejectDevice(c.req.param("id")!), c.json({ ok: true })));
 	// 吊销：本机 / 主人可以吊销任何设备；其他设备只能退出自己
 	app.delete("/api/devices/:id", (c) => {
