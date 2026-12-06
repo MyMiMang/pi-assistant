@@ -49,6 +49,7 @@ export interface ClaudeRunOptions {
 	/** 收到 `result` 后自动关 stdin 让进程退出（默认 true；每轮一个进程） */
 	closeOnResult?: boolean;
 	baseEnv?: NodeJS.ProcessEnv;
+	preparedEnv?: NodeJS.ProcessEnv;
 	extraEnv?: Record<string, string>;
 	/** 测试可换成独立的工具桥登记表 */
 	bridge?: ToolBridge;
@@ -67,7 +68,9 @@ export class ClaudeRun {
 	private aborted = false;
 	private resolveDone!: (e: ClaudeExit) => void;
 
-	constructor(private readonly opts: ClaudeRunOptions) {
+	private readonly opts: ClaudeRunOptions;
+	constructor(opts: ClaudeRunOptions) {
+		this.opts = opts;
 		this.bridgeRun = (opts.bridge ?? toolBridge).register({ tools: opts.tools, onCall: opts.onToolCall, onCancelled: opts.onToolCancelled });
 		this.done = new Promise((resolve) => {
 			this.resolveDone = resolve;
@@ -107,7 +110,7 @@ export class ClaudeRun {
 			}
 			const { systemPrompt: _text, ...rest } = o.args ?? {};
 			const args = buildClaudeArgs({ ...rest, mcpConfigPath, systemPromptFile });
-			const env = buildClaudeEnv({ baseEnv: o.baseEnv, command: o.command, extra: o.extraEnv });
+			const env = o.preparedEnv ?? buildClaudeEnv({ baseEnv: o.baseEnv, command: o.command, extra: o.extraEnv });
 			child = spawn(o.command, [...(o.commandArgs ?? []), ...args], { cwd: o.cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 		} catch (e) {
 			this.cleanup();
@@ -117,6 +120,12 @@ export class ClaudeRun {
 		this.child = child;
 		const converter = createEventConverter();
 		let spawnError: string | undefined;
+		const redact = (text: string) => {
+			const proxy = o.preparedEnv?.HTTPS_PROXY;
+			if (!proxy || !/^http:\/\/pia:[a-f0-9]{64}@127\.0\.0\.1:/.test(proxy)) return text;
+			const { password } = new URL(proxy);
+			return text.replaceAll(password, "[已隐藏]").replaceAll(Buffer.from(`pia:${password}`).toString("base64"), "[已隐藏]");
+		};
 		let rlClosed: Promise<void> = Promise.resolve();
 
 		child.stdin!.on("error", () => {}); // 进程先退出时写 stdin 会 EPIPE，不当成崩溃
@@ -127,7 +136,7 @@ export class ClaudeRun {
 			const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
 			rlClosed = new Promise((resolve) => rl.once("close", () => resolve()));
 			rl.on("line", (line) => {
-				for (const ev of converter.convert(line)) {
+				for (const ev of converter.convert(redact(line))) {
 					if (ev.type === "result") {
 						if (o.closeOnResult !== false) child.stdin?.end();
 					}
@@ -146,7 +155,7 @@ export class ClaudeRun {
 			void (waitReader ? rlClosed : Promise.resolve()).then(() => {
 				this.bridgeRun.close(); // 还挂着的工具调用统统返回「已取消」
 				this.cleanup();
-				this.resolveDone({ code, signal, aborted: this.aborted, stderr: this.stderr.trim(), spawnError });
+				this.resolveDone({ code, signal, aborted: this.aborted, stderr: redact(this.stderr.trim()), spawnError });
 			});
 		};
 		child.once("error", (e) => {
