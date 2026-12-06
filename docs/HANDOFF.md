@@ -2,11 +2,11 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
-- 待发布候选 `v0.1.0-beta.111`（已获用户授权推送打包，待云端 CI 全绿后打 tag 发布）：**Claude Code 专属固定代理、一键防泄露体检与出口 IP 锁定熔断**（`cp_mxbuxzmi3aa627`）：
+- 最新已发布 [beta.111](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.111)（`554895ec`，含 `b37d2b0b`、`5ad519eb`）：**Claude Code 专属固定代理、一键防泄露体检与出口 IP 锁定熔断**（`cp_mxbuxzmi3aa627`），并顺手修复群聊附件 E2E 首屏历史消息竞态：
   - 后端（`packages/server/src/claude-egress/`、`routes/claude-egress.ts`）：加密配置与解析、零依赖本机 HTTP→SOCKS5 远程解析转换桥（随机本机鉴权与强制 IPv4）、登录/检测/模型/对话四处入口统一熔断拦截、进程级时区语言对齐、可取消并发排队、只读出口 IP 体检与历史记录；
   - 前端（`ClaudeEgressSection.tsx`、`ClaudeEgressProbeCard.tsx`、`claude-egress-api.ts`）：Claude Code 卡片内嵌快捷粘贴配置、防护开关、一键体检卡（含隐藏 IP 联动打码与历史记录）及 WS 实时同步；
-  - 本地 Node 24 隔离全量验收通过：typecheck、web 构建、前端 37/37 单测、服务端全量 2,376 通过 / 0 失败 / 11 跳过、`check:static`（离线跳过 `jscpd`）及 3 张真实浏览器截图人工看图验收。真实商业住宅代理与最新版 Claude CLI 实机核验待升级实测。
-- 最新已发布 [beta.110](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.110)（`598228ac`）：**Codex 共用多账号登录、万能 JSON 批量导入与双通道限流自动切号**（`cp_mxbfmpuaq7huow`）：
+  - 本地 Node 24 隔离全量验收（typecheck、web 构建、前端 37/37 单测、服务端全量 2,376 通过 / 0 失败 / 11 跳过、3 张真实浏览器截图）与同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47686664632)（6/6 含 `jscpd` 与完整 E2E）、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/47686664613)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47693417753) 全部全绿；13 项公开资产、6 项更新签名、Linux x64/arm64 SHA256 与公开 `latest.json` 已核验。真实商业住宅代理与最新版 Claude CLI 实机核验待升级实测，未触碰用户运行中 App。
+- 上一已发布 [beta.110](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.110)（`598228ac`）：**Codex 共用多账号登录、万能 JSON 批量导入与双通道限流自动切号**（`cp_mxbfmpuaq7huow`）：
   - 后端（`packages/server/src/codex-accounts/`、`pi-adapter/codex-failover.ts`、`routes/codex-accounts.ts`）：加密多账号库、官方/CPA/sub2api 万能 JSON 批量导入与去重、在线追加 OAuth 登录、`openai-codex` 双向刷新同步、受管 Codex CLI 独立 `CODEX_HOME` 与 `cli_auth_credentials_store = "file"` 隔离同步、双通道限流/401 自动切号与单账号额度隔离；
   - 前端（`CodexAccountsSection.tsx`、`CodexAccountImportPanel.tsx`、`codex-accounts-api.ts`）：直连与命令行两处共用面板、拖拽/多选最多 100 文件（2 MB）或粘贴批量导入与逐条明细、单账号状态/冷却/额度条、自动切号开关与深色开关圆点对比度修复；
   - 本地 Node 24 隔离全量验收（typecheck、web 构建、前端 32/32 单测、服务端全量 2,371 通过 / 0 失败 / 11 跳过、3 张真实浏览器截图）与同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47646866765)（6/6 含 `jscpd`）、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/47646866777)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47649295940) 全部全绿；13 项公开资产、6 项更新签名、Linux x64/arm64 SHA256 与公开 `latest.json` 已核验。真实 Codex CLI 钥匙串隔离、线上 OAuth 与线上限流自动切号待升级实测，未触碰用户运行中 App。
