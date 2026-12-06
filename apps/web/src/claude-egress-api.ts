@@ -60,12 +60,20 @@ export interface ClaudeEgressProbeResult {
 	blockReasons: string[];
 }
 
+export interface ClaudeLoginBrowserStatus {
+	active: boolean;
+	mode: "idle" | "isolated_chrome" | "unavailable";
+	chromeAvailable: boolean;
+	message?: string;
+}
+
 export interface ClaudeEgressSnapshot {
 	available: boolean;
 	config: ClaudeEgressPublicConfig;
 	lastProbe: ClaudeEgressProbeResult | null;
 	history: ClaudeEgressProbeResult[];
 	bridgeActive: boolean;
+	loginBrowser?: ClaudeLoginBrowserStatus;
 }
 
 export interface ClaudeEgressPatchRequest {

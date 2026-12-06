@@ -1,11 +1,50 @@
 import { Brain, Files, Globe, PanelsTopLeft, UserRound } from "lucide-react";
+import { useState } from "react";
+import { getOpenLinksInBuiltIn } from "../browser-links";
+import {
+	activeRoomMemberIds,
+	bindBrowserWorkspaceHost,
+	browserWorkspaceKey,
+	openUrlInBuiltInBrowser,
+	shouldOpenChatLinkInBuiltIn,
+} from "../browser-workspace";
+import { getTargetEpoch } from "../api";
+import { bindBuiltInLinkHandler } from "../externalLinks";
 import { useStore } from "../store";
 import { registerWorkspace, useWorkspace, workspaceAction } from "../workspace";
 import { WORKSPACE_START } from "../workspace-state";
 import { BrowserWorkspace } from "./BrowserWorkspace";
 import { openAgentDetails } from "./InfoPane";
 import { Input, Select } from "./ui";
-import { useState } from "react";
+
+export function openBrowserWorkspaceTab(key: string, agentIds: string[]): boolean {
+	return registerWorkspace({
+		key,
+		kind: "browser",
+		title: "网页",
+		testId: "workspace-browser",
+		fixed: true,
+		content: <BrowserWorkspace agentIds={agentIds} workspaceKey={key} />,
+	});
+}
+
+// 统一在应用宿主挂载点绑定右栏与外链拦截回调，避免 store.ts 与 workspace.ts 发生循环依赖
+bindBrowserWorkspaceHost({
+	getStoreState: () => useStore.getState(),
+	getCollapsed: () => useWorkspace.getState().collapsed,
+	openBrowserTab: openBrowserWorkspaceTab,
+	getTargetEpoch,
+});
+bindBuiltInLinkHandler({
+	canOpen: ({ anchor, url }) =>
+		shouldOpenChatLinkInBuiltIn({
+			anchor,
+			url,
+			pageOrigin: typeof location !== "undefined" ? location.origin : "",
+			openLinksInBuiltIn: getOpenLinksInBuiltIn(),
+		}),
+	open: (url) => openUrlInBuiltInBrowser(url).then(() => undefined),
+});
 
 export function openWorkspaceStart() {
 	registerWorkspace({ key: WORKSPACE_START, kind: "start", title: "新标签", content: <WorkspaceStart /> });
@@ -18,13 +57,10 @@ function WorkspaceStart() {
 	const agents = useStore(s => s.agents);
 	const [chosen, setChosen] = useState("");
 	const [query, setQuery] = useState("");
-	const ids = room ? room.members.filter(m => !m.left && !m.deleted).map(m => m.agentId) : current ? [current] : [];
+	const ids = room ? activeRoomMemberIds(room) : current ? [current] : [];
 	const choices = ids.flatMap(id => { const agent = agents.find(a => a.id === id); return agent ? [[id, agent.name] as const] : []; });
 	const target = choices.find(([id]) => id === chosen) ?? choices[0];
-	const openBrowser = () => {
-		const key = `browser:${room ? `room:${room.id}` : current ?? "none"}`;
-		registerWorkspace({ key, kind: "browser", title: "网页", testId: "workspace-browser", fixed: true, content: <BrowserWorkspace agentIds={ids} workspaceKey={key} /> });
-	};
+	const openBrowser = () => openBrowserWorkspaceTab(browserWorkspaceKey({ room: room?.id ?? null, current }), ids);
 	const shortcuts = [
 		{ id: "files", available: !!target, icon: Files, title: "文件", description: "查看该助理的上传和交付", keywords: "文档", open: () => target && openAgentDetails(target[0], "files") },
 		{ id: "browser", available: !!ids.length, icon: Globe, title: "网页", description: "查看助理已打开的网页", keywords: "浏览器", open: openBrowser },

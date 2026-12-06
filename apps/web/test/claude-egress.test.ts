@@ -47,7 +47,7 @@ Object.assign(globalThis, {
 const apiMod = await import("../src/api.ts");
 const egressApi = await import("../src/claude-egress-api.ts");
 const { ClaudeEgressProbeCard } = await import("../src/components/ClaudeEgressProbeCard.tsx");
-const { ClaudeEgressSection } = await import("../src/components/ClaudeEgressSection.tsx");
+const { ClaudeEgressSection, ClaudeLoginBrowserNotice } = await import("../src/components/ClaudeEgressSection.tsx");
 const { useStore } = await import("../src/store.ts");
 
 const originalFetch = globalThis.fetch;
@@ -273,4 +273,37 @@ test("CliAgentCard 接入 ClaudeEgressSection，store 监听 claude-egress.chang
 	const before = useStore.getState().claudeEgressVersion;
 	useStore.getState().handle({ type: "claude-egress.changed" });
 	assert.equal(useStore.getState().claudeEgressVersion, before + 1);
+});
+
+test("ClaudeEgressSection 的 loginBrowser 三态渲染与状态提示", () => {
+	const activeHtml = renderToStaticMarkup(
+		React.createElement(ClaudeLoginBrowserNotice, {
+			loginBrowser: { active: true, mode: "isolated_chrome", chromeAvailable: true },
+		}),
+	);
+	assert.match(activeHtml, /claude-egress-login-browser/);
+	assert.match(activeHtml, /隔离登录中/);
+	assert.match(activeHtml, /已通过 Claude 专属代理启动独立隔离登录窗口/);
+
+	const unavailHtml = renderToStaticMarkup(
+		React.createElement(ClaudeLoginBrowserNotice, {
+			loginBrowser: {
+				active: false,
+				mode: "unavailable",
+				chromeAvailable: false,
+				message: "当前环境无法启动 Claude 隔离登录浏览器，请安装受支持的 Chrome 或 Edge",
+			},
+		}),
+	);
+	assert.match(unavailHtml, /暂不可用/);
+	assert.match(unavailHtml, /当前环境无法启动 Claude 隔离登录浏览器，请安装受支持的 Chrome 或 Edge/);
+	assert.match(unavailHtml, /启用专属代理后首次登录将被拦截而不会漏回电脑默认浏览器/);
+
+	const readyHtml = renderToStaticMarkup(
+		React.createElement(ClaudeLoginBrowserNotice, {
+			loginBrowser: { active: false, mode: "idle", chromeAvailable: true },
+		}),
+	);
+	assert.match(readyHtml, /已就绪/);
+	assert.match(readyHtml, /首次登录 Claude 将自动拉起同代理独立隔离浏览器窗口/);
 });

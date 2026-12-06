@@ -3,6 +3,7 @@ import { getTheme } from "./themes/registry";
 import { contrastFgForColor } from "./themes/manifest";
 import { bindAppearanceBridge, handleThemeEvent } from "./themes/live-preview";
 import { api, getTargetEpoch } from "./api";
+import { handleBrowserOpenedEvent } from "./browser-workspace";
 import { loadLayout, type LayoutPrefs, saveLayout } from "./layout";
 import { loadSelection, mergeMessages, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
 import type { Agent, AgentFolder, Conversation, Device, Helper, Message, Room, SystemInfo } from "./types";
@@ -520,19 +521,12 @@ export const useStore = create<State>((set, get) => ({
 				if (get().system) set({ system: { ...get().system!, tunnel: e.status } });
 				break;
 			case "desktop.changed": set({ desktopVersion: get().desktopVersion + 1 }); break;
-			case "cloudflare.progress": {
-				const cur = get().cloudflareSteps.filter((x) => x.step !== e.step);
-				set({ cloudflareSteps: [...cur, { step: e.step, state: e.state, detail: e.detail }] });
-				break;
-			}
-			case "tunnel.setup": {
-				const cur = get().tunnelSteps.filter((x) => x.step !== e.step);
-				set({ tunnelSteps: [...cur, { step: e.step, state: e.state, detail: e.detail }] });
-				break;
-			}
+			case "cloudflare.progress": set({ cloudflareSteps: [...get().cloudflareSteps.filter((x) => x.step !== e.step), { step: e.step, state: e.state, detail: e.detail }] }); break;
+			case "tunnel.setup": set({ tunnelSteps: [...get().tunnelSteps.filter((x) => x.step !== e.step), { step: e.step, state: e.state, detail: e.detail }] }); break;
 			case "settings.changed": set({ settingsVersion: get().settingsVersion + 1 }); void get().loadSystem().catch(() => {}); break;
 			case "codex-accounts.changed": set({ codexAccountsVersion: get().codexAccountsVersion + 1 }); break;
 			case "claude-egress.changed": set({ claudeEgressVersion: get().claudeEgressVersion + 1 }); break;
+			case "browser.opened": handleBrowserOpenedEvent(e); break;
 			case "conversations.changed": {
 				const prev = get().convs[e.agentId]?.current;
 				if (!get().convs[e.agentId] && e.agentId !== get().current) break;

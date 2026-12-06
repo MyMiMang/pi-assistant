@@ -3,14 +3,14 @@
  * - 摘要条：未启用时简洁收起，已启用或刚体检时默认展开；
  * - 快捷粘贴拆填、分栏表单（密码只加密保存绝不回显）、防泄露熔断策略开关及内嵌体检卡。
  */
-import { CheckCircle2, ChevronDown, Loader2, Shield, Sparkles, Unlock } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, Loader2, Shield, ShieldCheck, Sparkles, Unlock } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
 	clearClaudeEgressHistory, egressDraftFromConfig, fetchClaudeEgress, formatLockedLocationSummary,
 	friendlyClaudeEgressError, isEgressDraftDirty, isValidProxyHost, lockClaudeEgressIp, maskIpAddress,
 	parseProxyQuickFill, probeClaudeEgress, saveClaudeEgressConfig, validateEgressDraftForSave,
 	type ClaudeEgressDraft, type ClaudeEgressProbeRequest, type ClaudeEgressProbeResult,
-	type ClaudeEgressProtocol, type ClaudeEgressSnapshot,
+	type ClaudeEgressProtocol, type ClaudeEgressSnapshot, type ClaudeLoginBrowserStatus,
 } from "../claude-egress-api";
 import { useStore } from "../store";
 import { ClaudeEgressProbeCard } from "./ClaudeEgressProbeCard";
@@ -33,6 +33,51 @@ const CONCURRENCY_OPTIONS = [
 	{ value: "3", label: "3 路并发" },
 	{ value: "4", label: "4 路并发" },
 ];
+
+export function ClaudeLoginBrowserNotice({ loginBrowser }: { loginBrowser?: ClaudeLoginBrowserStatus }) {
+	const isActive = Boolean(loginBrowser?.active || loginBrowser?.mode === "isolated_chrome");
+	const isUnavailable = Boolean(loginBrowser && (loginBrowser.mode === "unavailable" || !loginBrowser.chromeAvailable));
+	return (
+		<div
+			role={isUnavailable ? "alert" : "status"}
+			data-testid="claude-egress-login-browser"
+			className={cx(
+				"flex items-start gap-2 rounded-xl border p-3 text-xs",
+				isActive
+					? "border-sky-500/35 bg-sky-500/10 text-sky-900 dark:text-sky-200"
+					: isUnavailable
+						? "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+						: "border-line bg-hover/25 text-mut",
+			)}
+		>
+			{isActive ? (
+				<Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-sky-600 dark:text-sky-400" aria-hidden="true" />
+			) : isUnavailable ? (
+				<AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+			) : (
+				<ShieldCheck size={14} className="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+			)}
+			<div className="min-w-0 flex-1 space-y-1">
+				<div className="flex flex-wrap items-center gap-1.5">
+					<span className="font-semibold text-fg">同代理隔离登录</span>
+					<Badge tone={isActive ? "sky" : isUnavailable ? "amber" : "green"}>
+						{isActive ? "隔离登录中" : isUnavailable ? "暂不可用" : "已就绪"}
+					</Badge>
+				</div>
+				{isActive ? (
+					<p className="leading-relaxed">已通过 Claude 专属代理启动独立隔离登录窗口，请在该窗口完成登录（与电脑默认浏览器隔离）。</p>
+				) : isUnavailable ? (
+					<div className="space-y-0.5 leading-relaxed">
+						{loginBrowser?.message && <p className="font-medium text-fg [overflow-wrap:anywhere]">{loginBrowser.message}</p>}
+						<p>未检测到可用 Chrome/Edge 或当前系统暂不支持隔离登录，启用专属代理后首次登录将被拦截而不会漏回电脑默认浏览器。</p>
+					</div>
+				) : (
+					<p className="leading-relaxed">启用专属代理后，首次登录 Claude 将自动拉起同代理独立隔离浏览器窗口，不会误走电脑默认浏览器。</p>
+				)}
+			</div>
+		</div>
+	);
+}
 
 export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgressSectionProps) {
 	const [snapshot, setSnapshot] = useState<ClaudeEgressSnapshot | undefined>(undefined);
@@ -248,6 +293,10 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 				</button>
 			</div>
 
+			{!open && snapshot && (cfg?.enabled || snapshot.loginBrowser?.active) && (
+				<div className="mt-2"><ClaudeLoginBrowserNotice loginBrowser={snapshot.loginBrowser} /></div>
+			)}
+
 			{loadErr && !snapshot && (
 				<div role="alert" className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
 					<span>{loadErr}</span>
@@ -368,6 +417,8 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 							</Button>
 						</div>
 					</form>
+
+					<ClaudeLoginBrowserNotice loginBrowser={snapshot.loginBrowser} />
 
 					<ClaudeEgressProbeCard
 						config={snapshot.config} result={latestProbe} history={snapshot.history}

@@ -1,22 +1,8 @@
 /**
- * 外链统一处理：桌面程序（Tauri）里点击外部链接，交给系统默认浏览器打开。
- *
- * 背景（beta.19–beta.23 的真实缺口）：
- * - 页面里 markdown 链接渲染成 `<a target="_blank">`（apps/web/src/components/Markdown.tsx）。
- * - 主窗口加载的是远程页面（本机 8787），Tauri 的 `opener` 插件默认会在点击时
- *   preventDefault 再 invoke `plugin:opener|open_url`；但主窗口的 capability（remote-ui）
- *   没放行该命令 → 点击被吞，表现为「左键点了没反应」（右键菜单里的打开/复制仍可用）。
- * - 已关掉插件的 JS 拦截（apps/tray/src-tauri/src/main.rs 的 open_js_links_on_click(false)），
- *   交给原生 on_navigation / on_new_window；但安装版实测这条路不可靠（WKWebView 里
- *   `target=_blank` 不保证走到原生回调），所以页面侧要显式接管。
- *
- * 这里的做法（页面侧兜底，只认公开能力）：
- *   左键/中键点外链 → preventDefault → invoke `plugin:opener|open_url`
- *   → 失败再退回 window.open（WebView 原生窗口，由 Rust on_new_window 交给浏览器）
- *   → 仍然打不开就弹出可见提示（绝不静默失败）。
- *
- * 只在 Tauri 桌面窗口里接管：普通浏览器 / PWA / 手机端完全不动原生行为。
- * 只放行 http/https/mailto；javascript:/data:/file:/blob: 等一律不接管（不放开策略）。
+ * 外链统一处理：
+ * - 聊天内普通左键点 HTTP/HTTPS 外链时，按设置与窗口宽度优先在右侧内置浏览器打开；
+ * - 其余场景（按住 Cmd/Ctrl、中键、mailto:、关闭开关、窄屏、非聊天区等）：
+ *   桌面程序（Tauri）交由 `plugin:opener|open_url` + 兜底，普通浏览器保留原生行为。
  */
 
 import { copyText } from "./clipboard.ts";
@@ -32,11 +18,11 @@ export const inTauri = (): boolean => typeof tauriInternals()?.invoke === "funct
 /** 桌面窗口里的 invoke（不在桌面程序里为 null）；其他桌面窗口能力（如窗口明暗）共用这一个入口。 */
 export const tauriInvoke = (): Invoke | null => (inTauri() ? tauriInternals()!.invoke! : null);
 
-/** 交给系统浏览器的协议白名单：http/https/mailto。其余协议（javascript:/data:/file:/blob:/tel:）不接管。 */
+/** 交给系统浏览器的协议白名单：http/https/mailto。其余协议（javascript:/data:/file:/blob: 等）不接管。 */
 const EXTERNAL_SCHEME = /^(https?|mailto):/i;
 
 /**
- * href 是否要交给系统默认浏览器。
+ * href 是否属于需要由外链通道处理的外部地址。
  * 相对地址、锚点、同源地址、以及白名单外的协议都返回 false（保持原生行为）。
  */
 export function isExternalHref(href: string | null | undefined, pageOrigin: string): boolean {
@@ -45,7 +31,8 @@ export function isExternalHref(href: string | null | undefined, pageOrigin: stri
 	if (/^mailto:/i.test(raw)) return true;
 	if (!EXTERNAL_SCHEME.test(raw)) return false;
 	try {
-		return new URL(raw).origin !== pageOrigin;
+		const parsed = new URL(raw);
+		return parsed.origin !== "null" && parsed.origin !== pageOrigin;
 	} catch {
 		return false;
 	}
@@ -56,12 +43,27 @@ export interface ClickLike {
 	defaultPrevented?: boolean;
 	button?: number;
 	detail?: number;
+	metaKey?: boolean;
+	ctrlKey?: boolean;
+	shiftKey?: boolean;
+	altKey?: boolean;
 	target?: unknown;
 	preventDefault?: () => void;
 }
 
+export interface BuiltInLinkContext {
+	anchor: Element;
+	url: string;
+	ev: ClickLike;
+}
+
+export interface BuiltInLinkHandler {
+	canOpen: (ctx: BuiltInLinkContext) => boolean;
+	open: (url: string) => void | Promise<void>;
+}
+
 export interface ClickDeps {
-	/** Tauri invoke；为 null 表示不在桌面程序里（此时完全不管） */
+	/** Tauri invoke；为 null 表示不在桌面程序里 */
 	invoke: Invoke | null;
 	/** window.open（WebView 原生新窗口，Rust 侧会转交系统浏览器） */
 	open: (url: string) => unknown;
@@ -71,40 +73,36 @@ export interface ClickDeps {
 	/** 拖动选择文字后不应再打开链接 */
 	selectionInLink?: (anchor: Element) => boolean;
 	warn?: (msg: string, err?: unknown) => void;
+	/** 可选：判断当前链接是否改走右侧内置浏览器打开；未传则走原系统浏览器逻辑 */
+	shouldOpenInBuiltIn?: (ctx: BuiltInLinkContext) => boolean;
+	openInBuiltIn?: (url: string) => void | Promise<void>;
 }
 
-export type ClickOutcome = "ignored" | "tauri" | "browser" | "failed";
+export type ClickOutcome = "ignored" | "builtin" | "tauri" | "browser" | "failed";
 
-/** 从事件目标里找最近的 <a href>（链接内部子元素、<code>、<span> 都能命中）。 */
+let builtInHandler: BuiltInLinkHandler | null = null;
+export function bindBuiltInLinkHandler(handler: BuiltInLinkHandler | null): void {
+	builtInHandler = handler;
+}
+
+/** 从事件目标里找最近的 `<a href>`（链接内部子元素、`<code>`、`<span>` 都能命中）。 */
 function anchorFrom(target: unknown): Element | null {
 	const el = target as Element | null;
 	if (!el || typeof el.closest !== "function") return null;
 	return el.closest("a[href]");
 }
 
-/**
- * 处理一次点击。返回实际走通的路径，便于测试与日志。
- * 不在 Tauri 里、右键、双击、拖动选中、非外链 → "ignored"（不改原生行为）。
- */
-export async function handleExternalClick(ev: ClickLike, deps: ClickDeps): Promise<ClickOutcome> {
-	if (!deps.invoke) return "ignored"; // 普通浏览器 / PWA：保持原生
-	if (ev.defaultPrevented) return "ignored"; // 页面里已有处理器接管了
-	// 右键保留原生菜单（复制链接等）；左键(0)和中键(1)才接管
-	if (ev.button !== undefined && ev.button !== 0 && ev.button !== 1) return "ignored";
-	if ((ev.detail ?? 1) > 1) return "ignored"; // 双击的第二下不重复打开
-	const anchor = anchorFrom(ev.target);
-	if (!anchor) return "ignored";
-	const href = anchor.getAttribute("href");
-	if (!isExternalHref(href, deps.pageOrigin)) return "ignored";
-	if (deps.selectionInLink?.(anchor)) return "ignored";
-
-	const url = href as string;
-	ev.preventDefault?.(); // 阻止 WebView 内嵌导航 / 新窗口请求（避免被 popup blocked 吞掉）
-	try {
-		await deps.invoke("plugin:opener|open_url", { url });
-		return "tauri";
-	} catch (err) {
-		deps.warn?.("[external-links] plugin:opener|open_url 调用失败，退回 window.open", err);
+async function dispatchSystemOpen(
+	url: string,
+	deps: Pick<ClickDeps, "invoke" | "open" | "notify" | "warn">,
+): Promise<"tauri" | "browser" | "failed"> {
+	if (deps.invoke) {
+		try {
+			await deps.invoke("plugin:opener|open_url", { url });
+			return "tauri";
+		} catch (err) {
+			deps.warn?.("[external-links] plugin:opener|open_url 调用失败，退回 window.open", err);
+		}
 	}
 	let w: unknown = null;
 	try {
@@ -115,6 +113,62 @@ export async function handleExternalClick(ev: ClickLike, deps: ClickDeps): Promi
 	if (w) return "browser";
 	deps.notify(url);
 	return "failed";
+}
+
+/** 显式用系统默认浏览器打开 HTTP/HTTPS URL（供内置浏览器工具栏与失败兜底按钮复用）。 */
+export async function openUrlInSystemBrowser(
+	rawUrl: string,
+	custom?: Partial<Pick<ClickDeps, "invoke" | "open" | "notify" | "warn">>,
+): Promise<"tauri" | "browser" | "failed" | "ignored"> {
+	const url = rawUrl.trim();
+	if (!/^https?:\/\//i.test(url)) return "ignored";
+	try {
+		const parsed = new URL(url);
+		if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+			return "ignored";
+		}
+	} catch {
+		return "ignored";
+	}
+	return dispatchSystemOpen(url, {
+		invoke: custom && "invoke" in custom ? custom.invoke ?? null : tauriInvoke(),
+		open: custom?.open ?? ((u) => (typeof window !== "undefined" ? window.open(u, "_blank", "noopener,noreferrer") : null)),
+		notify: custom?.notify ?? notifyOpenFailed,
+		warn: custom?.warn ?? ((msg, err) => console.warn(msg, err)),
+	});
+}
+
+/** 处理一次点击。返回实际走通的路径，便于测试与日志。 */
+export async function handleExternalClick(ev: ClickLike, deps: ClickDeps): Promise<ClickOutcome> {
+	if (ev.defaultPrevented) return "ignored";
+	// 右键保留原生菜单（复制链接等）；左键(0)和中键(1)才处理
+	if (ev.button !== undefined && ev.button !== 0 && ev.button !== 1) return "ignored";
+	if ((ev.detail ?? 1) > 1) return "ignored"; // 双击的第二下不重复打开
+	const anchor = anchorFrom(ev.target);
+	if (!anchor) return "ignored";
+	const href = anchor.getAttribute("href");
+	if (!isExternalHref(href, deps.pageOrigin)) return "ignored";
+	if (deps.selectionInLink?.(anchor)) return "ignored";
+
+	const url = (href as string).trim();
+	const hasDownload = typeof (anchor as { hasAttribute?: (name: string) => boolean }).hasAttribute === "function" && anchor.hasAttribute("download");
+	const isPlainLeftClick = (ev.button === undefined || ev.button === 0) && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey;
+	if (
+		deps.openInBuiltIn &&
+		isPlainLeftClick &&
+		!hasDownload &&
+		/^https?:/i.test(url) &&
+		(!deps.shouldOpenInBuiltIn || deps.shouldOpenInBuiltIn({ anchor, url, ev }))
+	) {
+		ev.preventDefault?.();
+		await deps.openInBuiltIn(url);
+		return "builtin";
+	}
+
+	if (!deps.invoke) return "ignored"; // 普通浏览器 / PWA：未走内置打开时保持原生行为
+
+	ev.preventDefault?.(); // 阻止 WebView 内嵌导航 / 新窗口请求（避免被 popup blocked 吞掉）
+	return dispatchSystemOpen(url, deps);
 }
 
 /** 打不开时的可见提示：底部小卡片 + 一键复制，10 秒后自动消失。 */
@@ -145,7 +199,6 @@ function notifyOpenFailed(url: string): void {
 		"background:var(--hover,rgba(255,255,255,.08));color:inherit;cursor:pointer;font-size:12px";
 	btn.onclick = () => {
 		void copyText(url).then((ok) => (msg.textContent = ok ? "已复制链接，可粘贴到浏览器打开" : "复制失败，请手动选中下面的地址"));
-		// 复制后把地址露出来，方便手动选中
 		const code = document.createElement("code");
 		code.style.cssText = "display:block;margin-top:4px;font-size:11.5px;opacity:.75;overflow-wrap:anywhere";
 		code.textContent = url;
@@ -157,13 +210,13 @@ function notifyOpenFailed(url: string): void {
 	box.dataset.timer = String(setTimeout(() => box?.remove(), 10000));
 }
 
-/** 全局安装：聊天 / 群聊 / 子代理 / 工具结果 / 设置里所有 `<a target=_blank>` 外链共用这一处处理。 */
+/** 全局安装：聊天 / 群聊 / 子代理里的链接默认按偏好路由，Tauri 下其余外链转交系统默认浏览器。 */
 export function installExternalLinkHandling(): () => void {
 	if (typeof window === "undefined" || typeof document === "undefined") return () => {};
 	let down: { x: number; y: number } | null = null;
 	const deps: ClickDeps = {
 		invoke: tauriInternals()?.invoke ?? null,
-		open: (url) => window.open(url, "_blank"),
+		open: (url) => window.open(url, "_blank", "noopener,noreferrer"),
 		notify: notifyOpenFailed,
 		pageOrigin: location.origin,
 		selectionInLink: (anchor) => {
@@ -176,8 +229,9 @@ export function installExternalLinkHandling(): () => void {
 			}
 		},
 		warn: (msg, err) => console.warn(msg, err),
+		shouldOpenInBuiltIn: (ctx) => !!builtInHandler?.canOpen(ctx),
+		openInBuiltIn: (url) => builtInHandler?.open(url),
 	};
-	if (!deps.invoke) return () => {}; // 普通浏览器 / PWA：不装任何监听
 
 	const onDown = (e: MouseEvent) => {
 		down = { x: e.clientX, y: e.clientY };
@@ -191,10 +245,10 @@ export function installExternalLinkHandling(): () => void {
 	};
 	window.addEventListener("mousedown", onDown, true);
 	window.addEventListener("click", run, true);
-	window.addEventListener("auxclick", run, true); // 中键
+	if (deps.invoke) window.addEventListener("auxclick", run, true); // 桌面程序里接管中键
 	return () => {
 		window.removeEventListener("mousedown", onDown, true);
 		window.removeEventListener("click", run, true);
-		window.removeEventListener("auxclick", run, true);
+		if (deps.invoke) window.removeEventListener("auxclick", run, true);
 	};
 }

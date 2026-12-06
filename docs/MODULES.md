@@ -173,7 +173,7 @@
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储；按文件元数据缓存解密结果，读写返回隔离副本 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
-| `claude-egress/` | Claude Code 专属固定代理与防泄露保护（`config.ts` 加密配置与解析、`socks-bridge.ts` 零依赖本机 HTTP→SOCKS5 远程解析桥、`probe.ts` 出口 IP 体检与历史、`guard.ts` 四入口启动熔断/时区对齐/并发排队，路由 `routes/claude-egress.ts`） |
+| `claude-egress/` | Claude Code 专属固定代理与防泄露保护（`config.ts` 加密配置与解析、`socks-bridge.ts` 零依赖本机 HTTP→SOCKS5 远程解析桥及登录专用回环桥、`probe.ts` 出口 IP 体检与历史、`guard.ts` 四入口启动熔断/时区对齐/并发排队、`login-browser.ts` 同代理独立隔离 Chrome/Edge 登录拦截与生命周期回收，路由 `routes/claude-egress.ts`） |
 | `codex-accounts/` | 共用 Codex 多账号加密库（`vault.ts`，兼容官方/CPA/sub2api 批量 JSON 导入 `import-parser.ts`，受管 CLI 独立 `CODEX_HOME` 与文件凭据同步 `cli-sync.ts`，路由 `routes/codex-accounts.ts`，双通道限流自动切号 `pi-adapter/codex-failover.ts`） |
 | `provider-quota/` | 统一多渠道额度服务（共享契约 `packages/shared/src/provider-quota.ts`，路由 `routes/quota.ts`）：`codex.ts`（Codex app-server 主动查 + 全局通知稀疏合并 + 空闲回收）、`agy-adapter.ts`（复用 AGY 账号额度按当前模型排序）、`passive.ts`（`openai-codex` / `anthropic` 响应头与 `claude-code` `rate_limit_event` 被动限额捕获）、`index.ts`（统一装配） |
 | `pi-adapter/relay-capabilities.ts` | 中转渠道能力范围、证据及共用有效规格；sdkThinkingToLevels 显式补齐 SDK 默认档位 |
@@ -339,7 +339,9 @@
 | `esc-layer.ts` | Esc 关闭顺序 |
 | `modal-stack.ts` | 全局弹窗 / 全屏覆盖层 Esc 与顶层判定栈（`useModalLayer` / `isModalTop`，`Modal` 与全屏 `SettingsShell` 共用） |
 | `modal-focus.ts` | 弹窗初始聚焦、栈顶 Tab 焦点锁（豁免外部 portal 气泡）、关闭还焦与遮罩防拖拽误关共用工具 |
-| `externalLinks.ts` | 外链交给系统浏览器 |
+| `externalLinks.ts` | 聊天外链优先路由右侧内置浏览器，其余外链交给系统默认浏览器（含 Tauri opener 与兜底） |
+| `browser-links.ts` | 聊天链接默认内置打开设备偏好（`pia.openLinksInBuiltInBrowser`）、网址规范化与协议白名单校验 |
+| `browser-workspace.ts` | 右侧「网页」工作区宿主桥接、助理 `browser.opened` 自动展开判定（尊重手动收起与窄屏）与外链定向开页状态 |
 | `clipboard.ts` | 复制文字（带非安全上下文兜底）、右键前的选区 |
 | `macosWindow.ts` | macOS 标题栏 |
 | `desktopChrome.ts` | Windows / Linux 桌面：所有滚动区域统一细滚动条（.pa-classic-sb）、窗口标题栏跟 App 明暗走（set_theme） |
@@ -394,7 +396,7 @@
 | `FilePreview.tsx` | 多文件按授权地址登记统一工作区；`PreviewContent` 复用工具栏和各格式视图、取数与卸载清理 |
 | `SidePanel.tsx` | 唯一右工作区：SidePanel注册现有业务内容、SidePanelDock固定宿主按CSS切换并排/放大/手机；ResponsiveTabs与Resizer复用，右栏单排标签及控制。主题布局在 `themes/workspace.css`；设计见 `design/side-panel-views.md`，e2e `side-panel-views.mjs` 和文件预览fixture |
 | `WorkspaceStart.tsx` | 标题栏唯一工作区入口与新标签起始页（共用 Input 本地筛选四入口）；复用助理详情栏目和显式打开的网页查看器；`e2e/workspace-entries-ui.mjs` 定向入口回归 |
-| `BrowserWorkspace.tsx` | 同Page工作区：接管交还/导航/中文输入；非阻塞滚轮；WS在线15s可见页兜底、断线1.5s发现轮询；主题语义色复用 |
+| `BrowserWorkspace.tsx` | 同Page工作区：空白态直接输网址开页、接管交还/导航/中文输入、一键转系统浏览器打开；非阻塞滚轮；WS在线15s可见页兜底、断线1.5s发现轮询；主题语义色复用 |
 | `FilePreviewViews.tsx` | 文件预览的各类视图和共用件：`ModeBar`（渲染/源码等模式切换条，Markdown / HTML / SVG 共用）、`loadText`（按上限拉文本）、`CodeView` / `CsvView` / `TableView`（CSV 与 Excel 共用） / `loadBinary`（≤30MB 整份读取） / `MarkdownScroll` / `SvgView` / `HtmlView`（sandbox iframe，无 allow-same-origin） / `Notice`；设计见 `docs/design/html-file-preview.md` |
 | `OfficeViews.tsx` | Word / Excel / iWork / zip / Jupyter 预览视图（整体按需加载，库都用 `import()`）；表格复用 `FilePreviewViews` 的 `TableView` |
 | `OfficeSlides.tsx` | PPT 预览：pptxtojson 解析 + 自己渲染幻灯片（Shadow DOM） |
