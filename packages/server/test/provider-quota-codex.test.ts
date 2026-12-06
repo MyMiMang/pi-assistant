@@ -156,3 +156,26 @@ test("Hub 额度请求使用只读参数及指定超时，不启动真实进程"
 	const unsubscribe = hub.onGlobalNotification(() => {});
 	unsubscribe(); unsubscribe(); hub.dispose();
 });
+
+test("account switch clears quota and ignores late results from the previous account", async () => {
+	let revision = 0;
+	let completeOld!: (value: unknown) => void;
+	const observed: number[] = [];
+	const makeHub = (readRateLimits: CodexQuotaHub["readRateLimits"]): CodexQuotaHub => ({
+		running: true, readRateLimits, onGlobalNotification: () => () => {}, stopIfIdle() {},
+	});
+	const hubs = [makeHub(() => new Promise(resolve => { completeOld = resolve; })),
+		makeHub(async () => ({ rateLimits: { primary: { usedPercent: 60 } } }))];
+	const service = createCodexQuotaService({
+		installed: () => true, revision: () => revision, hub: () => hubs[revision], probe: async () => ({ loggedIn: false }),
+		quotaObserver: () => { const account = revision; return () => { observed.push(account); }; },
+	});
+	const old = service.get();
+	revision++;
+	assert.equal((await service.get()).windows[0].remainingFraction, 0.4);
+	completeOld(full);
+	assert.equal((await old).status, "empty");
+	assert.equal((await service.get()).windows[0].remainingFraction, 0.4);
+	assert.deepEqual(observed, [1]);
+	service.dispose();
+});

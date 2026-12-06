@@ -3,7 +3,8 @@ import { config } from "./config.ts";
 import { db, getSetting, setSetting } from "./db.ts";
 import { CustomProviders, type CustomProviderMeta } from "./pi-adapter/custom-providers.ts";
 import { PiModels, setLimitsLearner, type CredentialStore, type ProviderInfo } from "./pi-adapter/index.ts";
-import { startCliChannels } from "./cli-services.ts";
+import { initializeCodexVault } from "./codex-accounts/vault.ts";
+import { startCliChannels, stopCodexAccountHub, refreshCodexAccountStatus } from "./cli-services.ts";
 import { refreshModelDb } from "./model-db.ts";
 import { MOCK_MODEL, MOCK_PROVIDER, registerMockProvider } from "./pi-adapter/mock-provider.ts";
 import { EncryptedCredentialStore, openJson, sealJson } from "./secrets.ts";
@@ -24,10 +25,13 @@ export async function initModels(credentials?: CredentialStore) {
 	// 注入过的后端在后续无参调用中复用，保证一个进程最多构造一次安全后端。
 	if (credentials) injectedCredentials = credentials;
 	const store: CredentialStore = credentials ?? injectedCredentials ?? new EncryptedCredentialStore();
+	const vault = await initializeCodexVault({ store, dataDir: config.dataDir,
+		beforeSwitch: stopCodexAccountHub, afterSwitch: () => { if (models) refreshCodexAccountStatus(); },
+	});
 	credentialStore = store;
 	if (store instanceof EncryptedCredentialStore) credentialBackend = store.backend;
 	const modelsPath = join(config.dataDir, "models.json");
-	models = await PiModels.create({ credentials: store, modelsPath, allowNetwork: config.allowModelNetwork });
+	models = await PiModels.create({ credentials: vault.credentials, modelsPath, allowNetwork: config.allowModelNetwork });
 	customProviders = new CustomProviders(models, modelsPath, {
 		loadMeta: () => getSetting<CustomProviderMeta[]>("customProviders", []),
 		saveMeta: (l) => setSetting("customProviders", l),

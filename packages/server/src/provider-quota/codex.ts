@@ -51,6 +51,8 @@ export interface CodexQuotaHub {
 }
 export interface CodexQuotaRuntime {
 	installed(): boolean;
+	revision?(): number;
+	quotaObserver?(): (snapshot: ProviderQuotaSnapshot) => void;
 	hub(): CodexQuotaHub | undefined;
 	probe(): Promise<{ loggedIn: boolean; hub?: CodexQuotaHub }>;
 }
@@ -67,6 +69,20 @@ export function createCodexQuotaService(runtime: CodexQuotaRuntime, options: { n
 	let failure: "expired" | "unavailable" | "error" | undefined;
 	let watched: CodexQuotaHub | undefined;
 	let unsubscribe: (() => void) | undefined;
+	let revision = runtime.revision?.();
+	const resetIfChanged = () => {
+		const current = runtime.revision?.();
+		if (current === revision) return;
+		revision = current;
+		unsubscribe?.();
+		unsubscribe = undefined;
+		watched = undefined;
+		raw = undefined;
+		fetchedAt = null;
+		attemptedAt = -Infinity;
+		failure = undefined;
+		pending = undefined;
+	};
 	const ingest = (update: unknown) => {
 		raw = merge(raw, update);
 		// 通知只携带某个 limitId 的 rateLimits，不能让已缓存的按模型桶遮住它。
@@ -79,31 +95,41 @@ export function createCodexQuotaService(runtime: CodexQuotaRuntime, options: { n
 		if (watched === hub) return;
 		unsubscribe?.();
 		watched = hub;
+		const watchingRevision = revision;
 		unsubscribe = hub.onGlobalNotification((method, params) => {
-			if (method !== "account/rateLimits/updated") return;
+			if (watchingRevision !== runtime.revision?.() || method !== "account/rateLimits/updated") return;
 			ingest(params);
 		});
 	};
 	async function fetch() {
+		const requestRevision = revision;
+		const observe = runtime.quotaObserver?.();
+		const current = () => requestRevision === runtime.revision?.();
 		attemptedAt = now();
 		let hub = runtime.hub();
 		const temporary = !hub?.running;
 		try {
 			if (!hub) {
 				const probe = await runtime.probe();
+				if (!current()) return;
 				if (!probe.loggedIn) { failure = "expired"; raw = undefined; fetchedAt = null; return; }
 				hub = probe.hub;
 			}
 			if (!hub) { failure = "unavailable"; return; }
 			watch(hub);
-			ingest(await hub.readRateLimits());
-		} catch (error) { failure = error instanceof Error && /unauthorized|not.?logged|not.?authenticated|sign.?in|login required|\b401\b|\b403\b/i.test(error.message) ? "expired" : "error"; }
+			const update = await hub.readRateLimits();
+			if (!current()) return;
+			ingest(update);
+			observe?.(parseCodexRateLimits(raw, undefined, fetchedAt!));
+		} catch (error) { if (current()) failure = error instanceof Error && /unauthorized|not.?logged|not.?authenticated|sign.?in|login required|\b401\b|\b403\b/i.test(error.message) ? "expired" : "error"; }
 		finally {
-			try { if (temporary) hub?.stopIfIdle(); } catch { failure = "error"; }
+			try { if (current() && temporary) hub?.stopIfIdle(); } catch { failure = "error"; }
 		}
 	}
 	return {
 		async get({ modelId, refresh = false }: { modelId?: string; refresh?: boolean } = {}): Promise<ProviderQuotaSnapshot> {
+			resetIfChanged();
+			const requestRevision = revision;
 			if (!runtime.installed()) {
 				raw = undefined; fetchedAt = null; failure = "unavailable";
 				unsubscribe?.(); unsubscribe = undefined; watched = undefined;
@@ -114,9 +140,11 @@ export function createCodexQuotaService(runtime: CodexQuotaRuntime, options: { n
 			let cached = true;
 			if (pending) { await pending; cached = false; }
 			else if ((refresh || fetchedAt === null || now() - fetchedAt >= ttl) && now() - attemptedAt >= cooldown) {
-				pending = fetch().finally(() => { pending = undefined; });
+				const request = fetch().finally(() => { if (pending === request) pending = undefined; });
+				pending = request;
 				await pending; cached = false;
 			}
+			if (requestRevision !== runtime.revision?.()) return { provider: "codex", mode: "active", status: "empty", fetchedAt: null, cached: false, windows: [] };
 			const result: ProviderQuotaSnapshot = fetchedAt === null
 				? { provider: "codex", mode: "active", status: failure ?? "empty", fetchedAt: null, cached, windows: [] }
 				: { ...parseCodexRateLimits(raw, modelId, fetchedAt), cached, stale: now() - fetchedAt >= ttl || !!failure };

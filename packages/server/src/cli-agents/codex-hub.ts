@@ -36,7 +36,7 @@ export interface CodexHubOptions {
 	commandArgs?: () => string[];
 	/** 进程工作目录（动态工具的纯大脑用不到，给个固定的空目录） */
 	cwd: () => string;
-	baseEnv?: NodeJS.ProcessEnv;
+	baseEnv?: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv);
 	/** 额外环境变量（测试选假 codex 场景用） */
 	extraEnv?: () => Record<string, string>;
 	/** 空闲多久退出（毫秒），默认 10 分钟 */
@@ -83,7 +83,7 @@ export class CodexHub {
 			command,
 			args: [...(this.opts.commandArgs?.() ?? []), ...buildCodexArgs(mcpNames)],
 			cwd: this.opts.cwd(),
-			env: buildCodexEnv({ baseEnv: this.opts.baseEnv, command, extra: this.opts.extraEnv?.() }),
+			env: buildCodexEnv({ baseEnv: typeof this.opts.baseEnv === "function" ? this.opts.baseEnv() : this.opts.baseEnv, command, extra: this.opts.extraEnv?.() }),
 			onNotification: (method, params) => {
 				if (holder.c !== this.client) return;
 				const id = isObj(params) && typeof params.threadId === "string" ? params.threadId : "";

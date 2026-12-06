@@ -173,6 +173,7 @@
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储；按文件元数据缓存解密结果，读写返回隔离副本 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
+| `codex-accounts/` | 共用 Codex 多账号加密库（`vault.ts`，兼容官方/CPA/sub2api 批量 JSON 导入 `import-parser.ts`，受管 CLI 独立 `CODEX_HOME` 与文件凭据同步 `cli-sync.ts`，路由 `routes/codex-accounts.ts`，双通道限流自动切号 `pi-adapter/codex-failover.ts`） |
 | `provider-quota/` | 统一多渠道额度服务（共享契约 `packages/shared/src/provider-quota.ts`，路由 `routes/quota.ts`）：`codex.ts`（Codex app-server 主动查 + 全局通知稀疏合并 + 空闲回收）、`agy-adapter.ts`（复用 AGY 账号额度按当前模型排序）、`passive.ts`（`openai-codex` / `anthropic` 响应头与 `claude-code` `rate_limit_event` 被动限额捕获）、`index.ts`（统一装配） |
 | `pi-adapter/relay-capabilities.ts` | 中转渠道能力范围、证据及共用有效规格；sdkThinkingToLevels 显式补齐 SDK 默认档位 |
 | `pi-adapter/relay-directory-effort.ts` | 已确认网关 Chat Completions 公开目录的逐型号档位枚举，严格按端点、协议和值校验 |
