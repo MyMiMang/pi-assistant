@@ -11,7 +11,8 @@ import { addClaudeCustomModel, claudeCustomModels, removeClaudeCustomModel } fro
 import { cliServices } from "../cli-services.ts";
 import { getSetting, setSetting } from "../db.ts";
 import { saveDefaultModel } from "../agent-runtime/compaction-selection.ts";
-import { answerLogin, cancelLogin, loginLog, startLogin } from "../login-flows.ts";
+import { codexVault } from "../codex-accounts/vault.ts";
+import { answerLogin, cancelLogin, isCodexLogin, loginLog, startLogin } from "../login-flows.ts";
 import { customProviders, defaultModel, defaultModelSetting, defaultThinking, defaultThinkingSetting, isThinkingLevel, models, providerNames, providerReferences, clearProviderReferences, withProviderName } from "../models.ts";
 import { fastCapability } from "../pi-adapter/fast-mode.ts";
 import { getModelPicks, recordModelPick } from "../model-picks.ts";
@@ -23,7 +24,15 @@ import { costNote, supportsEdit } from "../image-gen/providers.ts";
 import { supportedApis, MODEL_CAPABILITIES, type CustomProviderInput, type CustomProviderMeta } from "../pi-adapter/custom-providers.ts";
 import type { ModelCapability } from "../model-registry.ts";
 import { classifierProtocols } from "../pi-adapter/index.ts";
-import { errJson, type Env } from "./common.ts";
+import { validCodexAccountMutation } from "./codex-accounts.ts";
+import { errJson, isAdmin, type Env } from "./common.ts";
+import type { Context } from "hono";
+
+function guardCodexLoginRoute(c: Context<Env>, mutation = false) {
+	c.header("Cache-Control", "no-store");
+	if (!isAdmin(c)) return c.json({ error: "local_only" }, 403);
+	if (mutation && !validCodexAccountMutation(c, c.req.method !== "DELETE")) return c.json({ error: "invalid_input" }, 403);
+}
 
 /** 统一模型服务注册表：一份带能力的元数据视图（内置 + 自定义 + 生图 + 本地；凭据仍由 Pi 按 provider 解析）。 */
 const registryJson = () => {
@@ -193,16 +202,35 @@ export function mountModelRoutes(app: Hono<Env>) {
 	});
 	app.post("/api/models/login", async (c) => {
 		const b = await c.req.json<{ provider: string; type: "api_key" | "oauth" }>();
+		if (b.provider === "openai-codex") {
+			const denied = guardCodexLoginRoute(c, true);
+			if (denied) return denied;
+			if (b.type !== "oauth") return c.json({ error: "invalid_input" }, 400);
+			if (!codexVault) return c.json({ error: "codex_accounts_unavailable" }, 503);
+		}
 		return c.json({ flowId: startLogin(b.provider, b.type) });
 	});
-	app.get("/api/models/login/:id", (c) => c.json(loginLog(c.req.param("id"))));
-	app.post("/api/models/login/:id", async (c) => {
-		const b = await c.req.json<{ promptId: string; value: string }>();
-		return c.json({ ok: answerLogin(c.req.param("id"), b.promptId, b.value) });
+	app.get("/api/models/login/:id", (c) => {
+		const id = c.req.param("id");
+		return (isCodexLogin(id) && guardCodexLoginRoute(c)) || c.json(loginLog(id));
 	});
-	app.delete("/api/models/login/:id", (c) => c.json({ ok: cancelLogin(c.req.param("id")) }));
+	app.post("/api/models/login/:id", async (c) => {
+		const id = c.req.param("id");
+		const denied = isCodexLogin(id) && guardCodexLoginRoute(c, true);
+		if (denied) return denied;
+		const b = await c.req.json<{ promptId: string; value: string }>();
+		return c.json({ ok: answerLogin(id, b.promptId, b.value) });
+	});
+	app.delete("/api/models/login/:id", (c) => {
+		const id = c.req.param("id");
+		return (isCodexLogin(id) && guardCodexLoginRoute(c, true)) || c.json({ ok: cancelLogin(id) });
+	});
 	app.post("/api/models/logout", async (c) => {
 		const b = await c.req.json<{ provider: string }>();
+		if (b.provider === "openai-codex") {
+			const denied = guardCodexLoginRoute(c, true);
+			if (denied) return denied;
+		}
 		await models.logout(b.provider);
 		bus.emit({ type: "models.changed", provider: b.provider });
 		bus.emit({ type: "settings.changed" });

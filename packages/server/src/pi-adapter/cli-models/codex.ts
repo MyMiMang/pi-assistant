@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { createCodexEventConverter, toCodexToolName, type CodexEvent } from "../../cli-agents/codex-events.ts";
 import type { RpcExit } from "../../cli-agents/jsonrpc-stdio.ts";
 import { CodexHub } from "../../cli-agents/codex-hub.ts";
+import { codexAccountScope } from "../../codex-accounts/cli-sync.ts";
 import { managedCliEnv } from "../../cli-agents/managed-env.ts";
 import type { PiModels } from "../index.ts";
 import { createCliChannel, type CliBackend, type CliLive, type LaunchRequest, type Step } from "./channel-core.ts";
@@ -71,7 +72,12 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 	return {
 		label: "Codex",
 		// 工具集 / 系统提示 / 模型任何一个变了就不续用旧线程（thread/resume 没有 dynamicTools；提示按定稿也算「变了」）
-		composite: (model, tools, prompt, _key, sandbox) => JSON.stringify([toolsPromptComposite(model, tools, prompt), sandbox ?? 'read-only']),
+		composite: (model, tools, prompt, _key, sandbox) => {
+			const scope = codexAccountScope(deps.dataDir);
+			const parts = [toolsPromptComposite(model, tools, prompt), sandbox ?? 'read-only'];
+			if (scope !== 'default') parts.push(scope);
+			return JSON.stringify(parts);
+		},
 		isResumeFailure: (msg) => RESUME_FAILED.test(msg),
 		async launch(req: LaunchRequest) {
 			const cwd = cwdOf();
@@ -187,7 +193,7 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 /** 本渠道一个实例 = 一个 hub + 一张进行中表 + 一张对照表 */
 export function createCodexChannel(deps: CodexDeps) {
 	const cwdOf = deps.cwd ?? (() => join(deps.dataDir, "cli-models", "work"));
-	const hub = deps.hub ?? new CodexHub({ command: deps.command, commandArgs: deps.commandArgs, cwd: () => (mkdirSync(cwdOf(), { recursive: true }), cwdOf()), baseEnv: managedCliEnv(deps.dataDir, "codex", { baseEnv: deps.baseEnv }), extraEnv: deps.extraEnv, idleMs: deps.idleMs });
+	const hub = deps.hub ?? new CodexHub({ command: deps.command, commandArgs: deps.commandArgs, cwd: () => (mkdirSync(cwdOf(), { recursive: true }), cwdOf()), baseEnv: () => managedCliEnv(deps.dataDir, "codex", { baseEnv: deps.baseEnv }), extraEnv: deps.extraEnv, idleMs: deps.idleMs });
 	return { ...createCliChannel(codexBackend(deps, hub), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: "codex", legacyJson: join(deps.dataDir, "cli-models", "codex-threads.json") })), hub };
 }
 

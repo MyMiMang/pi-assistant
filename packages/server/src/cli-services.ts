@@ -1,3 +1,5 @@
+import { codexVault } from "./codex-accounts/vault.ts";
+import type { ProviderQuotaSnapshot } from "@pi-assistant/shared";
 /**
  * 所有「本机命令行模型渠道」的服务实例（claude / codex / antigravity；再加一家就在这里加一份适配）。
  * 启动（models.ts）、关闭（main.ts）、接口（routes/models.ts）都遍历 `cliServices`，不各写一份。
@@ -61,9 +63,23 @@ const codex = createCliChannelService({
 	requireLogin: true, // 先要能问到模型列表才有模型可选
 });
 
+let codexQuotaRevision = 0;
+export const stopCodexAccountHub = async () => { codexQuotaRevision++; quotaHub?.stop(); codex.invalidate(); };
+export async function readCodexAccountCliStatus() {
+	const command = codex.command();
+	return detectCodex({ command: command ?? undefined, commandArgs: managedArgs("codex", "CODEX_COMMAND"), baseEnv: managedCliEnv(config.dataDir, "codex") });
+}
+export const refreshCodexAccountStatus = () => { void refreshManaged(codex).catch(() => {}); };
+
 /** 额度只在请求时探测；不导入 models 单例、不提前启动渠道。 */
 export const codexQuotaRuntime = {
 	installed: () => !!codex.command(),
+	revision: () => codexQuotaRevision,
+	quotaObserver() {
+		const vault = codexVault;
+		const id = vault?.snapshot().activeId ?? null;
+		return (snapshot: ProviderQuotaSnapshot) => vault?.observeQuota(id, snapshot);
+	},
 	hub: () => codex.registered() ? quotaHub : undefined,
 	async probe() {
 		const command = codex.command();

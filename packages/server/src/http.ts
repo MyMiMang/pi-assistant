@@ -45,8 +45,9 @@ import { mountAgentRoutes } from "./routes/agents.ts";
 import { mountAgentFolderRoutes } from "./routes/agent-folders.ts";
 import { mountPersonaReviewRoutes } from "./routes/persona-review.ts";
 import { mountModelRoutes } from "./routes/models.ts";
+import { mountCodexAccounts } from "./routes/codex-accounts.ts";
 import { credentialStore } from "./models.ts";
-import { antigravityRtRuntime, codexQuotaRuntime } from "./cli-services.ts";
+import { antigravityRtRuntime, codexQuotaRuntime, readCodexAccountCliStatus } from "./cli-services.ts";
 import { createProviderQuotaService } from "./provider-quota/index.ts";
 import { mountQuotaRoutes } from "./routes/quota.ts";
 import { createAgyAccountVault } from "./cli-agents/agy-account-vault.ts";
@@ -127,6 +128,7 @@ app.use("/api/*", async (c, next) => {
 
 mountSystemRoutes(app);
 mountModelRoutes(app);
+mountCodexAccounts(app, undefined, readCodexAccountCliStatus);
 const agyRt = antigravityRtRuntime();
 const agyVault = createAgyAccountVault({
 	storage: () => credentialStore,
@@ -293,7 +295,7 @@ export function startHttp() {
 	server.once("close", providerQuota.dispose);
 	// 本地语音识别是可选模块（决策 0013）：启动时不自动下载，用户在 设置 › 语音 显式安装。
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-	const clients = new Map<WebSocket, { deviceId: string | null; authed: boolean }>();
+	const clients = new Map<WebSocket, { deviceId: string | null; authed: boolean; local: boolean }>();
 	server.on("upgrade", (req, socket, head) => {
 		if (proxyPeerUpgrade(req, socket, head)) return;
 		const url = new URL(req.url ?? "/", "http://x");
@@ -305,7 +307,7 @@ export function startHttp() {
 		const ip = clientIp(req.socket.remoteAddress, headers);
 		if (!local && !rateLimit(`ws:${ip}`, 30)) return socket.destroy();
 		wss.handleUpgrade(req, socket, head, (ws) => {
-			const st = { deviceId: null as string | null, authed: local };
+			const st = { deviceId: null as string | null, authed: local, local };
 			clients.set(ws, st);
 			const timer = setTimeout(() => !st.authed && ws.close(4401, "unauthorized"), 5000);
 			const hello = () => ws.send(JSON.stringify({ type: "hello", seq: bus.seq, serverId: identity().serverId, local: local || isOwnerDevice(st.deviceId) }));
@@ -337,6 +339,7 @@ export function startHttp() {
 				ws.close(4401, "revoked");
 				continue;
 			}
+			if (e.type === "login.event" && e.providerId === "openai-codex" && !st.local && !isOwnerDevice(st.deviceId)) continue;
 			ws.send(data);
 		}
 	});

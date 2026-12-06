@@ -3,6 +3,7 @@
  * 任何 provider 的 API Key / 订阅 OAuth / 设备码登录都走同一条通道，Pi 新增登录方式无需改这里。
  */
 import { bus } from "./bus.ts";
+import { codexVault, type CodexVault } from "./codex-accounts/vault.ts";
 import { uid } from "./db.ts";
 import { models } from "./models.ts";
 import type { LoginPrompt } from "./pi-adapter/index.ts";
@@ -12,19 +13,23 @@ interface Flow {
 	providerId: string;
 	controller: AbortController;
 	waiting: { promptId: string; resolve: (v: string) => void; reject: (e: Error) => void } | null;
-	log: unknown[];
+	log: Record<string, unknown>[];
+	account?: Awaited<ReturnType<CodexVault["withLogin"]>>;
 }
 const flows = new Map<string, Flow>();
 
-export function startLogin(providerId: string, type: "api_key" | "oauth") {
+export const isCodexLogin = (flowId: string) => flows.get(flowId)?.providerId === "openai-codex";
+
+export function startLogin(providerId: string, type: "api_key" | "oauth", vault = codexVault) {
+	const codex = providerId === "openai-codex";
+	if (codex && (type !== "oauth" || !vault)) throw new Error("Codex OAuth 登录不可用");
 	const flow: Flow = { id: uid("login"), providerId, controller: new AbortController(), waiting: null, log: [] };
 	flows.set(flow.id, flow);
 	const push = (ev: Record<string, unknown>) => {
 		flow.log.push(ev);
 		bus.emit({ type: "login.event", flowId: flow.id, providerId, event: ev });
 	};
-	models
-		.login(providerId, type, {
+	const login = () => models.login(providerId, type, {
 			signal: flow.controller.signal,
 			prompt: (p: LoginPrompt) =>
 				new Promise<string>((resolve, reject) => {
@@ -34,10 +39,22 @@ export function startLogin(providerId: string, type: "api_key" | "oauth") {
 					push({ kind: "prompt", promptId, prompt: p });
 				}),
 			notify: (e) => push({ kind: "notify", event: e }),
+		});
+	const runCodexLogin = async (store: CodexVault) => {
+		const account = await store.withLogin(login);
+		if (!account) throw new Error("未收到 Codex OAuth 凭据");
+		flow.account = account;
+	};
+	Promise.resolve()
+		.then(async () => {
+			if (codex && vault) await runCodexLogin(vault);
+			else await login();
 		})
 		.then(() => push({ kind: "done", ok: true }))
-		.catch((e: unknown) => push({ kind: "done", ok: false, error: e instanceof Error ? e.message : String(e) }))
-		.finally(() => setTimeout(() => flows.delete(flow.id), 60_000));
+		.catch((e: unknown) => push({ kind: "done", ok: false, error: codex
+			? (flow.controller.signal.aborted ? "已取消" : "Codex OAuth 登录失败")
+			: e instanceof Error ? e.message : String(e) }))
+		.finally(() => setTimeout(() => flows.delete(flow.id), 60_000).unref());
 	return flow.id;
 }
 
@@ -57,3 +74,10 @@ export function cancelLogin(flowId: string) {
 	return true;
 }
 export const loginLog = (flowId: string) => flows.get(flowId)?.log ?? [];
+
+export function codexLoginStatus(flowId: string) {
+	const flow = flows.get(flowId);
+	if (!flow || flow.providerId !== "openai-codex") return undefined;
+	const terminal = flow.log.find(event => event.kind === "done");
+	return { done: !!terminal, ok: terminal?.ok === true, error: terminal?.error, events: flow.log, account: flow.account };
+}

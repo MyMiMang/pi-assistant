@@ -2,6 +2,7 @@
  * 模型配置组件：provider 列表、登录流程、默认模型选择与连接测试。
  * 全部数据来自服务端的 Pi provider 目录，Pi 新增 provider/登录方式时这里自动支持。
  */
+import { CodexAccountsSection } from "./CodexAccountsSection";
 import { ModelOptions, modelLabel } from "./ModelOptions";
 import { PROVIDER_ICONS } from "./provider-icons";
 import { Brain, CheckCircle2, ChevronDown, Copy, ExternalLink, KeyRound, Loader2, LogOut, Pencil, Plus, Search, Sparkles, XCircle } from "lucide-react";
@@ -363,7 +364,10 @@ function ProviderModelRow({ provider, m, labels, strength, onPut }: { provider: 
 	);
 }
 
-export function ProviderSetup({ provider, onConfigured }: { provider: Provider; onConfigured: () => void | Promise<unknown> }) {
+export function ProviderSetup({ provider, onConfigured, onUpdated }: { provider: Provider; onConfigured: () => void | Promise<unknown>; onUpdated?: () => void | Promise<unknown> }) {
+	if (provider.id === "openai-codex") {
+		return <CodexAccountsSection context="direct" onChanged={onUpdated ?? onConfigured} />;
+	}
 	const [method, setMethod] = useState<"api_key" | "oauth" | null>(null);
 	const [nonce, setNonce] = useState(0);
 	const [loggingOut, setLoggingOut] = useState(false);

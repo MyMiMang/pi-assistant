@@ -8,9 +8,11 @@ import { NATIVE_ACP_AGENTS, type NativeCliStatus, type NativeProviderId } from "
 import { CheckCircle2, Download, LogIn, Plus, RefreshCw, Terminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
+import { useStore } from "../store";
 import { isLocalAgyPage, useAgyQuota } from "./AgyQuotaPanel";
 import { AgyAccountsSection } from "./AgyAccountsSection";
-import { ProviderQuotaSection } from "./ProviderQuotaSection";
+import { CodexAccountsSection } from "./CodexAccountsSection";
+import { ProviderQuotaSection, deleteCachedProviderQuota } from "./ProviderQuotaSection";
 import { Badge, Button, Fold, Help, Input } from "./ui";
 
 export interface CliInfo extends NativeCliStatus {
@@ -87,6 +89,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	const [info, setInfo] = useState<CliInfo | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [err, setErr] = useState("");
+	const [codexQuotaNonce, setCodexQuotaNonce] = useState(0);
 	const changed = useRef(onChanged);
 	const previous = useRef<CliInfo | null>(null);
 	changed.current = onChanged;
@@ -108,6 +111,15 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	useEffect(() => {
 		void check(false);
 	}, [check]);
+	const codexAccountsVersion = useStore((s) => s.codexAccountsVersion);
+	const initialCodexVerRef = useRef(codexAccountsVersion);
+	useEffect(() => {
+		if (kind !== "codex" || codexAccountsVersion === initialCodexVerRef.current) return;
+		initialCodexVerRef.current = codexAccountsVersion;
+		deleteCachedProviderQuota("codex");
+		setCodexQuotaNonce((n) => n + 1);
+		void check(false);
+	}, [kind, codexAccountsVersion, check]);
 	useEffect(() => {
 		if (!info?.operation) return;
 		const timer = window.setInterval(() => void check(false), 1000);
@@ -188,7 +200,20 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 				<AgyAccountsSection disabled={busy || !!info?.operation} loggedIn={!!info?.installed && info.loggedIn && !info.operation} quota={agyQuota} onChanged={() => void check(false)} />
 			)}
 			{kind === "codex" && !!info?.loggedIn && !info.operation && (
-				<ProviderQuotaSection provider="codex" active={!!info?.loggedIn} compact={false} />
+				<ProviderQuotaSection key={codexQuotaNonce} provider="codex" active={!!info?.loggedIn} compact={false} />
+			)}
+			{kind === "codex" && (
+				<CodexAccountsSection
+					context="cli"
+					disabled={busy || !!info?.operation}
+					onChanged={() => {
+						deleteCachedProviderQuota("codex");
+						deleteCachedProviderQuota("openai-codex");
+						setCodexQuotaNonce((n) => n + 1);
+						void check(false);
+						changed.current?.();
+					}}
+				/>
 			)}
 			{err && info && <div role="alert" className="break-words text-xs text-red-500">{err}</div>}
 			{kind === "claude-code" && <ClaudeCustomModels onChanged={onChanged} />}

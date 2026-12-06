@@ -59,7 +59,7 @@ interface State {
 	routinesVersion: number;
 	/** 长期任务看板版本：每次服务端 work.items 事件 +1，面板只按事件刷新，不轮询 */
 	workVersion: number;
-	skillsVersion: number; extVersion: number;
+	skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number;
 	tasks: Record<string, Helper[]>;
 	pendingDevices: Device[]; loginEvents: Record<string, any[]>;
 	drawer: boolean;
@@ -162,7 +162,7 @@ export const useStore = create<State>((set, get) => ({
 	messages: {}, convs: {}, msgState: {}, selKey: "",
 	memoryVersion: 0, hindsightVersion: 0, downloads: {},
 	hostVersion: 0, actionsVersion: 0, channelsVersion: 0, proactiveVersion: 0,
-	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0,
+	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0,
 	tasks: {}, pendingDevices: [], loginEvents: {},
 	cloudflareSteps: [], tunnelSteps: [], desktopVersion: 0,
 	drawer: false,
@@ -502,7 +502,7 @@ export const useStore = create<State>((set, get) => ({
 				set({ agents: get().agents.map((a) => (a.id === e.agentId ? { ...a, unread: 0 } : a)) });
 				break;
 			case "agents.changed": void get().loadAgents().catch(() => {}); break;
-			case "models.changed": void get().loadSystem().catch(() => {}); break; // 本机命令行渠道后台注册完：重拉系统信息，模型选择（useConfiguredModels 依赖 system）跟着重新拉列表
+			case "models.changed": set({ settingsVersion: get().settingsVersion + 1 }); void get().loadSystem().catch(() => {}); break; // 本机命令行渠道后台注册完：重拉系统信息，模型选择（useConfiguredModels 依赖 system）跟着重新拉列表
 			case "subagent.updated": {
 				const t = e.subagent as Helper, list = get().tasks[t.agent_id] ?? [];
 				if (backgroundHelper(t)) set({ tasks: { ...get().tasks, [t.agent_id]: list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list] } });
@@ -530,7 +530,8 @@ export const useStore = create<State>((set, get) => ({
 				set({ tunnelSteps: [...cur, { step: e.step, state: e.state, detail: e.detail }] });
 				break;
 			}
-			case "settings.changed": void get().loadSystem().catch(() => {}); break;
+			case "settings.changed": set({ settingsVersion: get().settingsVersion + 1 }); void get().loadSystem().catch(() => {}); break;
+			case "codex-accounts.changed": set({ codexAccountsVersion: get().codexAccountsVersion + 1 }); break;
 			case "conversations.changed": {
 				const prev = get().convs[e.agentId]?.current;
 				if (!get().convs[e.agentId] && e.agentId !== get().current) break;

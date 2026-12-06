@@ -89,6 +89,22 @@ function defaultVisibleCount(windows: ProviderQuotaWindow[]): number {
 	return 3;
 }
 
+export function sortProviderQuotaWindows(windows?: readonly ProviderQuotaWindow[] | null): ProviderQuotaWindow[] {
+	if (!windows?.length) return [];
+	return [...windows].sort((a, b) => {
+		const curDiff = Number(Boolean(b.current)) - Number(Boolean(a.current));
+		if (curDiff !== 0) return curDiff;
+		const pa = windowGroupPrefix(a.label);
+		const pb = windowGroupPrefix(b.label);
+		if (pa === pb) {
+			const ra = quotaPeriodRank(a.label);
+			const rb = quotaPeriodRank(b.label);
+			if (ra !== 1 || rb !== 1) return ra - rb;
+		}
+		return 0;
+	});
+}
+
 function isValidSnapshot(x: unknown): x is ProviderQuotaSnapshot {
 	if (!x || typeof x !== "object") return false;
 	const o = x as Partial<ProviderQuotaSnapshot>;
@@ -109,7 +125,7 @@ function statusFallbackMessage(s: ProviderQuotaSnapshot): string {
 	return "暂未获取到额度信息，可稍后点击刷新重试。";
 }
 
-function QuotaWindowRow({ w, showCurrentBadge }: { w: ProviderQuotaWindow; showCurrentBadge: boolean }) {
+export function QuotaWindowRow({ w, showCurrentBadge }: { w: ProviderQuotaWindow; showCurrentBadge: boolean }) {
 	const pct = w.remainingFraction == null ? null : toQuotaPercent(w.remainingFraction);
 	const reset = formatQuotaResetTime(w.resetTime);
 	return (
@@ -276,21 +292,7 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 		}
 	}, [active, provider, modelId, refreshing, showNotice]);
 
-	const sortedWindows = useMemo(() => {
-		if (!snapshot?.windows?.length) return [];
-		return [...snapshot.windows].sort((a, b) => {
-			const curDiff = Number(Boolean(b.current)) - Number(Boolean(a.current));
-			if (curDiff !== 0) return curDiff;
-			const pa = windowGroupPrefix(a.label);
-			const pb = windowGroupPrefix(b.label);
-			if (pa === pb) {
-				const ra = quotaPeriodRank(a.label);
-				const rb = quotaPeriodRank(b.label);
-				if (ra !== 1 || rb !== 1) return ra - rb;
-			}
-			return 0;
-		});
-	}, [snapshot?.windows]);
+	const sortedWindows = useMemo(() => sortProviderQuotaWindows(snapshot?.windows), [snapshot?.windows]);
 
 	if (!active || !provider) return null;
 
