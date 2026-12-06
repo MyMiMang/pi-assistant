@@ -45,6 +45,8 @@ import { mountAgentRoutes } from "./routes/agents.ts";
 import { mountAgentFolderRoutes } from "./routes/agent-folders.ts";
 import { mountPersonaReviewRoutes } from "./routes/persona-review.ts";
 import { mountModelRoutes } from "./routes/models.ts";
+import { mountClaudeEgress } from "./routes/claude-egress.ts";
+import { resetEgress } from "./claude-egress/guard.ts";
 import { mountCodexAccounts } from "./routes/codex-accounts.ts";
 import { credentialStore } from "./models.ts";
 import { antigravityRtRuntime, codexQuotaRuntime, readCodexAccountCliStatus } from "./cli-services.ts";
@@ -128,6 +130,7 @@ app.use("/api/*", async (c, next) => {
 
 mountSystemRoutes(app);
 mountModelRoutes(app);
+mountClaudeEgress(app);
 mountCodexAccounts(app, undefined, readCodexAccountCliStatus);
 const agyRt = antigravityRtRuntime();
 const agyVault = createAgyAccountVault({
@@ -292,6 +295,7 @@ export function startHttp() {
 	server.listen(config.port, config.host);
 	closePeerProxyOn(server);
 	server.once("close", closeThemeStore);
+	server.once("close", resetEgress);
 	server.once("close", providerQuota.dispose);
 	// 本地语音识别是可选模块（决策 0013）：启动时不自动下载，用户在 设置 › 语音 显式安装。
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });

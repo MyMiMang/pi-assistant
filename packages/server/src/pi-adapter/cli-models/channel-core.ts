@@ -25,6 +25,7 @@ export type CliInput = string | ClaudeBlock[];
 
 /** 一次启动的请求（骨架算好，交给 `backend.launch`） */
 export interface LaunchRequest {
+	signal?: AbortSignal;
 	/** Pi 会话键；单次请求（没有工具）没有 */
 	key?: string;
 	model: string;
@@ -417,7 +418,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						memory: before.memory === after.memory ? before.memory : null,
 					} : unknownTurnState);
 				}
-				l = await backend.launch({ key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
+				l = await backend.launch({ signal: options?.signal && intent?.piaModelSelection ? AbortSignal.any([options.signal, intent.piaModelSelection]) : options?.signal ?? intent?.piaModelSelection, key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);

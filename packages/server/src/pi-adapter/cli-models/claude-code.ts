@@ -8,6 +8,8 @@
  * - 跨轮靠 `sync-map.ts` 的对照表 `--resume`；对不上就新开会话，把 Pi 上下文渲染成文字送进去。
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完，不续用会话、不留 claude 会话记录。
  */
+import { prepareClaudeEnv } from "../../claude-egress/guard.ts";
+import { buildClaudeEnv } from "../../cli-agents/launch.ts";
 import { mkdirSync } from "node:fs";
 import { observeClaudeQuotaEvent } from "../../provider-quota/passive.ts";
 import { join } from "node:path";
@@ -73,29 +75,34 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 			const queue = new EventQueue<Item | { type: "aborted" }>();
 			const cwd = (deps.cwd ?? (() => join(deps.dataDir, "cli-models", "work")))();
 			mkdirSync(cwd, { recursive: true }); // 目录不存在时 spawn 会报 ENOENT
-			const run = new ClaudeRun({
-				command,
-				commandArgs: deps.commandArgs?.(),
-				cwd,
-				bridgeBaseUrl: deps.bridgeBaseUrl(),
-				tools: req.tools as Tool[],
-				args: { model: req.model, effort: req.effort, resumeSessionId: req.resumeSessionId, systemPrompt: req.systemPrompt, noSessionPersistence: req.oneShot || undefined },
-				onEvent: (e) => {
-					if (e.type === "rate_limit_event") { observeClaudeQuotaEvent(e); return; }
-					queue.push(e);
-				},
-				baseEnv: managedCliEnv(deps.dataDir, "claude-code", { baseEnv: deps.baseEnv }),
-				extraEnv: deps.extraEnv?.(),
-				bridge: deps.bridge ?? toolBridge,
-			});
-			const lr: ClaudeLive = { key: req.key, run, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite };
-			void run.done.then((exit) => {
-				queue.push({ type: "exit", exit });
-				req.forget(lr);
-			});
-			run.start();
-			run.sendUserMessage(req.input);
-			return lr;
+			const baseEnv = managedCliEnv(deps.dataDir, "claude-code", { baseEnv: deps.baseEnv });
+			const { env, release } = await prepareClaudeEnv(buildClaudeEnv({ baseEnv, command, extra: deps.extraEnv?.() }), { conversation: true, signal: req.signal });
+			try {
+				req.signal?.throwIfAborted();
+				const run = new ClaudeRun({
+					command,
+					commandArgs: deps.commandArgs?.(),
+					cwd,
+					bridgeBaseUrl: deps.bridgeBaseUrl(),
+					tools: req.tools as Tool[],
+					args: { model: req.model, effort: req.effort, resumeSessionId: req.resumeSessionId, systemPrompt: req.systemPrompt, noSessionPersistence: req.oneShot || undefined },
+					onEvent: (e) => {
+						if (e.type === "rate_limit_event") { observeClaudeQuotaEvent(e); return; }
+						queue.push(e);
+					},
+					preparedEnv: env,
+					bridge: deps.bridge ?? toolBridge,
+				});
+				const lr: ClaudeLive = { key: req.key, run, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite };
+				void run.done.then((exit) => {
+					release();
+					queue.push({ type: "exit", exit });
+					req.forget(lr);
+				});
+				run.start();
+				run.sendUserMessage(req.input);
+				return lr;
+			} catch (error) { release(); throw error; }
 		},
 		async resume(lr, cont, ids, checkFramed) {
 			const extras = userMessagesToClaude(cont.extras);
