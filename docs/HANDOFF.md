@@ -2,6 +2,10 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
+- 待发布候选 `v0.1.0-beta.110`（已获用户授权推送打包，待云端 CI 全绿后打 tag 发布）：**Codex 共用多账号登录、万能 JSON 批量导入与双通道限流自动切号**（`cp_mxbfmpuaq7huow`）：
+  - 后端（`packages/server/src/codex-accounts/`、`pi-adapter/codex-failover.ts`、`routes/codex-accounts.ts`）：加密账号库、官方/CPA/sub2api 万能 JSON 解析与去重、在线追加 OAuth 登录、`openai-codex` 凭据双向刷新回写、受管 Codex CLI 独立 `CODEX_HOME` 与 `cli_auth_credentials_store = "file"` 隔离同步、双通道限流/401 自动切号与单账号额度隔离；
+  - 前端（`CodexAccountsSection.tsx`、`CodexAccountImportPanel.tsx`、`codex-accounts-api.ts`）：直连与命令行两处共用入口、多文件拖拽/粘贴批量导入与逐条明细、单账号状态/冷却/额度条、自动切号开关与深色开关圆点对比度修复；
+  - 本地 Node 24 隔离全量验收通过：typecheck、web 构建、前端 32/32 单测、服务端全量 2,371 通过 / 0 失败 / 11 跳过、`check:static`（离线跳过 `jscpd`）及 3 张真实浏览器截图人工看图验收。真实 Codex CLI 钥匙串隔离、线上 OAuth 与线上限流待升级实测。
 - 最新已发布 [beta.109](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.109)（`3c670370`，含 `74472b14`、`0fbe0804`）：
   1. **桌面端整界面 100% 完整接管另一台电脑**（`cp_mwumk6y2f8xy6y`）：移除旧纯文本弹窗与 Rust 壳冗余（净减 1,222 行），改为本机 `/peer/:id/*` 全量流式 HTTP/WS 透明代理、密封凭据与 Ed25519 验签地址刷新、目标电脑「完全控制（等同本机）」授予/撤销、顶部常驻本机切换条及草稿/全局状态隔离；
   2. **修复深色模式下侧边栏与设置页细滚动条变白**：修正 `:root` / `:root.dark` `color-scheme` 级联顺序并补充 `<meta name="color-scheme" content="light dark" />`，统一 `.scrollbar-thin` 透明轨道及 Safari/WKWebView `@supports not (scrollbar-color: auto)` 回退。

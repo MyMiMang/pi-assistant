@@ -119,6 +119,14 @@ export function ModelServicesPanel() {
 		]);
 	}, [loadRegistry, reloadOfficial, custom, reloadImages, strengths]);
 
+	const codexAccountsVersion = useStore((s) => s.codexAccountsVersion);
+	const initialCodexVerRef = useRef(codexAccountsVersion);
+	useEffect(() => {
+		if (codexAccountsVersion === initialCodexVerRef.current) return;
+		initialCodexVerRef.current = codexAccountsVersion;
+		void reloadAll();
+	}, [codexAccountsVersion, reloadAll]);
+
 	// 排除本地语音和本机编程工具（本机编程工具单独放左栏第 2 组）
 	const configuredChannels = useMemo(() => {
 		const kw = q.trim().toLowerCase();
@@ -250,7 +258,7 @@ export function ModelServicesPanel() {
 						</div>
 					)}
 
-					<div className="min-h-0 flex-1 space-y-4 overflow-y-auto md:max-h-[58dvh]">
+					<div className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto md:max-h-[58dvh]">
 						{/* 分组 1：已配置渠道 */}
 						<div className="space-y-1">
 							<div className="px-2 text-[11px] font-medium text-mut2">已配置渠道（{configuredChannels.length}）</div>

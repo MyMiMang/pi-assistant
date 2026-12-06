@@ -124,7 +124,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 input[type="checkbox"].pa-switch { width: 34px; height: 20px; border-radius: 999px; border: 0; background: var(--line-strong, var(--mut2)); place-items: center start; padding: 2px; }
 input[type="checkbox"].pa-switch::after { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transform: none; transition: transform .15s; }
 input[type="checkbox"].pa-switch:checked { background: var(--acc); }
-input[type="checkbox"].pa-switch:checked::after { transform: translateX(14px); }
+input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff); transform: translateX(14px); }
 
 /* ---- 「?」帮助气泡 ---- */
 .pa-help { position: relative; display: inline-flex; vertical-align: middle; }

@@ -299,6 +299,7 @@
 |---|---|
 | `main.tsx` | 入口 |
 | `App.tsx` | 应用外壳（Settings / Onboarding 按需 lazy 拆包） |
+| `codex-accounts-api.ts` | Codex 共用多账号 API 封装、批量 JSON 校验、友好错误映射与状态格式化 |
 | `api.ts` | 接口调用与连接管理 |
 | `upload.ts` | 单聊/群聊共用 32MB 顺序分块、已确认字节进度与失败/取消清理 |
 | `recall-api.ts` | 撤回的前端适配：canRecall、recallActions（气泡按钮 / 右键菜单共用） |
@@ -433,6 +434,8 @@
 | `RelayCapabilityScope.tsx` | 渠道高级设置的能力范围、默认值及精确例外表单 |
 | `ChannelAddWizard.tsx` | 统一「+ 添加渠道」引导弹窗（自定义中转 2 步向导、常用服务商快捷模板、官方登录与独立生图入口，Onboarding 共用） |
 | `ChannelAddModels.tsx` | 模型能力预览胶囊与已有自定义渠道追加/获取模型弹窗 |
+| `CodexAccountImportPanel.tsx` | 内嵌万能 JSON 批量导入区（多选/拖拽文件 + 文本粘贴 + 逐条结果与告警明细） |
+| `CodexAccountsSection.tsx` | OpenAI Codex 直连与 Codex 命令行共用的多账号管理面板（在线加号、切号、冷却、续期与限流自动切号开关） |
 | `AgyAccountsSection.tsx` | 本机 Antigravity 内联多账号管理、Google/RT 添加、切换与移除确认；复用额度卡片，当前额度不重复展示 |
 | `CliAgentCard.tsx` | 复用 AgyAccountsSection 平铺账号管理；本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`cliTitle`、`useCliStatuses`、`CLI_KINDS` 供左侧渠道栏分组） |
 | `AgyQuotaPanel.tsx` | Antigravity 多账号实时额度按需读取与手动刷新（卡片摘要 `AgyQuotaSummary`、内联账号区单号额度 `AgyAccountQuotaCard`、`useAgyQuota`、本机守卫及共用额度时间/进度条配色工具） |

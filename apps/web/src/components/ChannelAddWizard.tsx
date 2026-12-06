@@ -428,12 +428,20 @@ export function AddChannelModal({
 						<div className="rounded-xl border border-line p-3.5" data-testid={`official-login-${pickedOfficial.id}`}>
 							<ProviderSetup
 								provider={pickedOfficial}
+								onUpdated={pickedOfficial.id === "openai-codex" ? () => onCreated(pickedOfficial.id) : undefined}
 								onConfigured={() => {
 									onCreated(pickedOfficial.id);
 									onClose();
 								}}
 							/>
 						</div>
+						{pickedOfficial.id === "openai-codex" && (
+							<div className="flex justify-end">
+								<Button variant="primary" size="sm" onClick={() => { onCreated(pickedOfficial.id); onClose(); }} data-testid="codex-wizard-done">
+									完成
+								</Button>
+							</div>
+						)}
 					</div>
 				)}
 

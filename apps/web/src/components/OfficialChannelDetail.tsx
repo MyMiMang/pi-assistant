@@ -276,7 +276,9 @@ export function OfficialChannelDetail({
 
 			{provider.kind === "builtin" && official && (
 				<div className="rounded-xl border border-line p-3.5" data-testid={`official-setup-${provider.id}`}>
-					<div className="mb-2 text-xs font-semibold text-fg">{official.configured ? "账号与凭据" : "接入官方服务"}</div>
+					{provider.id !== "openai-codex" && (
+						<div className="mb-2 text-xs font-semibold text-fg">{official.configured ? "账号与凭据" : "接入官方服务"}</div>
+					)}
 					<ProviderSetup provider={official} onConfigured={onReload} />
 				</div>
 			)}
@@ -304,7 +306,7 @@ export function OfficialChannelDetail({
 						</div>
 					)}
 				</div>
-				<div className="max-h-80 divide-y divide-line overflow-y-auto rounded-xl border border-line" data-testid={`service-models-${provider.id}`}>
+				<div className="scrollbar-thin max-h-80 divide-y divide-line overflow-y-auto rounded-xl border border-line" data-testid={`service-models-${provider.id}`}>
 					{!filtered.length && <div className="p-3 text-xs text-mut">{provider.models.length ? "没有匹配的模型" : "尚未载入模型"}</div>}
 					{filtered.map((m: RegistryModel) => {
 						const st = strengths.byModel.get(`${m.provider}/${m.id}`);
