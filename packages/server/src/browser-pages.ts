@@ -5,8 +5,13 @@ import type { BrowserSessionPort } from "@pi-assistant/ext-browser";
 import { snapshot } from "@pi-assistant/ext-browser";
 import { BrowserInputControl } from "./browser-control.ts";
 
+export function browserHttpUrl(value: unknown): URL | null {
+	if (typeof value !== "string" || value.length > 2048 || !/^https?:\/\//i.test(value) || /[\s\u0000-\u001f\u007f]/u.test(value)) return null;
+	try { const url = new URL(value); return url.username || url.password ? null : url; } catch { return null; }
+}
+
 export interface RegisteredBrowserPage {
-	page: Page; agentId: string; identity: BrowserIdentity; isolated: boolean; control: BrowserInputControl;
+	page: Page; agentId: string; identity: BrowserIdentity; isolated: boolean; control: BrowserInputControl; announceAgent?: (explicit?: boolean) => void;
 }
 interface ContextRecord { ctx: BrowserContext; id: string; runtimeId: string; isolated: boolean }
 interface Lease { identity: BrowserIdentity; controlGeneration: number; pauseGeneration: number; selectionGeneration: number }
@@ -29,6 +34,7 @@ export class BrowserPages implements BrowserSessionPort {
 		isolated(): Promise<BrowserContext>;
 		paused(): boolean;
 		pauseVersion?(): number;
+		opened?(pageId: string, url: string, source: "user" | "agent"): void;
 	}) {}
 	private registerContext(ctx: BrowserContext, runtimeId: string, isolated: boolean) {
 		let record = this.contexts.get(ctx);
@@ -62,7 +68,22 @@ export class BrowserPages implements BrowserSessionPort {
 			r = { page, agentId: this.agentId, isolated: ctx.isolated, identity: { runtimeId: ctx.runtimeId, contextId: ctx.id, pageId: randomUUID(), generation: 1 }, control: new BrowserInputControl(this.deps.paused) };
 			this.owned.set(r.identity.pageId, r);
 			const ref = r;
-			page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) { ref.identity.generation++; this.changed(); } });
+			let lastAgentOpen = -Infinity;
+			const announceAgent = (explicit = false) => {
+				if (!this.deps.opened) return;
+				const url = browserHttpUrl(page.url());
+				if (ref.control.state !== "agent" || !url || (!explicit && (ref.control.inFlight || performance.now() - lastAgentOpen < 750))) return;
+				lastAgentOpen = performance.now();
+				this.deps.opened?.(ref.identity.pageId, url.href, "agent");
+			};
+			ref.announceAgent = announceAgent;
+			page.on("framenavigated", (frame) => {
+				if (frame !== page.mainFrame()) return;
+				ref.identity.generation++;
+				this.changed();
+				announceAgent();
+			});
+			announceAgent();
 			page.on("close", () => { this.owned.delete(ref.identity.pageId); if (this.current === ref.identity.pageId) this.current = null; this.changed(); });
 		}
 		if (select) { this.selectionGeneration++; this.current = r.identity.pageId; this.selectedByContext.set(ctx.ctx, r.identity.pageId); }
@@ -139,7 +160,22 @@ export class BrowserPages implements BrowserSessionPort {
 	run<T>(page: Page, lease: unknown, action: (check: () => void) => Promise<T>) {
 		const l = lease as Lease, r = this.find(page);
 		if (!r) throw new Error("网页不属于这个助理");
-		return r.control.run("agent", l.controlGeneration, () => this.check(page, l), action);
+		return r.control.run("agent", l.controlGeneration, () => this.check(page, l), async check => {
+			const generation = r.identity.generation;
+			try { return await action(check); }
+			finally { if (generation !== r.identity.generation && !page.isClosed()) r.announceAgent?.(true); }
+		});
+	}
+	async openForUser(url: URL, newTab = false) {
+		if (this.switching || this.deps.paused()) throw new Error("浏览器已暂停或环境正在切换");
+		const page = await (newTab ? this.newPage() : this.page());
+		const record = this.find(page)!;
+		await this.takeover(page);
+		await record.control.run("user", record.control.generation, () => {
+			if (page.isClosed() || this.find(page) !== record) throw new Error("网页已关闭");
+		}, async () => { await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 30_000 }); });
+		this.deps.opened?.(record.identity.pageId, browserHttpUrl(page.url())?.href ?? url.href, "user");
+		return record.identity.pageId;
 	}
 	async takeover(page: Page, recover = false) {
 		if (this.switching) throw new Error("浏览器环境正在切换");

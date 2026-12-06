@@ -1,10 +1,11 @@
+import { browserHttpUrl } from "../browser-pages.ts";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Hono } from "hono";
 import { WebSocketServer } from "ws";
 import { sameBrowserIdentity, type BrowserIdentity, type BrowserInput } from "@pi-assistant/shared";
-import { browserRuntimeMode, existingBrowserPages } from "../browser.ts";
+import { browserPagesFor, browserRuntimeMode, existingBrowserPages } from "../browser.ts";
 import { browserFrames } from "../browser-frames.ts";
 import { desktopPause } from "../desktop.ts";
 import { getAgent } from "../agent-runtime/rows.ts";
@@ -28,6 +29,19 @@ export function mountBrowserRoutes(app: Hono<Env>) {
 	app.get("/api/agents/:id/browser/state", async (c) => {
 		const id = c.req.param("id"), registry = existingBrowserPages(id);
 		return c.json({ pages: await registry?.info() ?? [], current: registry?.selected()?.identity.pageId ?? null, mode: browserRuntimeMode(id), paused: desktopPause.isPaused(id) });
+	});
+	app.post("/api/agents/:id/browser/open", async (c) => {
+		const id = c.req.param("id");
+		const body = await c.req.json().catch(() => null);
+		const url = browserHttpUrl(body?.url);
+		if (!url || (body?.newTab !== undefined && typeof body.newTab !== "boolean")) {
+			return c.json({ error: "请输入有效的 HTTP 或 HTTPS 网页地址" }, 400);
+		}
+		const registry = browserPagesFor(id);
+		try {
+			const pageId = await registry.openForUser(url, body.newTab);
+			return c.json({ ok: true, pageId, pages: await registry.info(), current: registry.selected()?.identity.pageId ?? null, mode: browserRuntimeMode(id), paused: desktopPause.isPaused(id) });
+		} catch { return c.json({ error: "无法打开网页，请检查浏览器状态后重试" }, 409); }
 	});
 	app.post("/api/agents/:id/browser/ticket", async (c) => {
 		try {

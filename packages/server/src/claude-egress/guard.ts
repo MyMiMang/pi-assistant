@@ -82,6 +82,6 @@ export async function prepareClaudeEnv(base: NodeJS.ProcessEnv, opts: { login?: 
 			env.TZ = result.timezone;
 			env.LANG = env.LC_ALL = "en_US.UTF-8";
 		}
-		return { env, release };
+		return { env, release, loginProxy: opts.login ? config : undefined, loginTimezone: config.syncTimezoneLang ? result.timezone ?? undefined : undefined };
 	} catch (error) { release(); throw error; }
 }

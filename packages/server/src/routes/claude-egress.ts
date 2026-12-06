@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { bus } from "../bus.ts";
 import { patchConfig, publicConfig, readConfig, saveConfig } from "../claude-egress/config.ts";
 import { bridgeActive, lastProbe, resetEgress, runEgressProbe } from "../claude-egress/guard.ts";
+import { closeClaudeLoginBrowser, loginBrowserStatus } from "../claude-egress/login-browser.ts";
 import { clearHistory, history } from "../claude-egress/probe.ts";
 import { isAdmin, type Env } from "./common.ts";
 
@@ -26,6 +27,7 @@ function update(c: Context<Env>, values: Record<string, unknown>) {
 	const config = patchConfig(values);
 	saveConfig(config);
 	resetEgress();
+	void closeClaudeLoginBrowser();
 	bus.emit({ type: "claude-egress.changed" });
 	bus.emit({ type: "settings.changed" });
 	return c.json({ ok: true, config: publicConfig(config) });
@@ -34,7 +36,7 @@ export function mountClaudeEgress(app: Hono<Env>, endpoints?: Parameters<typeof 
 	app.use(path, gate);
 	app.use(`${path}/*`, gate);
 	app.get(path, c => {
-		try { return c.json({ available: true, config: publicConfig(readConfig()), lastProbe: lastProbe(), history: history(), bridgeActive: bridgeActive() }); }
+		try { return c.json({ available: true, config: publicConfig(readConfig()), lastProbe: lastProbe(), history: history(), bridgeActive: bridgeActive(), loginBrowser: loginBrowserStatus() }); }
 		catch { return c.json({ error: "无法读取 Claude 专属代理配置" }, 503); }
 	});
 	app.put(path, bounded, async c => {

@@ -46,6 +46,7 @@ import { mountAgentFolderRoutes } from "./routes/agent-folders.ts";
 import { mountPersonaReviewRoutes } from "./routes/persona-review.ts";
 import { mountModelRoutes } from "./routes/models.ts";
 import { mountClaudeEgress } from "./routes/claude-egress.ts";
+import { closeClaudeLoginBrowser } from "./claude-egress/login-browser.ts";
 import { resetEgress } from "./claude-egress/guard.ts";
 import { mountCodexAccounts } from "./routes/codex-accounts.ts";
 import { credentialStore } from "./models.ts";
@@ -296,6 +297,7 @@ export function startHttp() {
 	closePeerProxyOn(server);
 	server.once("close", closeThemeStore);
 	server.once("close", resetEgress);
+	server.once("close", () => { void closeClaudeLoginBrowser(); });
 	server.once("close", providerQuota.dispose);
 	// 本地语音识别是可选模块（决策 0013）：启动时不自动下载，用户在 设置 › 语音 显式安装。
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });

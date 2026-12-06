@@ -59,7 +59,9 @@ async function httpTunnel(socket: Socket, proxy: ProxySettings, host: string, po
  throw failure();
 }
 
-export async function startBridge(proxy: ProxySettings): Promise<Bridge> {
+export function startLoginProxy(proxy: ProxySettings) { return startBridge(proxy, true); }
+
+export async function startBridge(proxy: ProxySettings, loginOnly = false): Promise<Bridge> {
  const token = randomBytes(32).toString("hex");
  const expected = Buffer.from(`Basic ${Buffer.from(`pia:${token}`).toString("base64")}`);
  const sockets = new Set<Socket>();
@@ -72,7 +74,7 @@ export async function startBridge(proxy: ProxySettings): Promise<Bridge> {
  };
  const authorized = (socket: Socket, value?: string) => {
   const actual = Buffer.from(value ?? "");
-  return socket.remoteAddress === "127.0.0.1" && expected.length === actual.length && timingSafeEqual(expected, actual);
+  return socket.remoteAddress === "127.0.0.1" && (loginOnly || (expected.length === actual.length && timingSafeEqual(expected, actual)));
  };
  async function tunnel(host: string, port: number, client: Socket) {
   if (closed || client.destroyed) throw failure();
@@ -99,6 +101,7 @@ export async function startBridge(proxy: ProxySettings): Promise<Bridge> {
   return { url, host: url.hostname.replace(/^\[|\]$/g, ""), port: Number(url.port || 80) };
  }
  const server = createServer((req, res) => {
+  if (loginOnly) { res.writeHead(403, { Connection: "close" }).end(); return; }
   if (!authorized(req.socket, req.headers["proxy-authorization"])) {
    res.writeHead(407, { "Proxy-Authenticate": 'Basic realm="Pi Claude"', Connection: "close" }).end();
    return;
@@ -127,6 +130,7 @@ export async function startBridge(proxy: ProxySettings): Promise<Bridge> {
   }
   void (async () => {
    const { host, port } = destination(req.url ?? "", true);
+   if (loginOnly && port !== 443) throw failure();
    const upstream = await tunnel(host, port, client);
    client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
    if (head.length) upstream.write(head);
@@ -139,7 +143,8 @@ export async function startBridge(proxy: ProxySettings): Promise<Bridge> {
  const address = server.address();
  if (!address || typeof address === "string") { server.close(); throw failure(); }
  server.unref();
- return { url: `http://pia:${token}@127.0.0.1:${address.port}`, close() {
+ return { url: `http://${loginOnly ? "" : `pia:${token}@`}127.0.0.1:${address.port}`, close() {
+  if (closed) return;
   closed = true;
   server.close();
   for (const socket of sockets) socket.destroy();

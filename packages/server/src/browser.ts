@@ -1,3 +1,4 @@
+import { bus } from "./bus.ts";
 /**
  * 助理的浏览器（给 ext-browser 提供 BrowserContext）：
  *  - 助理电脑在运行：连接容器里有界面的 Chromium（CDP，经 127.0.0.1 端口映射），「电脑」实时画面里可见，
@@ -114,7 +115,8 @@ export const browserRuntimeMode = (agentId: string) => sessions.get(agentId)?.mo
 export function browserPagesFor(agentId: string) {
 	let pages = registries.get(agentId);
 	if (!pages) {
-		pages = new BrowserPages(agentId, { context: () => browserFor(agentId), isolated: () => isolatedContext(agentId), paused: () => desktopPause.isPaused(agentId), pauseVersion: () => desktopPause.version(agentId) });
+		pages = new BrowserPages(agentId, { context: () => browserFor(agentId), isolated: () => isolatedContext(agentId), paused: () => desktopPause.isPaused(agentId), pauseVersion: () => desktopPause.version(agentId),
+			opened: (pageId, url, source) => bus.emit({ type: "browser.opened", agentId, pageId, url, source }) });
 		registries.set(agentId, pages);
 	}
 	return pages;
