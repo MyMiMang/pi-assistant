@@ -59,7 +59,7 @@ interface State {
 	routinesVersion: number;
 	/** 长期任务看板版本：每次服务端 work.items 事件 +1，面板只按事件刷新，不轮询 */
 	workVersion: number;
-	skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number;
+	skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number; claudeEgressVersion: number;
 	tasks: Record<string, Helper[]>;
 	pendingDevices: Device[]; loginEvents: Record<string, any[]>;
 	drawer: boolean;
@@ -162,7 +162,7 @@ export const useStore = create<State>((set, get) => ({
 	messages: {}, convs: {}, msgState: {}, selKey: "",
 	memoryVersion: 0, hindsightVersion: 0, downloads: {},
 	hostVersion: 0, actionsVersion: 0, channelsVersion: 0, proactiveVersion: 0,
-	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0,
+	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0, claudeEgressVersion: 0,
 	tasks: {}, pendingDevices: [], loginEvents: {},
 	cloudflareSteps: [], tunnelSteps: [], desktopVersion: 0,
 	drawer: false,
@@ -532,6 +532,7 @@ export const useStore = create<State>((set, get) => ({
 			}
 			case "settings.changed": set({ settingsVersion: get().settingsVersion + 1 }); void get().loadSystem().catch(() => {}); break;
 			case "codex-accounts.changed": set({ codexAccountsVersion: get().codexAccountsVersion + 1 }); break;
+			case "claude-egress.changed": set({ claudeEgressVersion: get().claudeEgressVersion + 1 }); break;
 			case "conversations.changed": {
 				const prev = get().convs[e.agentId]?.current;
 				if (!get().convs[e.agentId] && e.agentId !== get().current) break;

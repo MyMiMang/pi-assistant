@@ -11,6 +11,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { isLocalAgyPage, useAgyQuota } from "./AgyQuotaPanel";
 import { AgyAccountsSection } from "./AgyAccountsSection";
+import { ClaudeEgressSection } from "./ClaudeEgressSection";
 import { CodexAccountsSection } from "./CodexAccountsSection";
 import { ProviderQuotaSection, deleteCachedProviderQuota } from "./ProviderQuotaSection";
 import { Badge, Button, Fold, Help, Input } from "./ui";
@@ -113,6 +114,8 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	}, [check]);
 	const codexAccountsVersion = useStore((s) => s.codexAccountsVersion);
 	const initialCodexVerRef = useRef(codexAccountsVersion);
+	const claudeEgressVersion = useStore((s) => s.claudeEgressVersion);
+	const initialClaudeEgressVerRef = useRef(claudeEgressVersion);
 	useEffect(() => {
 		if (kind !== "codex" || codexAccountsVersion === initialCodexVerRef.current) return;
 		initialCodexVerRef.current = codexAccountsVersion;
@@ -120,6 +123,11 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 		setCodexQuotaNonce((n) => n + 1);
 		void check(false);
 	}, [kind, codexAccountsVersion, check]);
+	useEffect(() => {
+		if (kind !== "claude-code" || claudeEgressVersion === initialClaudeEgressVerRef.current) return;
+		initialClaudeEgressVerRef.current = claudeEgressVersion;
+		void check(false);
+	}, [kind, claudeEgressVersion, check]);
 	useEffect(() => {
 		if (!info?.operation) return;
 		const timer = window.setInterval(() => void check(false), 1000);
@@ -216,6 +224,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 				/>
 			)}
 			{err && info && <div role="alert" className="break-words text-xs text-red-500">{err}</div>}
+			{kind === "claude-code" && <ClaudeEgressSection disabled={busy || !!info?.operation} onChanged={() => void check(false)} />}
 			{kind === "claude-code" && <ClaudeCustomModels onChanged={onChanged} />}
 			{/* 装好但没登录时检测报的「需要登录」不显示：「未登录」标签已经说明了；只显示安装失败和真正的检测异常 */}
 			{info?.error && (!info.installed || info.loggedIn || info.loginUnverified) && <div className="break-all text-[11px] text-red-500" role="alert" data-testid={`${kind}-error`}>{info.installed ? info.error : `安装失败：${info.error}`}</div>}
