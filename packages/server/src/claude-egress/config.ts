@@ -1,7 +1,6 @@
 import { isIP } from "node:net";
 import { getSetting, setSetting, db } from "../db.ts";
-import { EncryptedCredentialStore } from "../secrets.ts";
-import { credentialStore } from "../models.ts";
+import type { EncryptedCredentialStore } from "../secrets.ts";
 
 export interface ProxySettings {
  protocol: "socks5" | "http" | "https";
@@ -16,7 +15,11 @@ const defaults = { enabled: false, protocol: "socks5" as ProxySettings["protocol
  lockedRegion: null as string | null, lockedTimezone: null as string | null, blockUnsupportedRegion: true,
  syncTimezoneLang: false, maxConcurrency: null as number | null, username: undefined as string | undefined };
 const configKey = "claudeEgressConfigV1";
-const secretKey = "claudeEgressSecretV1";
+const sealedStorageKey = "claudeEgressSecretV1";
+let egressStore: EncryptedCredentialStore | undefined;
+export function setEgressCredentialStore(store: EncryptedCredentialStore | undefined) {
+ egressStore = store;
+}
 let memoryPassword: string | undefined;
 export const invalid = () => new Error("Claude 专属代理配置无效");
 const validHost = (host: string) => isIP(host) !== 0 || /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.?$/i.test(host);
@@ -44,10 +47,10 @@ function validateProxy<T extends Omit<ProxySettings, "forceIpv4">>(proxy: T): T 
 export type EgressConfig = typeof defaults & { password?: string };
 export function readConfig(): EgressConfig {
  const config = getSetting(configKey, defaults);
- const sealed = getSetting<string | null>(secretKey, null);
- const store = credentialStore;
- if (sealed && !(store instanceof EncryptedCredentialStore)) throw new Error("无法读取 Claude 代理凭据");
- return { ...defaults, ...config, password: sealed && store instanceof EncryptedCredentialStore ? store.openPrivateJson<{ password: string }>(sealed).password : memoryPassword };
+ const sealed = getSetting<string | null>(sealedStorageKey, null);
+ const store = egressStore;
+ if (sealed && !store) throw new Error("无法读取 Claude 代理凭据");
+ return { ...defaults, ...config, password: sealed && store ? store.openPrivateJson<{ password: string }>(sealed).password : memoryPassword };
 }
 export function publicConfig(config: EgressConfig) {
  const { password, ...rest } = config;
@@ -81,12 +84,12 @@ export function patchConfig(input: Record<string, unknown>, base = readConfig())
 }
 export function saveConfig(config: EgressConfig) {
  const { password, ...rest } = config;
- const store = credentialStore;
- const sealed = password && store instanceof EncryptedCredentialStore ? store.sealPrivateJson({ password }) : null;
+ const store = egressStore;
+ const sealed = password && store ? store.sealPrivateJson({ password }) : null;
  db.exec("BEGIN");
  try {
   setSetting(configKey, rest);
-  setSetting(secretKey, sealed);
+  setSetting(sealedStorageKey, sealed);
   db.exec("COMMIT");
  } catch (error) { db.exec("ROLLBACK"); throw error; }
  memoryPassword = sealed ? undefined : password;

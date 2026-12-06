@@ -15,3 +15,11 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''^4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7$''']
 paths = ['''^(THIRD_PARTY_NOTICES\.md|docs/research/native-acp-batch2-sources\.md)$''']
+
+[[allowlists]]
+description = "Claude egress settings table storage key name (not a secret)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^claudeEgressSecretV1$''']
+paths = ['''^packages/server/src/claude-egress/config\.ts$''']

@@ -1,3 +1,4 @@
+import { setEgressCredentialStore } from "./claude-egress/config.ts";
 import { join } from "node:path";
 import { config } from "./config.ts";
 import { db, getSetting, setSetting } from "./db.ts";
@@ -29,6 +30,7 @@ export async function initModels(credentials?: CredentialStore) {
 		beforeSwitch: stopCodexAccountHub, afterSwitch: () => { if (models) refreshCodexAccountStatus(); },
 	});
 	credentialStore = store;
+	setEgressCredentialStore(store instanceof EncryptedCredentialStore ? store : undefined);
 	if (store instanceof EncryptedCredentialStore) credentialBackend = store.backend;
 	const modelsPath = join(config.dataDir, "models.json");
 	models = await PiModels.create({ credentials: vault.credentials, modelsPath, allowNetwork: config.allowModelNetwork });

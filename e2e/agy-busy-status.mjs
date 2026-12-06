@@ -57,7 +57,18 @@ managedAuthRunner.login=async ({signal,dataDir})=>{
   const post = action => json(`${route}/${action}`, 'POST');
   const probes = () => existsSync(fake.capture) ? readFileSync(fake.capture, 'utf8').trim().split('\n').length : 0;
   const models = async () => (await json('/api/models')).filter(m => m.provider === 'antigravity').map(m => m.id).sort();
-  await until(async () => { try { return (await request()).ok; } catch { return false; } }, Boolean);
+  // Cold tsx compilation can exceed the polling budget used for login transitions.
+  const startup = AbortSignal.timeout(30_000);
+  while (true) {
+   if (server.child.exitCode !== null || server.child.signalCode !== null || startup.aborted) {
+    assert.fail(`temporary server did not start\n${server.logs()}`);
+   }
+   const response = await fetch(`http://127.0.0.1:${port}${route}`, {
+    signal: AbortSignal.any([startup, AbortSignal.timeout(5000)]),
+   }).catch(() => null);
+   if (response?.ok) break;
+   await delay(50);
+  }
   assert.equal((await status()).installed, false);
   assert.equal((await post('install')).started, true);
   const installed = await until(status, s => !s.operation);

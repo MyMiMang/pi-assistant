@@ -3,7 +3,6 @@
  * 不读任何凭证文件、不碰钥匙串，只问官方命令；环境和真正启动时同一套白名单（`buildClaudeEnv` / `buildCodexEnv`）。
  * 登录交给用户自己在终端里做（`claude auth login` / `codex login`），我们不代为登录。
  */
-import { prepareClaudeEnv } from "../claude-egress/guard.ts";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { parseAgyModels, type AgyFamily } from "./agy-models.ts";
@@ -64,7 +63,10 @@ export async function detectClaude(opts: DetectOptions = {}): Promise<ClaudeStat
 	const command = opts.command;
 	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 Claude Code：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。" };
 	let env: NodeJS.ProcessEnv;
-	try { env = (await prepareClaudeEnv(buildClaudeEnv({ baseEnv: opts.baseEnv, command, extra: opts.extraEnv }), { signal: opts.signal })).env; }
+	try {
+		const { prepareClaudeEnv } = await import("../claude-egress/guard.ts");
+		env = (await prepareClaudeEnv(buildClaudeEnv({ baseEnv: opts.baseEnv, command, extra: opts.extraEnv }), { signal: opts.signal })).env;
+	}
 	catch (error) { return { installed: true, command, loggedIn: false, error: error instanceof Error ? error.message : "Claude 专属代理检查未完成" }; }
 	const timeout = opts.timeoutMs ?? 15_000;
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], env, timeout);

@@ -3,7 +3,6 @@
  * 不发用户消息、不耗额度；拿到就关 stdin 并结束进程。环境和启动时同一套白名单（`buildClaudeEnv`）。
  * 回包里的 `account` 等字段不读、不记日志、不存。
  */
-import { prepareClaudeEnv } from "../claude-egress/guard.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -24,6 +23,7 @@ const ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-
 /** 问 `claude` 的模型列表；超时 / 没登录 / 回包里没有 models 都抛带原因的错误（调用方退回内置三个别名）。 */
 export async function listClaudeModels(command: string, opts: ListClaudeModelsOptions): Promise<ClaudeModelInfo[]> {
 	mkdirSync(opts.cwd, { recursive: true });
+	const { prepareClaudeEnv } = await import("../claude-egress/guard.ts");
 	const { env } = await prepareClaudeEnv(buildClaudeEnv({ baseEnv: opts.baseEnv, command, extra: opts.extraEnv }));
 	return new Promise((resolve, reject) => {
 		const child = spawn(command, [...(opts.commandArgs ?? []), ...ARGS], { cwd: opts.cwd, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });

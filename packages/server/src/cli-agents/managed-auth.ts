@@ -1,5 +1,4 @@
 /** 官方命令认证：不记录输出、凭据或账号；取消结束进程。 */
-import { prepareClaudeEnv } from "../claude-egress/guard.ts";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { terminalAuth } from "./terminal-auth.ts";
@@ -18,7 +17,10 @@ export interface ManagedAuthInput {
 }
 export async function runManagedLogin(input: ManagedAuthInput): Promise<void> {
  let env = input.id === "opencode" ? buildOpencodeEnv(input) : managedCliEnv(input.dataDir, input.id, input);
- if (input.id === "claude-code") env = (await prepareClaudeEnv(env, { login: true, signal: input.signal })).env;
+ if (input.id === "claude-code") {
+  const { prepareClaudeEnv } = await import("../claude-egress/guard.ts");
+  env = (await prepareClaudeEnv(env, { login: true, signal: input.signal })).env;
+ }
  // Google 官方 CHANGELOG 1.5.0：acp --login 为 Terminal Auth，交互登录后退出。
  const args = input.id === "antigravity" ? ["acp", "--login"] : input.id === "codex" ? ["login"] : ["auth", "login"];
  if (input.id === "opencode" || input.id === "antigravity") return terminalAuth({ command: input.command, args: [...(input.args ?? []), ...args], env, root: join(input.dataDir, "cli-agents", input.id, "auth-runs"), signal: input.signal, launch: input.terminalLaunch });
