@@ -49,8 +49,11 @@ type Mode = "idle" | "isolated_chrome" | "unavailable";
 let mode: Mode = "idle";
 let message: string | undefined;
 let closeActive: (() => Promise<void>) | undefined;
+export function isIsolatedLoginBrowserSupported(platform = process.platform, chromePath = findChrome()) {
+	return platform !== "win32" && !!chromePath;
+}
 export function loginBrowserStatus() {
-	return { active: mode === "isolated_chrome", mode, chromeAvailable: !!findChrome(), message };
+	return { active: mode === "isolated_chrome", mode, chromeAvailable: isIsolatedLoginBrowserSupported(), message };
 }
 const status = (next: Mode, detail?: string) => {
 	mode = next;
@@ -74,7 +77,7 @@ export async function prepareClaudeLoginBrowser(input: {
 }) {
 	if (closeActive) throw new Error("Claude 登录窗口已打开");
 	const chromePath = input.chromePath === undefined ? findChrome() : input.chromePath;
-	if (!chromePath || process.platform === "win32") {
+	if (!chromePath || !isIsolatedLoginBrowserSupported(process.platform, chromePath)) {
 		const reason = "当前环境无法启动 Claude 隔离登录浏览器，请安装受支持的 Chrome 或 Edge";
 		status("unavailable", reason);
 		throw new Error(reason);

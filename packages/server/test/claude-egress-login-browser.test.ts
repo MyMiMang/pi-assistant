@@ -6,12 +6,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { claudeLoginUrl, launchIsolatedClaudeLoginBrowser, prepareClaudeLoginBrowser } from "../src/claude-egress/login-browser.ts";
+import { claudeLoginUrl, isIsolatedLoginBrowserSupported, launchIsolatedClaudeLoginBrowser, prepareClaudeLoginBrowser } from "../src/claude-egress/login-browser.ts";
 import { parseProxyInput, patchConfig, saveConfig } from "../src/claude-egress/config.ts";
 import { resetEgress } from "../src/claude-egress/guard.ts";
 import { initModels } from "../src/models.ts";
 import { runManagedLogin } from "../src/cli-agents/managed-auth.ts";
 import { egressFixture } from "./claude-egress-fixture.ts";
+
+test("隔离登录浏览器可用状态与平台支持一致", () => {
+	assert.equal(isIsolatedLoginBrowserSupported("win32", "/fixture/chrome"), false);
+	for (const platform of ["darwin", "linux"] as const) {
+		assert.equal(isIsolatedLoginBrowserSupported(platform, "/fixture/chrome"), true);
+		assert.equal(isIsolatedLoginBrowserSupported(platform, null), false);
+	}
+});
 
 const official = "https://claude.ai/oauth/authorize";
 
