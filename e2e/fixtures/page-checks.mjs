@@ -3,6 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { groupRoom } from "../../apps/web/src/room-group.ts";
 
 /** 在浏览器里跑：菜单是否超出屏幕、内容是否超出菜单或溢出（返回最多 5 条问题） */
 export const menuOverflowProblems = (el) => {
@@ -37,10 +38,23 @@ export function roomHelpers(page) {
 /** 真浏览器：延迟图片回包，验证回车不会提前发；跨选择批次再让文本先完成。 */
 export async function checkRoomAttachmentSend(page, { base, room, image, plan, reverse = false }) {
 	const { roomIdle, botsOf } = roomHelpers(page);
+	await page.getByTestId("room-chat").waitFor();
 	await roomIdle();
-	const [agent] = (await (await fetch(`${base}/api/agents`)).json()).filter((a) => a.name === "A");
-	assert.ok(agent?.id);
+	const names = ["A", "B", "C"];
+	const agents = await (await fetch(`${base}/api/agents`)).json();
+	const members = names.map((name) => agents.find((agent) => agent.name === name));
+	assert.ok(members.every((agent) => agent?.id));
+	const [agent] = members;
 	const roomUrl = `${base}/api/rooms/${room}`;
+	// 和群聊首屏取相同的最近 50 条。一个 bot 气泡可能合并多条消息，按界面的分组规则计数。
+	const history = await fetch(`${roomUrl}/messages?limit=50`);
+	assert.ok(history.ok, `读取群历史失败：${history.status}`);
+	const rows = groupRoom(await history.json());
+	await Promise.all(members.map((member) => {
+		const count = rows.filter((row) => row.kind === "bot" && row.agentId === member.id).length;
+		return count > 0 ? botsOf(member.name).nth(count - 1).waitFor({ state: "attached" }) : undefined;
+	}));
+	await roomIdle();
 	const uploadUrl = `${roomUrl}/upload/**`;
 	const box = page.getByTestId("room-input");
 	const input = page.getByTestId("room-chat").getByTestId("attach-input");
@@ -48,7 +62,7 @@ export async function checkRoomAttachmentSend(page, { base, room, image, plan, r
 	const imageName = reverse ? "reverse-icon-192.png" : "icon-192.png";
 	const planName = reverse ? "reverse-plan.txt" : "plan.txt";
 	const send = page.getByTestId("room-send");
-	const counts = await Promise.all(["A", "B", "C"].map((n) => botsOf(n).count()));
+	const counts = await Promise.all(names.map((n) => botsOf(n).count()));
 	const completed = [];
 	const posts = [];
 	const observe = (req) => { if (req.url() === `${roomUrl}/messages` && req.method() === "POST") posts.push(req.postDataJSON()); };
