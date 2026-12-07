@@ -1,12 +1,12 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, writeFile, access, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, access, rm, mkdir, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { claudeLoginUrl, isIsolatedLoginBrowserSupported, launchIsolatedClaudeLoginBrowser, prepareClaudeLoginBrowser } from "../src/claude-egress/login-browser.ts";
+import { claudeLoginUrl, isIsolatedLoginBrowserSupported, loginBrowserStatus, launchIsolatedClaudeLoginBrowser, prepareClaudeLoginBrowser } from "../src/claude-egress/login-browser.ts";
 import { parseProxyInput, patchConfig, saveConfig } from "../src/claude-egress/config.ts";
 import { resetEgress } from "../src/claude-egress/guard.ts";
 import { initModels } from "../src/models.ts";
@@ -15,6 +15,9 @@ import { egressFixture } from "./claude-egress-fixture.ts";
 
 test("隔离登录浏览器可用状态与平台支持一致", () => {
 	assert.equal(isIsolatedLoginBrowserSupported("win32", "/fixture/chrome"), false);
+	const windows = loginBrowserStatus(undefined, "win32", "/fixture/chrome");
+	assert.equal(windows.chromeAvailable, false);
+	assert.equal(windows.manualAvailable, true);
 	for (const platform of ["darwin", "linux"] as const) {
 		assert.equal(isIsolatedLoginBrowserSupported(platform, "/fixture/chrome"), true);
 		assert.equal(isIsolatedLoginBrowserSupported(platform, null), false);
@@ -23,17 +26,58 @@ test("隔离登录浏览器可用状态与平台支持一致", () => {
 
 const official = "https://claude.ai/oauth/authorize";
 
-test("仅允许官方 HTTPS 登录域，隔离启动参数与时区正确", async () => {
+test("仅允许官方 HTTPS 登录域，隔离启动参数与时区正确", async t => {
 	for (const url of ["http://claude.ai", "https://claude.ai.invalid", "https://evilclaude.ai", "https://a@claude.ai", "--user-data-dir=x", "https://claude.ai/\nfoo"]) assert.equal(claudeLoginUrl(url), null);
 	assert.ok(claudeLoginUrl("https://console.anthropic.com/oauth"));
-	const child = await launchIsolatedClaudeLoginBrowser({ url: official, chromePath: "/fixture/chrome", proxyPort: 3128,
-		profileDir: "/fixture/profile", timezone: "America/New_York", spawnChrome: (_command, args, options) => {
-			for (const arg of ["--user-data-dir=/fixture/profile", "--proxy-server=http://127.0.0.1:3128", "--proxy-bypass-list=127.0.0.1;localhost;[::1]", "--lang=en-US", official]) assert.ok(args?.includes(arg), arg);
-			assert.equal(options?.env?.TZ, "America/New_York");
-			assert.ok(!args?.some(arg => arg.includes("remote-debugging")));
-			return spawn(process.execPath, ["-e", ""]);
-		} });
-	await once(child, "close");
+	const dir = await mkdtemp(join(tmpdir(), "claude-prefs-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	await mkdir(join(dir, "Default"));
+	const prefs = join(dir, "Default", "Preferences");
+	const state = join(dir, "Local State");
+	const cookie = join(dir, "Default", "Cookies");
+	await writeFile(prefs, JSON.stringify({ intl: { other: 1 }, profile: { keep: true, default_content_setting_values: { images: 1 } }, webrtc: { keep: true } }));
+	await writeFile(state, JSON.stringify({ async_dns: { keep: true }, dns_over_https: { templates: "old" } }));
+	await writeFile(cookie, "fixture-cookie");
+	for (const timezone of ["America/New_York", undefined]) {
+		const child = await launchIsolatedClaudeLoginBrowser({ url: official, chromePath: "/fixture/chrome", proxyPort: 3128,
+			profileDir: dir, timezone, spawnChrome: (_command, args, options) => {
+				for (const arg of [`--user-data-dir=${dir}`, "--proxy-server=http://127.0.0.1:3128", "--proxy-bypass-list=127.0.0.1;localhost;[::1]",
+					"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+					"--disable-quic", "--disable-features=AsyncDns,DnsOverHttps", "--no-first-run", "--no-default-browser-check", "--new-window", official]) assert.ok(args.includes(arg), arg);
+				assert.equal(args.includes("--lang=en-US"), !!timezone);
+				if (timezone) assert.equal(options.env?.TZ, timezone);
+				assert.ok(!args.some(arg => arg.includes("remote-debugging")));
+				return spawn(process.execPath, ["-e", ""]);
+			} });
+		await once(child, "close");
+		assert.deepEqual(JSON.parse(await readFile(prefs, "utf8")), {
+			intl: { other: 1, ...(timezone ? { accept_languages: "en-US,en" } : {}) },
+			profile: { keep: true, default_content_setting_values: { images: 1, geolocation: 2 } },
+			webrtc: { keep: true, ip_handling_policy: "disable_non_proxied_udp", multiple_routes_enabled: false, nonproxied_udp_enabled: false },
+			net: { network_prediction_options: 2 }, dns_prefetching: { enabled: false }, dns_over_https: { mode: "off" },
+		});
+		assert.deepEqual(JSON.parse(await readFile(state, "utf8")), { async_dns: { keep: true, enabled: false }, dns_over_https: { templates: "old", mode: "off" } });
+	}
+	assert.equal(await readFile(cookie, "utf8"), "fixture-cookie");
+	if (process.platform !== "win32") {
+		for (const path of [dir, join(dir, "Default")]) assert.equal((await stat(path)).mode & 0o777, 0o700);
+		for (const path of [prefs, state]) assert.equal((await stat(path)).mode & 0o777, 0o600);
+	}
+});
+
+test("检测到浏览器后恢复手动打开状态，包括 Windows", async () => {
+	await assert.rejects(prepareClaudeLoginBrowser({
+		dataDir: tmpdir(), env: {}, proxy: { ...parseProxyInput("http://127.0.0.1:9"), forceIpv4: true },
+		signal: new AbortController().signal, chromePath: null,
+	}), /无法启动 Claude 隔离登录浏览器/);
+	assert.equal(loginBrowserStatus(undefined, "win32", null).mode, "unavailable");
+	for (const platform of ["win32", "darwin", "linux"] as const) {
+		const recovered = loginBrowserStatus(undefined, platform, "/fixture/chrome");
+		assert.equal(recovered.mode, "idle");
+		assert.equal(recovered.manualAvailable, true);
+		assert.equal(recovered.chromeAvailable, platform !== "win32");
+		assert.equal(recovered.message, undefined);
+	}
 });
 
 test("缺少浏览器时拒绝，取消则关闭临时监听并删除拦截器", { skip: process.platform === "win32" }, async () => {
@@ -67,7 +111,9 @@ test("受管 Claude 通过 PATH open 与 BROWSER 打开隔离窗口，退出后�
 			dataDir, signal: new AbortController().signal, claudeLoginOptions: { chromePath: chrome, endpoints: fixture.endpoints } });
 		const args = await readFile(log, "utf8");
 		assert.ok(args.includes(official));
-		assert.match(args, /login-browser-profile/);
+		assert.match(args, /isolated-browser-profile/);
+		assert.deepEqual(await readdir(join(dataDir, "cli-agents", "claude-code", "login-browser-opener")), []);
+		assert.ok(loginBrowserStatus(dataDir).profileExists);
 		const port = /--proxy-server=http:\/\/127\.0\.0\.1:(\d+)/.exec(args)?.[1];
 		assert.ok(port);
 		await assert.rejects(fetch(`http://127.0.0.1:${port}/`));

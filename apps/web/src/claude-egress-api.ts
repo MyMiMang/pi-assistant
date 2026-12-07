@@ -60,10 +60,25 @@ export interface ClaudeEgressProbeResult {
 	blockReasons: string[];
 }
 
+export type ClaudeManagedBrowserTarget = "claude" | "billing" | "console";
+
+export interface ClaudeBrowserProtections {
+	remoteDns: boolean;
+	disableLocalDns: boolean;
+	disableWebRtcNonProxiedUdp: boolean;
+	disableQuic: boolean;
+	blockGeolocation: boolean;
+}
+
 export interface ClaudeLoginBrowserStatus {
 	active: boolean;
 	mode: "idle" | "isolated_chrome" | "unavailable";
+	purpose?: "idle" | "login" | "manual";
 	chromeAvailable: boolean;
+	manualAvailable?: boolean;
+	profileExists?: boolean;
+	targetUrl?: string;
+	protections?: ClaudeBrowserProtections;
 	message?: string;
 }
 
@@ -125,7 +140,15 @@ export interface ParsedProxyQuickFill {
 	password?: string;
 }
 
-export type ClaudeEgressOperation = "load" | "save" | "probe" | "lock" | "clearHistory";
+export type ClaudeEgressOperation =
+	| "load"
+	| "save"
+	| "probe"
+	| "lock"
+	| "clearHistory"
+	| "openBrowser"
+	| "closeBrowser"
+	| "clearBrowserProfile";
 
 export const claudeEgressPath = (suffix = "") => `${CLAUDE_EGRESS_PATH}${suffix}`;
 export const claudeEgressRequestUrl = (suffix = "") => `${base()}${claudeEgressPath(suffix)}`;
@@ -142,10 +165,13 @@ const OPERATION_FALLBACK: Record<ClaudeEgressOperation, string> = {
 	probe: "代理体检未完成，请核对代理地址、认证信息或网络连通性。",
 	lock: "更新出口 IP 锁定状态失败，请重试。",
 	clearHistory: "清空体检历史失败，请稍后重试。",
+	openBrowser: "无法启动 Claude 专属隔离浏览器，请检查代理状态或本地浏览器环境。",
+	closeBrowser: "关闭 Claude 专属隔离浏览器窗口失败，请重试。",
+	clearBrowserProfile: "清空 Claude 隔离浏览器数据失败，请重试。",
 };
 
 function isSafeChineseMessage(message: string): boolean {
-	if (!message || message.length > 120) return false;
+	if (!message || message.length > 240) return false;
 	if (/^error:|^(?:type|syntax|reference)error\b|[\r\n<>]|at\s+\S+\s*\(|https?:\/\/|socks5h?:\/\/|eyJ[A-Za-z0-9_-]{8,}|Bearer\s+|sk-[A-Za-z0-9_-]{8,}/i.test(message)) {
 		return false;
 	}
@@ -154,11 +180,16 @@ function isSafeChineseMessage(message: string): boolean {
 
 export function friendlyClaudeEgressError(error: unknown, op: ClaudeEgressOperation = "load"): string {
 	if (error instanceof ApiError) {
-		const mapped = ERROR_CODE_TEXT[error.message];
+		const data = error.data && typeof error.data === "object" ? (error.data as { error?: unknown; message?: unknown }) : null;
+		const mapped =
+			ERROR_CODE_TEXT[error.message] ??
+			(typeof data?.error === "string" ? ERROR_CODE_TEXT[data.error] : undefined);
 		if (mapped) return mapped;
+		if (typeof data?.error === "string" && isSafeChineseMessage(data.error.trim())) return data.error.trim();
+		if (typeof data?.message === "string" && isSafeChineseMessage(data.message.trim())) return data.message.trim();
+		if (isSafeChineseMessage(error.message.trim())) return error.message.trim();
 		if (error.status === 403) return ERROR_CODE_TEXT.local_only;
 		if (error.status === 413) return ERROR_CODE_TEXT.payload_too_large;
-		if (isSafeChineseMessage(error.message)) return error.message;
 		return OPERATION_FALLBACK[op];
 	}
 	if (error instanceof DOMException && error.name === "AbortError") {
@@ -340,6 +371,20 @@ export function lockClaudeEgressIp(body: ClaudeEgressLockRequest): Promise<{ ok:
 
 export function clearClaudeEgressHistory(): Promise<{ ok: true }> {
 	return api(claudeEgressPath("/history"), { method: "DELETE", cache: "no-store", redirect: "error" });
+}
+
+export function openClaudeIsolatedBrowser(
+	target: ClaudeManagedBrowserTarget = "claude",
+): Promise<{ ok: boolean; loginBrowser: ClaudeLoginBrowserStatus; probe?: ClaudeEgressProbeResult }> {
+	return api(claudeEgressPath("/browser/open"), writeOpts("POST", { target }));
+}
+
+export function closeClaudeIsolatedBrowser(): Promise<{ ok: boolean; loginBrowser: ClaudeLoginBrowserStatus }> {
+	return api(claudeEgressPath("/browser/close"), writeOpts("POST", {}));
+}
+
+export function clearClaudeIsolatedBrowserProfile(): Promise<{ ok: boolean; loginBrowser: ClaudeLoginBrowserStatus }> {
+	return api(claudeEgressPath("/browser/profile"), { method: "DELETE", cache: "no-store", redirect: "error" });
 }
 
 export interface ClaudeEgressDraft {

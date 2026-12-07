@@ -2,6 +2,10 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
+- 待确认发版候选（本地 main 已就绪，待用户确认是否推送发版 `v0.1.0-beta.113`）：**Claude 专属干净浏览器与全套防泄露补齐**（`cp_mxcurxxd0w8d5d`）：
+  - 后端（`claude-egress/profile-prefs.ts`、`claude-egress/login-browser.ts`、`routes/claude-egress.ts`）：补齐浏览器全套防泄露（WebRTC 禁止非代理直连 UDP 启动参数 + 独立配置双保险、强制禁止本地 DNS 解析仅放行 `127.0.0.1`/`localhost`、关闭内置 DoH 与网络预解析、禁用 QUIC、默认拒绝地理定位、开启时区同步时写入 `intl.accept_languages` 解决 macOS 语言穿帮）；登录与手动窗口共用持久化隔离目录，新增手动打开（`claude`/`billing`/`console` 白名单 + 前置体检/IP 锁定门禁）、关闭与清空隔离数据接口，Windows 有 Chrome/Edge 时手动打开可用且不与自动拦截状态串味；
+  - 前端（`ClaudeIsolatedBrowserCard.tsx`、`ClaudeEgressSection.tsx`、`claude-egress-api.ts`）：升级为「Claude 专属隔离浏览器」控制卡，展示 5 项防泄露徽标、官网/账单与充值/API 控制台账单三入口、关闭窗口及无原生弹窗的行内二次确认清空隔离数据；
+  - 本地 Node 24 隔离全量验收全绿：`check:static`（离线跳过 `jscpd`）、`typecheck`、web 构建、前端 47/47 单测（含真实 Chromium 交互与 390px 暗色布局）、服务端全量 2,384 通过 / 0 失败 / 11 跳过，且本机真 Google Chrome 实测确认 WebRTC 0 候选、`geo=denied`、`Accept-Language=en-US`、`TZ=America/Los_Angeles`、`localhost` 回调连通及代理不通时外网阻断。真实商业静态住宅代理下最新 Claude 充值/账单页与 Windows 实机待发版后实测，未触碰用户运行中 App。
 - 最新已发布 [beta.112](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.112)（`9e5ddfeb`，含 `9dcba2ce`、`8e1cc8b2`、`3cbdb738`）：**右侧内置浏览器升级与 Claude 同代理隔离登录**（`cp_mxc4j1ekwo0smp`）：
   - 后端（`browser-pages.ts`、`routes/browser.ts`、`agent-runtime/system-rules.ts`、`claude-egress/login-browser.ts`、`cli-agents/managed-auth.ts`）：新增右侧手动开页接口与 `browser.opened` 事件广播、引导助理优先用内置浏览器、Claude 登录拦截与同代理独立隔离 Chrome/Edge 启动器（含临时回环桥生命周期回收与 Windows/无支持浏览器阻断提示）；
   - 前端（`browser-links.ts`、`browser-workspace.ts`、`BrowserWorkspace.tsx`、`ChatSettings.tsx`、`externalLinks.ts`、`ClaudeEgressSection.tsx`、`store.ts`）：空白态直接输网址开页、助理开页自动展开（尊重手动收起与窄屏）、聊天外链默认内置打开开关与系统浏览器兜底、Claude 隔离登录三态提示；

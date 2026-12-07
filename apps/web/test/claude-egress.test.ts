@@ -47,7 +47,7 @@ Object.assign(globalThis, {
 const apiMod = await import("../src/api.ts");
 const egressApi = await import("../src/claude-egress-api.ts");
 const { ClaudeEgressProbeCard } = await import("../src/components/ClaudeEgressProbeCard.tsx");
-const { ClaudeEgressSection, ClaudeLoginBrowserNotice } = await import("../src/components/ClaudeEgressSection.tsx");
+const { ClaudeEgressSection, ClaudeIsolatedBrowserCard, ClaudeLoginBrowserNotice } = await import("../src/components/ClaudeEgressSection.tsx");
 const { useStore } = await import("../src/store.ts");
 
 const originalFetch = globalThis.fetch;
@@ -306,4 +306,160 @@ test("ClaudeEgressSection 的 loginBrowser 三态渲染与状态提示", () => {
 	);
 	assert.match(readyHtml, /已就绪/);
 	assert.match(readyHtml, /首次登录 Claude 将自动拉起同代理独立隔离浏览器窗口/);
+});
+
+test("隔离浏览器 open/close/clearProfile API 路径、payload 与错误透传", async () => {
+	const calls: Array<{ url: string; method: string; contentType: string | null; body: BodyInit | null | undefined; cache: RequestCache | undefined }> = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const headers = new Headers(init?.headers);
+		calls.push({ url: String(input), method: init?.method ?? "GET", contentType: headers.get("content-type"), body: init?.body, cache: init?.cache });
+		return jsonResponse({ ok: true, loginBrowser: { active: false, mode: "idle", chromeAvailable: true, manualAvailable: true, profileExists: false } });
+	}) as typeof fetch;
+
+	await egressApi.openClaudeIsolatedBrowser("billing");
+	apiMod.setActivePeer("peer/win-1");
+	await egressApi.openClaudeIsolatedBrowser();
+	await egressApi.closeClaudeIsolatedBrowser();
+	await egressApi.clearClaudeIsolatedBrowserProfile();
+
+	assert.equal(calls[0].url, "/api/claude-egress/browser/open");
+	assert.equal(calls[0].method, "POST");
+	assert.equal(calls[0].contentType, "application/json");
+	assert.equal(calls[0].body, JSON.stringify({ target: "billing" }));
+	assert.equal(calls[0].cache, "no-store");
+
+	assert.equal(calls[1].url, "/peer/peer%2Fwin-1/api/claude-egress/browser/open");
+	assert.equal(calls[1].body, JSON.stringify({ target: "claude" }));
+
+	assert.equal(calls[2].url, "/peer/peer%2Fwin-1/api/claude-egress/browser/close");
+	assert.equal(calls[2].method, "POST");
+	assert.equal(calls[2].body, JSON.stringify({}));
+
+	assert.equal(calls[3].url, "/peer/peer%2Fwin-1/api/claude-egress/browser/profile");
+	assert.equal(calls[3].method, "DELETE");
+	assert.equal(calls[3].body, undefined);
+
+	globalThis.fetch = (async () => jsonResponse({ error: "代理体检未通过：当前出口 IP 与锁定 IP 不符，已熔断拦截" }, 409)) as typeof fetch;
+	await assert.rejects(
+		() => egressApi.openClaudeIsolatedBrowser("console"),
+		(err: unknown) => {
+			assert.equal(egressApi.friendlyClaudeEgressError(err, "openBrowser"), "代理体检未通过：当前出口 IP 与锁定 IP 不符，已熔断拦截");
+			return true;
+		},
+	);
+
+	assert.equal(
+		egressApi.friendlyClaudeEgressError(new apiMod.ApiError(502, "Bad Gateway"), "openBrowser"),
+		"无法启动 Claude 专属隔离浏览器，请检查代理状态或本地浏览器环境。",
+	);
+});
+
+
+function isBtnDisabled(html: string, testId: string): boolean {
+	const tag = html.match(new RegExp(`<button\\b[^>]*data-testid="${testId}"[^>]*>`))?.[0]
+		?? html.match(new RegExp(`<button\\b[^>]*disabled[^>]*data-testid="${testId}"[^>]*>`))?.[0]
+		?? "";
+	assert.ok(tag, `未找到按钮 ${testId}`);
+	const withoutClass = tag.replace(/\sclass="[^"]*"/g, "");
+	return /\sdisabled(?:=""|\s|>)/.test(withoutClass);
+}
+
+test("ClaudeIsolatedBrowserCard 覆盖就绪、运行中、Windows 仅手动、不可用、禁用提示、保护项与加载错误态", () => {
+	const readyHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: true,
+			loginBrowser: { active: false, mode: "idle", chromeAvailable: true, manualAvailable: true, profileExists: true },
+		}),
+	);
+	assert.match(readyHtml, /Claude 专属隔离浏览器/);
+	assert.match(readyHtml, /已就绪/);
+	assert.match(readyHtml, /远程 DNS \+ 禁本地解析/);
+	assert.match(readyHtml, /WebRTC 禁直连 UDP/);
+	assert.match(readyHtml, /禁 QUIC\/UDP/);
+	assert.match(readyHtml, /默认禁定位/);
+	assert.match(readyHtml, /独立目录隔离/);
+	assert.match(readyHtml, /claude-egress-browser-open-claude/);
+	assert.match(readyHtml, /claude-egress-browser-open-billing/);
+	assert.match(readyHtml, /claude-egress-browser-open-console/);
+	assert.equal(isBtnDisabled(readyHtml, "claude-egress-browser-open-claude"), false);
+	assert.equal(isBtnDisabled(readyHtml, "claude-egress-browser-clear-profile"), false);
+	assert.match(readyHtml, /修改或关闭代理会自动关闭已开窗口/);
+
+	const manualRunHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: true,
+			loginBrowser: {
+				active: true, mode: "isolated_chrome", purpose: "manual",
+				chromeAvailable: true, manualAvailable: true, profileExists: true,
+				targetUrl: "https://claude.ai/settings/billing",
+				protections: { remoteDns: true, disableLocalDns: true, disableWebRtcNonProxiedUdp: true, disableQuic: true, blockGeolocation: false },
+			},
+		}),
+	);
+	assert.match(manualRunHtml, /专属窗口运行中/);
+	assert.match(manualRunHtml, /https:\/\/claude\.ai\/settings\/billing/);
+	assert.match(manualRunHtml, /claude-egress-browser-close/);
+	assert.equal(isBtnDisabled(manualRunHtml, "claude-egress-browser-open-billing"), true);
+	assert.doesNotMatch(manualRunHtml, /默认禁定位/);
+
+	const winOnlyHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: true,
+			loginBrowser: { active: false, mode: "idle", chromeAvailable: false, manualAvailable: true, profileExists: false },
+		}),
+	);
+	assert.match(winOnlyHtml, /已就绪/);
+	assert.match(winOnlyHtml, /当前系统暂不支持自动拦截命令行登录，但可手动打开下方专属隔离浏览器/);
+	assert.equal(isBtnDisabled(winOnlyHtml, "claude-egress-browser-open-claude"), false);
+	assert.match(winOnlyHtml, /暂无缓存数据/);
+	assert.equal(isBtnDisabled(winOnlyHtml, "claude-egress-browser-clear-profile"), true);
+
+	const noProxyHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: false,
+			loginBrowser: { active: false, mode: "idle", chromeAvailable: true, manualAvailable: true },
+		}),
+	);
+	assert.match(noProxyHtml, /请先启用并保存上方 Claude 专属代理/);
+	assert.equal(isBtnDisabled(noProxyHtml, "claude-egress-browser-open-claude"), true);
+
+	const dirtyHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: true,
+			isDirty: true,
+			loginBrowser: { active: false, mode: "idle", chromeAvailable: true, manualAvailable: true },
+		}),
+	);
+	assert.match(dirtyHtml, /代理配置有未保存改动，请先保存后再打开/);
+	assert.equal(isBtnDisabled(dirtyHtml, "claude-egress-browser-open-console"), true);
+
+	const loadingErrHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: true,
+			openingTarget: "billing",
+			error: "专属隔离窗口已打开，请先关闭后重试",
+			loginBrowser: { active: false, mode: "idle", chromeAvailable: true, manualAvailable: true },
+		}),
+	);
+	assert.match(loadingErrHtml, /正在体检出口并启动…/);
+	assert.match(loadingErrHtml, /role="alert"[^>]*data-testid="claude-egress-browser-error"[^>]*>专属隔离窗口已打开，请先关闭后重试/);
+
+	const loginRunHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: true,
+			loginBrowser: { active: true, mode: "isolated_chrome", purpose: "login", chromeAvailable: true, manualAvailable: true },
+		}),
+	);
+	assert.match(loginRunHtml, /隔离登录中/);
+	assert.match(loginRunHtml, /claude-egress-browser-close/);
+
+	const fullUnavailHtml = renderToStaticMarkup(
+		React.createElement(ClaudeIsolatedBrowserCard, {
+			proxyEnabled: true,
+			loginBrowser: { active: false, mode: "unavailable", chromeAvailable: false, manualAvailable: false, message: "未检测到 Chrome 或 Edge 浏览器" },
+		}),
+	);
+	assert.match(fullUnavailHtml, /暂不可用/);
+	assert.match(fullUnavailHtml, /未检测到 Chrome 或 Edge 浏览器/);
+	assert.equal(isBtnDisabled(fullUnavailHtml, "claude-egress-browser-open-claude"), true);
 });

@@ -3,18 +3,23 @@
  * - 摘要条：未启用时简洁收起，已启用或刚体检时默认展开；
  * - 快捷粘贴拆填、分栏表单（密码只加密保存绝不回显）、防泄露熔断策略开关及内嵌体检卡。
  */
-import { AlertTriangle, CheckCircle2, ChevronDown, Loader2, Shield, ShieldCheck, Sparkles, Unlock } from "lucide-react";
+import { CheckCircle2, ChevronDown, Loader2, Shield, Sparkles, Unlock } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ApiError } from "../api";
 import {
-	clearClaudeEgressHistory, egressDraftFromConfig, fetchClaudeEgress, formatLockedLocationSummary,
-	friendlyClaudeEgressError, isEgressDraftDirty, isValidProxyHost, lockClaudeEgressIp, maskIpAddress,
-	parseProxyQuickFill, probeClaudeEgress, saveClaudeEgressConfig, validateEgressDraftForSave,
+	clearClaudeEgressHistory, clearClaudeIsolatedBrowserProfile, closeClaudeIsolatedBrowser, egressDraftFromConfig,
+	fetchClaudeEgress, formatLockedLocationSummary, friendlyClaudeEgressError, isEgressDraftDirty, isValidProxyHost,
+	lockClaudeEgressIp, maskIpAddress, openClaudeIsolatedBrowser, parseProxyQuickFill, probeClaudeEgress,
+	saveClaudeEgressConfig, validateEgressDraftForSave,
 	type ClaudeEgressDraft, type ClaudeEgressProbeRequest, type ClaudeEgressProbeResult,
-	type ClaudeEgressProtocol, type ClaudeEgressSnapshot, type ClaudeLoginBrowserStatus,
+	type ClaudeEgressProtocol, type ClaudeEgressSnapshot, type ClaudeManagedBrowserTarget,
 } from "../claude-egress-api";
 import { useStore } from "../store";
 import { ClaudeEgressProbeCard } from "./ClaudeEgressProbeCard";
+import { ClaudeIsolatedBrowserCard, ClaudeLoginBrowserNotice } from "./ClaudeIsolatedBrowserCard";
 import { Badge, Button, Help, Input, Select, cx } from "./ui";
+
+export { ClaudeIsolatedBrowserCard, ClaudeLoginBrowserNotice };
 
 export interface ClaudeEgressSectionProps {
 	disabled?: boolean;
@@ -34,51 +39,6 @@ const CONCURRENCY_OPTIONS = [
 	{ value: "4", label: "4 路并发" },
 ];
 
-export function ClaudeLoginBrowserNotice({ loginBrowser }: { loginBrowser?: ClaudeLoginBrowserStatus }) {
-	const isActive = Boolean(loginBrowser?.active || loginBrowser?.mode === "isolated_chrome");
-	const isUnavailable = Boolean(loginBrowser && (loginBrowser.mode === "unavailable" || !loginBrowser.chromeAvailable));
-	return (
-		<div
-			role={isUnavailable ? "alert" : "status"}
-			data-testid="claude-egress-login-browser"
-			className={cx(
-				"flex items-start gap-2 rounded-xl border p-3 text-xs",
-				isActive
-					? "border-sky-500/35 bg-sky-500/10 text-sky-900 dark:text-sky-200"
-					: isUnavailable
-						? "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200"
-						: "border-line bg-hover/25 text-mut",
-			)}
-		>
-			{isActive ? (
-				<Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-sky-600 dark:text-sky-400" aria-hidden="true" />
-			) : isUnavailable ? (
-				<AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-			) : (
-				<ShieldCheck size={14} className="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-			)}
-			<div className="min-w-0 flex-1 space-y-1">
-				<div className="flex flex-wrap items-center gap-1.5">
-					<span className="font-semibold text-fg">同代理隔离登录</span>
-					<Badge tone={isActive ? "sky" : isUnavailable ? "amber" : "green"}>
-						{isActive ? "隔离登录中" : isUnavailable ? "暂不可用" : "已就绪"}
-					</Badge>
-				</div>
-				{isActive ? (
-					<p className="leading-relaxed">已通过 Claude 专属代理启动独立隔离登录窗口，请在该窗口完成登录（与电脑默认浏览器隔离）。</p>
-				) : isUnavailable ? (
-					<div className="space-y-0.5 leading-relaxed">
-						{loginBrowser?.message && <p className="font-medium text-fg [overflow-wrap:anywhere]">{loginBrowser.message}</p>}
-						<p>未检测到可用 Chrome/Edge 或当前系统暂不支持隔离登录，启用专属代理后首次登录将被拦截而不会漏回电脑默认浏览器。</p>
-					</div>
-				) : (
-					<p className="leading-relaxed">启用专属代理后，首次登录 Claude 将自动拉起同代理独立隔离浏览器窗口，不会误走电脑默认浏览器。</p>
-				)}
-			</div>
-		</div>
-	);
-}
-
 export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgressSectionProps) {
 	const [snapshot, setSnapshot] = useState<ClaudeEgressSnapshot | undefined>(undefined);
 	const [draft, setDraft] = useState<ClaudeEgressDraft | null>(null);
@@ -94,6 +54,11 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 	const [probing, setProbing] = useState(false);
 	const [locking, setLocking] = useState(false);
 	const [clearingHistory, setClearingHistory] = useState(false);
+	const [openingBrowserTarget, setOpeningBrowserTarget] = useState<ClaudeManagedBrowserTarget | null>(null);
+	const [closingBrowser, setClosingBrowser] = useState(false);
+	const [clearingBrowserProfile, setClearingBrowserProfile] = useState(false);
+	const [browserErr, setBrowserErr] = useState("");
+	const [browserNotice, setBrowserNotice] = useState("");
 	const [latestProbe, setLatestProbe] = useState<ClaudeEgressProbeResult | null>(null);
 
 	const loadSeqRef = useRef(0);
@@ -183,11 +148,18 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 			const res = await saveClaudeEgressConfig(validated.patch);
 			loadSeqRef.current++; dirtyRef.current = false;
 			if (!mountedRef.current) return;
-			setSnapshot((cur) => (cur ? { ...cur, config: res.config, bridgeActive: false } : cur));
+			setSnapshot((cur) => (cur ? {
+				...cur,
+				config: res.config,
+				bridgeActive: false,
+				loginBrowser: cur.loginBrowser ? { ...cur.loginBrowser, active: false, mode: cur.loginBrowser.mode === "isolated_chrome" ? "idle" : cur.loginBrowser.mode, purpose: "idle", targetUrl: undefined } : cur.loginBrowser,
+			} : cur));
 			setDraft(egressDraftFromConfig(res.config));
 			setQuickMsg("");
+			setBrowserErr("");
 			setNotice(res.config.enabled ? "已保存 Claude 专属代理配置，后续启动将严格走该出口。" : "已保存配置（专属固定代理当前为关闭状态）。");
 			await Promise.resolve(onChangedRef.current?.());
+			void load();
 		} catch (err) {
 			if (mountedRef.current) setActionErr(friendlyClaudeEgressError(err, "save"));
 		} finally {
@@ -246,6 +218,7 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 				? `已锁定出口 IP（${hideIp ? maskIpAddress(res.config.lockedIp) : res.config.lockedIp}），后续 IP 漂移将立刻熔断。`
 				: "已解除出口 IP 锁定。");
 			await Promise.resolve(onChangedRef.current?.());
+			void load();
 		} catch (err) {
 			if (mountedRef.current) setActionErr(friendlyClaudeEgressError(err, "lock"));
 		} finally {
@@ -269,8 +242,110 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 		}
 	};
 
+	const sectionBusy = saving || probing || locking || clearingHistory;
+	const browserBusy = openingBrowserTarget !== null || closingBrowser || clearingBrowserProfile;
+
+	const handleOpenBrowser = async (target: ClaudeManagedBrowserTarget) => {
+		if (!snapshot || disabled || sectionBusy || browserBusy) return;
+		if (!snapshot.config.enabled || (draft && isEgressDraftDirty(draft, snapshot.config))) return;
+		setOpeningBrowserTarget(target);
+		setBrowserErr("");
+		setBrowserNotice("");
+		try {
+			const res = await openClaudeIsolatedBrowser(target);
+			loadSeqRef.current++;
+			if (!mountedRef.current) return;
+			if (res.probe) setLatestProbe(res.probe);
+			setSnapshot((cur) => (cur ? {
+				...cur,
+				loginBrowser: res.loginBrowser,
+				...(res.probe ? { lastProbe: res.probe } : {}),
+			} : cur));
+			if (!res.ok) {
+				setBrowserErr(res.loginBrowser.message || "无法启动 Claude 专属隔离浏览器，请检查代理与出口状态。");
+			} else {
+				setBrowserNotice("已通过 Claude 专属代理打开独立隔离浏览器窗口，完成后可随时关闭或保留登录态。");
+			}
+			void load();
+		} catch (err) {
+			if (!mountedRef.current) return;
+			setBrowserErr(friendlyClaudeEgressError(err, "openBrowser"));
+			if (err instanceof ApiError && err.data && typeof err.data === "object") {
+				const extra = err.data as { probe?: ClaudeEgressProbeResult; loginBrowser?: ClaudeEgressSnapshot["loginBrowser"] };
+				if (extra.probe) setLatestProbe(extra.probe);
+				if (extra.probe || extra.loginBrowser) {
+					setSnapshot((cur) => (cur ? {
+						...cur,
+						...(extra.probe ? { lastProbe: extra.probe } : {}),
+						...(extra.loginBrowser ? { loginBrowser: extra.loginBrowser } : {}),
+					} : cur));
+				}
+			}
+			void load();
+		} finally {
+			if (mountedRef.current) setOpeningBrowserTarget(null);
+		}
+	};
+
+	const handleCloseBrowser = async () => {
+		if (!snapshot || disabled || sectionBusy || browserBusy) return;
+		setClosingBrowser(true);
+		setBrowserErr("");
+		setBrowserNotice("");
+		try {
+			const res = await closeClaudeIsolatedBrowser();
+			loadSeqRef.current++;
+			if (!mountedRef.current) return;
+			setSnapshot((cur) => (cur ? { ...cur, loginBrowser: res.loginBrowser } : cur));
+			setBrowserNotice("已关闭 Claude 专属隔离浏览器窗口。");
+			void load();
+		} catch (err) {
+			if (mountedRef.current) setBrowserErr(friendlyClaudeEgressError(err, "closeBrowser"));
+		} finally {
+			if (mountedRef.current) setClosingBrowser(false);
+		}
+	};
+
+	const handleClearBrowserProfile = async () => {
+		if (!snapshot || disabled || sectionBusy || browserBusy) return;
+		setClearingBrowserProfile(true);
+		setBrowserErr("");
+		setBrowserNotice("");
+		try {
+			const res = await clearClaudeIsolatedBrowserProfile();
+			loadSeqRef.current++;
+			if (!mountedRef.current) return;
+			setSnapshot((cur) => (cur ? { ...cur, loginBrowser: res.loginBrowser } : cur));
+			setBrowserNotice("已关闭专属窗口并清空独立目录中的 Cookie 与登录状态。");
+			void load();
+		} catch (err) {
+			if (mountedRef.current) setBrowserErr(friendlyClaudeEgressError(err, "clearBrowserProfile"));
+		} finally {
+			if (mountedRef.current) setClearingBrowserProfile(false);
+		}
+	};
+
 	const cfg = snapshot?.config;
-	const busy = disabled || saving || probing || locking || clearingHistory;
+	const busy = disabled || sectionBusy || browserBusy;
+	const isDraftDirty = Boolean(draft && cfg && isEgressDraftDirty(draft, cfg));
+	const browserActive = Boolean(snapshot?.loginBrowser?.active || snapshot?.loginBrowser?.mode === "isolated_chrome");
+	const isolatedBrowserCard = snapshot ? (
+		<ClaudeIsolatedBrowserCard
+			loginBrowser={snapshot.loginBrowser}
+			proxyEnabled={Boolean(cfg?.enabled)}
+			isDirty={isDraftDirty}
+			disabled={disabled}
+			busy={sectionBusy}
+			openingTarget={openingBrowserTarget}
+			closing={closingBrowser}
+			clearingProfile={clearingBrowserProfile}
+			error={browserErr}
+			notice={browserNotice}
+			onOpenBrowser={handleOpenBrowser}
+			onCloseBrowser={handleCloseBrowser}
+			onClearProfile={handleClearBrowserProfile}
+		/>
+	) : null;
 	const lockedDisplay = cfg?.lockedIp ? (hideIp ? maskIpAddress(cfg.lockedIp) : cfg.lockedIp) : null;
 	const lockedMeta = draft ? formatLockedLocationSummary(draft) : "";
 	const canToggleLock = Boolean(draft?.lockExitIp || draft?.lockedIp || latestProbe?.ip);
@@ -293,8 +368,8 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 				</button>
 			</div>
 
-			{!open && snapshot && (cfg?.enabled || snapshot.loginBrowser?.active) && (
-				<div className="mt-2"><ClaudeLoginBrowserNotice loginBrowser={snapshot.loginBrowser} /></div>
+			{!open && snapshot && (cfg?.enabled || browserActive || snapshot.loginBrowser?.profileExists) && (
+				<div className="mt-2">{isolatedBrowserCard}</div>
 			)}
 
 			{loadErr && !snapshot && (
@@ -418,7 +493,7 @@ export function ClaudeEgressSection({ disabled = false, onChanged }: ClaudeEgres
 						</div>
 					</form>
 
-					<ClaudeLoginBrowserNotice loginBrowser={snapshot.loginBrowser} />
+					{isolatedBrowserCard}
 
 					<ClaudeEgressProbeCard
 						config={snapshot.config} result={latestProbe} history={snapshot.history}
