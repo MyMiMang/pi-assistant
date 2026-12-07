@@ -13,6 +13,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Message, type Model, type SimpleStreamOptions, type ToolResultMessage, type UserMessage } from "@earendil-works/pi-ai";
 import { agyAccountGate } from "../src/cli-agents/agy-account-gate.ts";
+import { setBinding } from "../src/egress/pool-store.ts";
 import { parseAgyModels } from "../src/cli-agents/agy-models.ts";
 import { Type } from "../src/pi-adapter/index.ts";
 import { AGY_IMAGE_HINT, ANTIGRAVITY_API, ANTIGRAVITY_PROVIDER, createAntigravityChannel, describeAgyError } from "../src/pi-adapter/cli-models/antigravity.ts";
@@ -332,4 +333,19 @@ test("关闭渠道：所有长驻进程结束，运行目录一个不剩", async
 	assert.ok(readdirSync(runsRoot).length >= 1, "空闲进程还在，运行目录在");
 	channel.disposeAll();
 	await until(() => readdirSync(runsRoot).length === 0, "运行目录全删");
+});
+
+test("并发上限 1：同一会话连续两轮不死锁", { timeout: 20000 }, async () => {
+	setScenario("text");
+	setBinding("antigravity", { enabled: false, proxyId: null, lockExitIp: false, blockUnsupportedRegion: false, syncTimezoneLang: false, maxConcurrency: 1 });
+	try {
+		const first = await run(ctx([user("第一轮")]), { sessionId: "slot-1" });
+		assert.equal(first.message.stopReason, "stop");
+		const started = Date.now();
+		const second = await run(ctx([user("第二轮")]), { sessionId: "slot-1" });
+		assert.equal(second.message.stopReason, "stop");
+		assert.ok(Date.now() - started < 5000, "第二轮不该等到空闲进程退出才拿到槽位");
+	} finally {
+		setBinding("antigravity", { enabled: false, proxyId: null, lockExitIp: false, blockUnsupportedRegion: false, syncTimezoneLang: false, maxConcurrency: null });
+	}
 });

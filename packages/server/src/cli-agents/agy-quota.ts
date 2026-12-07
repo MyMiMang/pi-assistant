@@ -91,10 +91,12 @@ export function parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, available
 }
 
 type Targets = { keys: string[]; activeKey: string | null };
-export function createAgyQuotaService({ targets, token, transport = fetch, now = Date.now, userAgentVersion }: {
+export function createAgyQuotaService({ targets, token, transport = fetch, resolveTransport, now = Date.now, userAgentVersion }: {
 	targets: () => Promise<Targets>;
 	token: (key: string, refresh: boolean, signal: AbortSignal) => Promise<string | null>;
 	transport?: typeof fetch;
+	/** 开启专属代理时按账号解析代理 transport；解析失败直接失败，绝不回落宿主机 fetch。 */
+	resolveTransport?: (key: string, signal: AbortSignal) => Promise<typeof fetch>;
 	now?: () => number;
 	userAgentVersion?: () => string | null | undefined;
 }) {
@@ -114,9 +116,10 @@ export function createAgyQuotaService({ targets, token, transport = fetch, now =
 			}
 			const ver = userAgentVersion?.()?.match(/^\d+\.\d+\.\d+/)?.[0] ?? "1.5.23";
 			const headers = { Authorization: `Bearer ${access}`, "Content-Type": "application/json", "User-Agent": `antigravity/${ver} ${process.platform}/${process.arch}` };
+			const send = resolveTransport ? await resolveTransport(key, signal) : transport;
 			const call = async (method: string, payload: object) => {
 				signal.throwIfAborted();
-				const r = await transport(`${endpoint}/v1internal:${method}`, { method: "POST", headers, body: JSON.stringify(payload), signal, cache: "no-store", redirect: "error" });
+				const r = await send(`${endpoint}/v1internal:${method}`, { method: "POST", headers, body: JSON.stringify(payload), signal, cache: "no-store", redirect: "error" });
 				if (r.status === 401 || r.status === 403) throw new AgyQuotaFailure("auth_expired");
 				if (r.status === 429) throw new AgyQuotaFailure("rate_limited");
 				if (r.status === 400 || r.status === 404) return null;

@@ -48,6 +48,7 @@ const apiMod = await import("../src/api.ts");
 const egressApi = await import("../src/claude-egress-api.ts");
 const { ClaudeEgressProbeCard } = await import("../src/components/ClaudeEgressProbeCard.tsx");
 const { ClaudeEgressSection, ClaudeIsolatedBrowserCard, ClaudeLoginBrowserNotice } = await import("../src/components/ClaudeEgressSection.tsx");
+const { EgressBindingControls } = await import("../src/components/EgressBindingControls.tsx");
 const { useStore } = await import("../src/store.ts");
 
 const originalFetch = globalThis.fetch;
@@ -273,6 +274,10 @@ test("CliAgentCard 接入 ClaudeEgressSection，store 监听 claude-egress.chang
 	const before = useStore.getState().claudeEgressVersion;
 	useStore.getState().handle({ type: "claude-egress.changed" });
 	assert.equal(useStore.getState().claudeEgressVersion, before + 1);
+	const beforeEgress = useStore.getState().egressVersion;
+	useStore.getState().handle({ type: "egress.changed" });
+	assert.equal(useStore.getState().egressVersion, beforeEgress + 1);
+	assert.equal(useStore.getState().claudeEgressVersion, before + 2);
 });
 
 test("ClaudeEgressSection 的 loginBrowser 三态渲染与状态提示", () => {
@@ -462,4 +467,71 @@ test("ClaudeIsolatedBrowserCard 覆盖就绪、运行中、Windows 仅手动、�
 	assert.match(fullUnavailHtml, /暂不可用/);
 	assert.match(fullUnavailHtml, /未检测到 Chrome 或 Edge 浏览器/);
 	assert.equal(isBtnDisabled(fullUnavailHtml, "claude-egress-browser-open-claude"), true);
+});
+
+test("EgressBindingControls 支持空代理池跳转与代理池下拉选 IP", () => {
+	const emptyHtml = renderToStaticMarkup(
+		React.createElement(EgressBindingControls, {
+			testIdPrefix: "claude-egress",
+			enableTitle: "启用 Claude 专属固定代理",
+			enableDesc: "说明",
+			selectLabel: "从固定代理池选择 IP",
+			syncTzTitle: "同步",
+			syncTzDesc: "同步说明",
+			concurrencyLabel: "并发",
+			proxies: [],
+			draft: { enabled: false, proxyId: null, lockExitIp: false, blockUnsupportedRegion: true, syncTimezoneLang: true, maxConcurrency: null },
+			selectedProxy: null,
+			latestProbe: null,
+			busy: false,
+			probing: false,
+			saving: false,
+			hideIp: false,
+			actionErr: "",
+			notice: "",
+			onPatchDraft: () => {},
+			onManagePool: () => {},
+			onProbe: () => {},
+			onSave: () => {},
+		}),
+	);
+	assert.match(emptyHtml, /claude-egress-goto-pool/);
+	assert.match(emptyHtml, /前往「固定代理」添加/);
+
+	const poolHtml = renderToStaticMarkup(
+		React.createElement(EgressBindingControls, {
+			testIdPrefix: "claude-egress",
+			enableTitle: "启用 Claude 专属固定代理",
+			enableDesc: "说明",
+			selectLabel: "从固定代理池选择 IP",
+			syncTzTitle: "同步",
+			syncTzDesc: "同步说明",
+			concurrencyLabel: "并发",
+			proxies: [{
+				id: "px_1", name: "日本住宅", protocol: "socks5", host: "203.0.113.10", port: 1080,
+				hasPassword: true, forceIpv4: true, lockedIp: "203.0.113.10", lockedCountry: "Japan",
+				lockedRegion: "Tokyo", lockedTimezone: "Asia/Tokyo", createdAt: 1, updatedAt: 1, usedBy: [],
+			}],
+			draft: { enabled: true, proxyId: "px_1", lockExitIp: true, blockUnsupportedRegion: true, syncTimezoneLang: true, maxConcurrency: 2 },
+			selectedProxy: {
+				id: "px_1", name: "日本住宅", protocol: "socks5", host: "203.0.113.10", port: 1080,
+				hasPassword: true, forceIpv4: true, lockedIp: "203.0.113.10", lockedCountry: "Japan",
+				lockedRegion: "Tokyo", lockedTimezone: "Asia/Tokyo", createdAt: 1, updatedAt: 1, usedBy: [],
+			},
+			latestProbe: null,
+			busy: false,
+			probing: false,
+			saving: false,
+			hideIp: false,
+			actionErr: "",
+			notice: "",
+			onPatchDraft: () => {},
+			onManagePool: () => {},
+			onProbe: () => {},
+			onSave: () => {},
+		}),
+	);
+	assert.match(poolHtml, /claude-egress-proxy-select/);
+	assert.match(poolHtml, /claude-egress-manage-pool/);
+	assert.match(poolHtml, /日本住宅/);
 });

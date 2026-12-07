@@ -1,8 +1,16 @@
 import { LogIn, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../api";
+import {
+	bindAntigravityAccountProxy,
+	fetchEgressPool,
+	formatProxyOptionLabel,
+	friendlyEgressError,
+	type EgressSnapshot,
+} from "../egress-api";
+import { useStore } from "../store";
 import { AGY_ACCOUNTS_URL, AGY_DEFAULT_QUOTA_KEY, AgyAccountQuotaCard, AgyQuotaSummary, isLocalAgyPage, type AgyQuotaController } from "./AgyQuotaPanel";
-import { Badge, Button, Help, Input, cx, useConfirm } from "./ui";
+import { Badge, Button, Help, Input, Select, cx, useConfirm } from "./ui";
 
 const AGY_IMPORT_UNAVAILABLE = "此版本暂不支持多账号管理，请使用原来的登录方式。";
 const AGY_IMPORT_LABEL = "用 RT 导入账号";
@@ -51,6 +59,11 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 	disabled: boolean; loggedIn?: boolean; quota: AgyQuotaController; onChanged: () => void;
 }) {
 	const [status, setStatus] = useState<AgyAccountStatus | null>();
+	const [egress, setEgress] = useState<EgressSnapshot | null>(null);
+	const [addProxyId, setAddProxyId] = useState("");
+	const [bindingSubject, setBindingSubject] = useState<string | null>(null);
+	const [bindingNotice, setBindingNotice] = useState("");
+	const [bindingError, setBindingError] = useState("");
 	const [adding, setAdding] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
@@ -58,8 +71,12 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 	const tokenInput = useRef<HTMLInputElement>(null);
 	const pending = useRef(false);
 	const statusRequest = useRef(0);
+	const egressRequest = useRef(0);
 	const googleRunning = status?.googleLogin?.state === "running";
 	const prevGoogleState = useRef<string | undefined>(undefined);
+
+	const egressVersion = useStore((s) => s.egressVersion);
+	const settingsVersion = useStore((s) => s.settingsVersion);
 
 	const refresh = useCallback(async (signal?: AbortSignal) => {
 		const request = ++statusRequest.current;
@@ -72,11 +89,29 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 		if (!signal?.aborted && request === statusRequest.current) setStatus(next);
 		return next;
 	}, []);
+
+	const refreshEgress = useCallback(async (signal?: AbortSignal) => {
+		const req = ++egressRequest.current;
+		try {
+			const snap = await fetchEgressPool(signal);
+			if (!signal?.aborted && req === egressRequest.current) {
+				setEgress(snap.available ? snap : null);
+			}
+		} catch {
+			if (!signal?.aborted && req === egressRequest.current) setEgress(null);
+		}
+	}, []);
+
 	useEffect(() => {
 		const controller = new AbortController();
 		if (!pending.current) void refresh(controller.signal);
 		return () => controller.abort();
 	}, [loggedIn, refresh]);
+	useEffect(() => {
+		const controller = new AbortController();
+		void refreshEgress(controller.signal);
+		return () => controller.abort();
+	}, [refreshEgress, egressVersion, settingsVersion]);
 	useEffect(() => {
 		if (status?.available && !loggedIn) void quota.reload();
 	}, [status?.available, loggedIn, quota.reload]);
@@ -89,11 +124,56 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 	}, [googleRunning, refresh]);
 	useEffect(() => {
 		const nextState = status?.googleLogin?.state;
-		if (prevGoogleState.current === "running" && nextState === "succeeded") void quota.reload();
+		if (prevGoogleState.current === "running" && nextState === "succeeded") {
+			void quota.reload();
+			void refreshEgress();
+		}
 		prevGoogleState.current = nextState;
-	}, [status?.googleLogin?.state, quota.reload]);
+	}, [status?.googleLogin?.state, quota.reload, refreshEgress]);
 
-	const mutate = async (...[operation, payload]: ["add", { refreshToken: string }] | ["switch" | "remove", { subject: string }] | ["switch-google" | "google-login/start" | "google-login/cancel", Record<string, never>]) => {
+	const egressActive = Boolean(egress?.available && egress.bindings.antigravity.enabled && egress.proxies.length > 0);
+	const proxyOptions = useMemo(() => {
+		if (!egressActive || !egress) return [];
+		const defNode = egress.proxies.find((p) => p.id === egress.bindings.antigravity.proxyId) ?? null;
+		const defLabel = defNode ? (defNode.name.trim() || `${defNode.host}:${defNode.port}`) : "未选默认节点";
+		return [
+			{ value: "", label: `跟随反重力默认（${defLabel}）` },
+			...egress.proxies.map((p) => ({ value: p.id, label: formatProxyOptionLabel(p) })),
+		];
+	}, [egressActive, egress]);
+
+	useEffect(() => {
+		if (!addProxyId || !egress) return;
+		if (!egress.proxies.some((p) => p.id === addProxyId)) setAddProxyId("");
+	}, [addProxyId, egress]);
+
+	const handleAccountProxyChange = async (subject: string, email: string, proxyId: string | null) => {
+		if (disabled || busy || googleRunning || bindingSubject !== null) return;
+		setBindingSubject(subject);
+		setBindingNotice("");
+		setBindingError("");
+		try {
+			const res = await bindAntigravityAccountProxy(subject, proxyId);
+			setEgress((cur) => (cur ? { ...cur, bindings: { ...cur.bindings, antigravity: res.binding } } : cur));
+			const targetLabel = proxyId
+				? (egress?.proxies.find((p) => p.id === proxyId)?.name || "指定固定代理")
+				: "跟随反重力默认";
+			setBindingNotice(`已更新 ${email} 的代理绑定为「${targetLabel}」。`);
+			void quota.reload();
+			onChanged();
+			void refreshEgress();
+		} catch (e) {
+			setBindingError(friendlyEgressError(e, "bindAccount"));
+		} finally {
+			setBindingSubject(null);
+		}
+	};
+
+	const mutate = async (...[operation, payload]:
+		| ["add", { refreshToken: string; proxyId?: string | null }]
+		| ["switch" | "remove", { subject: string }]
+		| ["switch-google" | "google-login/cancel", Record<string, never>]
+		| ["google-login/start", { proxyId?: string | null }]) => {
 		if (pending.current || disabled || status?.available !== true || (operation === "add" && status.canAdd === false) || (operation === "switch" && status.canSwitch === false) || (operation === "google-login/start" && !status.canGoogleLogin)) return;
 		pending.current = true;
 		setBusy(true);
@@ -117,7 +197,10 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 			else if (changed && operation === "switch" && refreshed?.current?.subject !== payload.subject) setError(agyAccountError(null, operation));
 			pending.current = false;
 			setBusy(false);
-			if (changed && (operation === "add" || operation === "switch" || operation === "switch-google" || operation === "remove")) void quota.reload();
+			if (changed && (operation === "add" || operation === "switch" || operation === "switch-google" || operation === "remove")) {
+				void quota.reload();
+				void refreshEgress();
+			}
 			if (operation === "switch" || operation === "switch-google" || operation === "remove") onChanged();
 		}
 	};
@@ -142,11 +225,33 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 							</Button>
 							{status.current && <Button size="sm" variant="ghost" disabled={disabled || busy || googleRunning} onClick={() => void mutate("switch-google", {})}>切回原 Google 登录</Button>}
 							{status.canAdd !== false && !googleRunning && <>
-								{status.canGoogleLogin && <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void mutate("google-login/start", {})}><LogIn size={13} /> {AGY_GOOGLE_ADD_LABEL}</Button>}
+								{status.canGoogleLogin && <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void mutate("google-login/start", egressActive ? { proxyId: addProxyId || null } : {})}><LogIn size={13} /> {AGY_GOOGLE_ADD_LABEL}</Button>}
 								{!adding && <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => { setAdding(true); setError(""); }}>{AGY_IMPORT_LABEL}</Button>}
 							</>}
 						</div>}
 					</div>
+					{egressActive && status?.available === true && status.canAdd !== false && !googleRunning && (
+						<div className="flex flex-wrap items-center gap-2 rounded-lg border border-line/70 bg-hover/25 px-2.5 py-2 text-xs">
+							<span className="shrink-0 font-medium text-mut">新增账号代理（可选）</span>
+							<Select
+								value={addProxyId}
+								ariaLabel="新增账号绑定代理 IP"
+								testId="agy-add-account-proxy"
+								disabled={disabled || busy}
+								className="!h-7 min-w-[200px] flex-1 !text-[11px]"
+								menuMinWidth={240}
+								options={proxyOptions}
+								onChange={setAddProxyId}
+							/>
+						</div>
+					)}
+					{egressActive && status?.available === true && (status.canGoogleLogin || googleRunning) && (
+						<p className="rounded-lg border border-sky-500/25 bg-sky-500/5 px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-900 dark:text-sky-200" data-testid="agy-google-login-egress-tip">
+							建议在上方专属隔离浏览器中打开授权链接，避免串到日常浏览器和电脑梯子。
+						</p>
+					)}
+					{bindingNotice && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400" data-testid="agy-account-proxy-feedback">{bindingNotice}</p>}
+					{bindingError && <p role="alert" className="text-xs text-red-500" data-testid="agy-account-proxy-error">{bindingError}</p>}
 					{quota.notice && <p role="status" className="text-xs text-mut2">{quota.notice}</p>}
 					{quota.requestError && <p className="text-xs text-mut2">{quota.requestError}</p>}
 					{showDefaultQuota && (
@@ -171,6 +276,7 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 									{status.accounts.map((account) => {
 										const current = status.current?.subject === account.subject;
 										const sourceLabel = account.source === "google" ? "Google 登录 · " : account.source === "rt" ? "RT · " : "";
+										const boundProxyId = egress?.bindings.antigravity.accountProxyIds?.[account.subject] ?? "";
 										return (
 											<li key={account.subject} className={cx("rounded-lg border p-3", current ? "border-accent bg-hover/40" : "border-line")} data-testid={current ? "agy-quota-summary" : undefined}>
 												<div className="flex flex-wrap items-center gap-2">
@@ -185,6 +291,21 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 														}
 													}}>移除</Button>
 												</div>
+												{egressActive && (
+													<div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line/60 pt-2 text-xs">
+														<span className="shrink-0 text-[11px] font-medium text-mut">代理 IP</span>
+														<Select
+															value={boundProxyId}
+															ariaLabel={`${account.email} 代理 IP`}
+															testId={`agy-account-proxy-${account.subject}`}
+															disabled={disabled || busy || googleRunning || bindingSubject !== null}
+															className="!h-7 min-w-[200px] flex-1 !text-[11px]"
+															menuMinWidth={240}
+															options={proxyOptions}
+															onChange={(v) => void handleAccountProxyChange(account.subject, account.email, v || null)}
+														/>
+													</div>
+												)}
 												<AgyAccountQuotaCard
 													item={quota.data?.quotas[account.subject]}
 													loading={quota.loading}
@@ -217,8 +338,9 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 									if (!tokenInput.current) return;
 									const refreshToken = tokenInput.current.value.trim();
 									e.currentTarget.reset();
-									if (refreshToken) void mutate("add", { refreshToken });
-									else setError("请填写 RT。");
+									if (refreshToken) {
+										void mutate("add", egressActive ? { refreshToken, proxyId: addProxyId || null } : { refreshToken });
+									} else setError("请填写 RT。");
 								}}>
 									<label className="block space-y-1">刷新令牌（RT）<Input ref={tokenInput} className="w-full" type="password" required autoComplete="new-password" spellCheck={false} maxLength={4096} disabled={disabled || busy} /></label>
 									<div className="flex justify-end gap-2">
@@ -237,4 +359,3 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 		</>
 	);
 }
-

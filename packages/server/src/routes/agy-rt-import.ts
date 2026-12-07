@@ -1,6 +1,8 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { AgyRtError, createAgyRtImport, type AgyRtBackend } from "../cli-agents/agy-rt-import.ts";
+import { unbindAccountProxy } from "../egress/pool-store.ts";
+import { closeAntigravityBrowser } from "../egress/antigravity-browser.ts";
 import { isAdmin, type Env } from "./common.ts";
 import type { createAgyAccountVault } from "../cli-agents/agy-account-vault.ts";
 import type { createAgyQuotaService } from "../cli-agents/agy-quota.ts";
@@ -50,11 +52,26 @@ export function mountAgyRtImport(app: Hono<Env>, backend?: AgyRtBackend, account
 		const close = () => controller.abort();
 		socket.once("close", close);
 		try {
-			if (op === "google-login/start") return c.json(accountVault!.startGoogleLogin());
+			if (op === "google-login/start") {
+				const body = await c.req.text();
+				let input: unknown = {};
+				try { input = body.trim() ? JSON.parse(body) : {}; } catch { return c.json({ error: "invalid_input" }, 400); }
+				if (!input || typeof input !== "object" || Array.isArray(input)) return c.json({ error: "invalid_input" }, 400);
+				const proxyId = (input as { proxyId?: unknown }).proxyId;
+				if (proxyId !== undefined && proxyId !== null && (typeof proxyId !== "string" || proxyId.length > 128)) return c.json({ error: "invalid_input" }, 400);
+				return c.json(accountVault!.startGoogleLogin({ proxyId: proxyId ?? null }));
+			}
 			if (op === "google-login/cancel") return c.json(accountVault!.cancelGoogleLogin());
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]);
 			const payload = await c.req.json().catch(() => null);
-			if (accountVault) return c.json(await accountVault.mutate(op, payload, signal));
+			if (accountVault) {
+				const result = await accountVault.mutate(op, payload, signal);
+				// 删号清绑定；切号先关掉上一个账号的隔离窗口，避免继续显示旧账号。
+				if (op === "remove" && payload && typeof payload === "object" && typeof (payload as { subject?: unknown }).subject === "string")
+					unbindAccountProxy((payload as { subject: string }).subject);
+				if (op === "switch" || op === "switch-google") closeAntigravityBrowser();
+				return c.json(result);
+			}
 			return c.json(await (apply as ReturnType<typeof createAgyRtImport>).mutate(op as "add" | "switch" | "remove", payload, signal));
 		} catch (err) {
 			const code = err instanceof AgyRtError ? err.code : "import_failed";

@@ -173,6 +173,7 @@
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储；按文件元数据缓存解密结果，读写返回隔离副本 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
+| `egress/` | 统一固定代理池与共享防泄露底座（`pool-store.ts` 加密节点池/旧 Claude 无感迁移/渠道与单账号绑定、`proxy-config.ts` 解析校验、`socks-bridge.ts` 纯 TCP 远程 DNS 桥与无鉴权登录桥/fetchThroughBridge、`probe.ts` 双渠道体检、`profile-prefs.ts` 与 `isolated-browser.ts` 6 项防泄露独立浏览器底层、`runtime.ts` 桥复用/出口熔断/并发槽位、`antigravity-browser.ts` 反重力隔离浏览器，路由 `routes/egress.ts`） |
 | `claude-egress/` | Claude Code 专属固定代理与防泄露保护（`config.ts` 加密配置与解析、`socks-bridge.ts` 零依赖本机 HTTP→SOCKS5 远程解析桥及登录专用回环桥、`probe.ts` 出口 IP 体检与历史、`guard.ts` 四入口启动熔断/时区对齐/并发排队、`profile-prefs.ts` 独立隔离目录与 WebRTC/DNS/DoH/定位/语言安全偏好合并、`login-browser.ts` 同代理独立隔离 Chrome/Edge 登录拦截与手动专属浏览器管理，路由 `routes/claude-egress.ts`） |
 | `codex-accounts/` | 共用 Codex 多账号加密库（`vault.ts`，兼容官方/CPA/sub2api 批量 JSON 导入 `import-parser.ts`，受管 CLI 独立 `CODEX_HOME` 与文件凭据同步 `cli-sync.ts`，路由 `routes/codex-accounts.ts`，双通道限流自动切号 `pi-adapter/codex-failover.ts`） |
 | `provider-quota/` | 统一多渠道额度服务（共享契约 `packages/shared/src/provider-quota.ts`，路由 `routes/quota.ts`）：`codex.ts`（Codex app-server 主动查 + 全局通知稀疏合并 + 空闲回收）、`agy-adapter.ts`（复用 AGY 账号额度按当前模型排序）、`passive.ts`（`openai-codex` / `anthropic` 响应头与 `claude-code` `rate_limit_event` 被动限额捕获）、`index.ts`（统一装配） |
@@ -300,6 +301,7 @@
 |---|---|
 | `main.tsx` | 入口 |
 | `App.tsx` | 应用外壳（Settings / Onboarding 按需 lazy 拆包） |
+| `egress-api.ts` | 统一固定代理池、Claude/反重力绑定与反重力隔离浏览器客户端 API 及纯逻辑工具（对齐 `/api/egress`） |
 | `claude-egress-api.ts` | Claude Code 专属代理 API 封装、快捷粘贴拆填、IP 打码脱敏与体检状态映射 |
 | `codex-accounts-api.ts` | Codex 共用多账号 API 封装、批量 JSON 校验、友好错误映射与状态格式化 |
 | `api.ts` | 接口调用与连接管理 |
@@ -438,6 +440,14 @@
 | `RelayCapabilityScope.tsx` | 渠道高级设置的能力范围、默认值及精确例外表单 |
 | `ChannelAddWizard.tsx` | 统一「+ 添加渠道」引导弹窗（自定义中转 2 步向导、常用服务商快捷模板、官方登录与独立生图入口，Onboarding 共用） |
 | `ChannelAddModels.tsx` | 模型能力预览胶囊与已有自定义渠道追加/获取模型弹窗 |
+| `EgressProxySettings.tsx` | 全屏设置左侧「固定代理」工作台（多固定代理节点池总览、增删改、各自体检/锁定与使用情况一览） |
+| `EgressProxyNodeForm.tsx` | 固定代理池节点新增/编辑表单（快捷粘贴拆填、保存前体检与清空密码） |
+| `EgressProxyNodeCard.tsx` | 单个固定代理节点卡片（脱敏展示、体检/锁定/解锁、被哪些渠道和账号使用及编辑/行内确认删除） |
+| `EgressPoolProbeSummary.tsx` | 代理池节点通用防泄露体检结果摘要（脱敏出口 IP、协议版本、地区、线路与 Claude/Google 可达性） |
+| `EgressBindingControls.tsx` | 渠道共用代理下拉选 IP 与防泄露防护开关组件（IP 锁定、拦截不支持地区、时区语言同步、并发上限） |
+| `EgressChannelSection.tsx` | Claude 与反重力共用的「选固定代理 + 防泄露防护 + 隔离浏览器」折叠/展开区块壳 |
+| `IsolatedBrowserCard.tsx` | Claude 与反重力共用的防泄露专属隔离浏览器控制卡（保护项展示、多目标直达、关闭窗口与行内确认清空数据） |
+| `AgyEgressSection.tsx` | 反重力（Antigravity）专属代理绑定、默认出口与专属防泄露隔离浏览器面板 |
 | `ClaudeEgressProbeCard.tsx` | 内嵌 Claude 出口 IP 防泄露体检结果卡、隐藏 IP 联动打码与历史记录列表 |
 | `ClaudeEgressSection.tsx` | Claude Code 专属固定代理配置、防护熔断开关与一键体检面板 |
 | `ClaudeIsolatedBrowserCard.tsx` | Claude 专属隔离浏览器控制卡（防泄露保护展示、官网/账单快捷打开、关闭窗口与行内确认清空隔离目录） |

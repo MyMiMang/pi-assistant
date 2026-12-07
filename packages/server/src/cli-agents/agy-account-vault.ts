@@ -24,6 +24,7 @@ import { AgyRtError, type AgyAccount, type AgyAccountRow } from "./agy-rt-import
 import { terminalAuth } from "./terminal-auth.ts";
 
 const storageKey = "agyPrivateAccountsV1";
+
 export type AgyAccountSource = "rt" | "google";
 type Entry = { account: AgyAccount; material: string; state?: AgyAccountRow["state"]; source?: AgyAccountSource };
 export type AgyGoogleLoginStatus =
@@ -43,10 +44,16 @@ export interface AgyAccountVaultOptions {
 	environment?: Partial<Pick<NodeJS.ProcessEnv, "PIA_AGY_OAUTH_CLIENT_ID" | "PIA_AGY_OAUTH_CLIENT_SECRET">>;
 	transport?: typeof fetch;
 	onQuotaTargetChanged?: (key: string) => void;
+	/** 激活账号切换后由装配层停掉旧长驻进程、关闭旧隔离窗口；底层不反向依赖 pi-adapter。 */
+	onActiveAccountChanged?: () => void | Promise<void>;
 	/** 测试可注入假 CLI 探测，生产默认调用受管 `agy models` */
 	probeCli?: (home: string, signal: AbortSignal) => Promise<void>;
 	/** 测试可注入假 Google 终端登录，生产默认在隔离目录运行受管 `agy acp --login` */
 	loginCli?: (home: string, signal: AbortSignal) => Promise<void>;
+	/** 专属代理钩子：返回本次出网要用的 env / transport；未启用代理时返回 { enabled: false } */
+	egress?: (input: { purpose: "cli" | "quota" | "identity" | "login"; subject?: string; proxyId?: string | null; signal: AbortSignal }) => Promise<{ enabled?: boolean; env?: Record<string, string>; transport?: typeof fetch; release?: () => void }>;
+	/** 显式指定 proxyId 添加/登录成功后回写账号绑定 */
+	onProxyBound?: (subject: string, proxyId: string) => void;
 }
 
 const fallbackIdentity = (refreshToken: string, source: AgyAccountSource): AgyAccount => {
@@ -62,14 +69,25 @@ export function createAgyAccountVault({
 	onAccountChanged,
 	environment = {},
 	transport = fetch,
+	egress,
+	onProxyBound,
 	onQuotaTargetChanged,
+	onActiveAccountChanged,
 	probeCli,
 	loginCli,
 }: AgyAccountVaultOptions) {
 	const id = environment.PIA_AGY_OAUTH_CLIENT_ID?.trim();
-	const optionalOAuthVerify = id && /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/.test(id)
-		? googleAgyIdentity({ id, secret: environment.PIA_AGY_OAUTH_CLIENT_SECRET }, transport)
-		: null;
+	/** 一次出网调用解析出的代理上下文；显式传参，绝不放进闭包共享变量（并发会互相覆盖）。 */
+	interface EgressContext { env?: Record<string, string>; transport: typeof fetch }
+	const directEgress: EgressContext = { transport };
+	// 代理一旦启用就必须走代理：钩子抛错时向上抛，绝不静默回落宿主网络。
+	async function withEgress<T>(input: { purpose: "cli" | "quota" | "identity" | "login"; subject?: string; proxyId?: string | null; signal: AbortSignal }, fn: (ctx: EgressContext) => Promise<T>): Promise<T> {
+		if (!egress) return fn(directEgress);
+		const prepared = await egress(input);
+		const ctx: EgressContext = prepared.enabled === false ? directEgress
+			: { ...(prepared.env ? { env: prepared.env } : {}), transport: prepared.transport ?? transport };
+		try { return await fn(ctx); } finally { prepared.release?.(); }
+	}
 	const vault = () => {
 		const s = storage();
 		return s instanceof EncryptedCredentialStore ? s : null;
@@ -85,14 +103,14 @@ export function createAgyAccountVault({
 		return command();
 	}
 
-	async function verifyStageCli(stageDir: string, signal: AbortSignal) {
+	async function verifyStageCli(stageDir: string, signal: AbortSignal, ctx: EgressContext) {
 		try {
 			if (probeCli) {
 				await probeCli(stageDir, signal);
 			} else {
 				const cmd = resolveCliCommand();
 				if (!cmd) throw new AgyRtError("import_unavailable");
-				await listAgyModels(cmd, { dataDir: dataDir(), commandArgs: commandArgs?.(), homeOverride: stageDir, signal, timeoutMs: 35_000 });
+				await listAgyModels(cmd, { dataDir: dataDir(), commandArgs: commandArgs?.(), homeOverride: stageDir, signal, timeoutMs: 35_000, baseEnv: ctx.env });
 			}
 		} catch (err) {
 			if (signal.aborted) throw new AgyRtError("cancelled");
@@ -103,16 +121,18 @@ export function createAgyAccountVault({
 		}
 	}
 
-	async function resolveIdentity(after: ReturnType<typeof readAgyTokenFile>, latestRefreshToken: string, source: AgyAccountSource, signal: AbortSignal) {
+	async function resolveIdentity(after: ReturnType<typeof readAgyTokenFile>, latestRefreshToken: string, source: AgyAccountSource, signal: AbortSignal, ctx: EgressContext) {
 		let account: AgyAccount | null = null;
 		if (after?.parsed.accessToken && after.parsed.accessToken !== AGY_SEED_ACCESS_MARKER) {
-			account = await fetchGoogleUserInfo(after.parsed.accessToken, signal, transport).catch(() => null);
+			account = await fetchGoogleUserInfo(after.parsed.accessToken, signal, ctx.transport).catch(() => null);
 		}
 		if (!account && after?.parsed.idToken) {
 			account = extractJwtIdentity(after.parsed.idToken);
 		}
-		if (!account && optionalOAuthVerify) {
-			account = await optionalOAuthVerify(latestRefreshToken, signal).catch(() => null);
+		const verify = id && /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/.test(id)
+			? googleAgyIdentity({ id, secret: environment.PIA_AGY_OAUTH_CLIENT_SECRET }, ctx.transport) : null;
+		if (!account && verify) {
+			account = await verify(latestRefreshToken, signal).catch(() => null);
 		}
 		if (!account) account = fallbackIdentity(latestRefreshToken, source);
 		if (account.subject.length > 256 || !account.email.trim() || account.email.length > 254) {
@@ -127,7 +147,7 @@ export function createAgyAccountVault({
 		return mkdtemp(join(root, prefix));
 	}
 
-	async function probeInStage(refreshToken: string, existingHome: string | null, signal: AbortSignal, source: AgyAccountSource = "rt") {
+	async function probeInStage(refreshToken: string, existingHome: string | null, signal: AbortSignal, ctx: EgressContext, source: AgyAccountSource = "rt") {
 		const stageDir = await makeStage("stage-");
 		try {
 			const existing = existingHome ? readAgyTokenFile(existingHome) : null;
@@ -139,7 +159,7 @@ export function createAgyAccountVault({
 			else writeAgySeedTokenFile(stageDir, refreshToken);
 
 			signal.throwIfAborted();
-			await verifyStageCli(stageDir, signal);
+			await verifyStageCli(stageDir as string, signal, ctx);
 			signal.throwIfAborted();
 
 			const after = readAgyTokenFile(stageDir);
@@ -148,7 +168,7 @@ export function createAgyAccountVault({
 				token: { access_token: AGY_SEED_ACCESS_MARKER, token_type: "Bearer", refresh_token: latestRefreshToken, expiry: "2020-01-01T00:00:00.000000Z" },
 				auth_method: "consumer",
 			});
-			const account = await resolveIdentity(after, latestRefreshToken, source, signal);
+			const account = await resolveIdentity(after, latestRefreshToken, source, signal, ctx);
 			return { account, latestRefreshToken, rawContent };
 		} finally {
 			await rm(stageDir, { recursive: true, force: true }).catch(() => {});
@@ -194,7 +214,7 @@ export function createAgyAccountVault({
 				if (isDefault && before) writeAgyTokenFileAtomic(agyTokenFilePath(stageDir), before.raw);
 				else writeAgySeedTokenFile(stageDir, material);
 				signal.throwIfAborted();
-				await verifyStageCli(stageDir, signal);
+				await withEgress({ purpose: "quota", subject: isDefault ? undefined : row?.account.subject ?? key, signal }, ctx => verifyStageCli(stageDir as string, signal, ctx));
 				signal.throwIfAborted();
 				const after = readAgyTokenFile(stageDir);
 				const token = freshAccess(after);
@@ -230,9 +250,11 @@ export function createAgyAccountVault({
 				addReason: !s ? "protected_storage_unavailable" : !hasCli ? "cli_not_installed" : null,
 			};
 		},
-		startGoogleLogin() {
+		startGoogleLogin(input?: { proxyId?: string | null }) {
 			const s = vault();
 			if (!s) throw new AgyRtError("import_unavailable");
+			const requestedProxy = typeof input?.proxyId === "string" && input.proxyId.trim() ? input.proxyId.trim() : null;
+			if (requestedProxy && requestedProxy.length > 128) throw new AgyRtError("invalid_input");
 			if ((!loginCli && !resolveCliCommand()) || (!probeCli && !resolveCliCommand())) throw new AgyRtError("import_unavailable");
 			if (busy || googleLoginController || quotaRefreshing) throw new AgyRtError("occupied");
 			const controller = new AbortController();
@@ -243,12 +265,13 @@ export function createAgyAccountVault({
 				mkdirSync(root, { recursive: true, mode: 0o700 });
 				const stageDir = await mkdtemp(join(root, "google-login-"));
 				try {
+					await withEgress({ purpose: "login", proxyId: requestedProxy, signal: controller.signal }, async ctx => {
 					if (loginCli) {
 						await loginCli(stageDir, controller.signal);
 					} else {
 						const cmd = resolveCliCommand();
 						if (!cmd) throw new AgyRtError("import_unavailable");
-						const env = buildAgyEnv({ dataDir: dataDir(), homeOverride: stageDir });
+						const env = buildAgyEnv({ dataDir: dataDir(), homeOverride: stageDir, baseEnv: ctx.env });
 						await terminalAuth({
 							command: cmd,
 							args: [...(commandArgs?.() ?? []), "acp", "--login"],
@@ -262,12 +285,12 @@ export function createAgyAccountVault({
 					const loginRt = afterLogin?.parsed.refreshToken?.trim();
 					if (!afterLogin || !loginRt) throw new AgyRtError("cli_unverified");
 
-					await verifyStageCli(stageDir, controller.signal);
+					await verifyStageCli(stageDir, controller.signal, ctx);
 					controller.signal.throwIfAborted();
 
 					const after = readAgyTokenFile(stageDir) ?? afterLogin;
 					const latestRefreshToken = after.parsed.refreshToken?.trim() || loginRt;
-					const account = await resolveIdentity(after, latestRefreshToken, "google", controller.signal);
+					const account = await resolveIdentity(after, latestRefreshToken, "google", controller.signal, ctx);
 
 					const sNow = vault();
 					if (!sNow) throw new AgyRtError("import_unavailable");
@@ -281,6 +304,8 @@ export function createAgyAccountVault({
 						if (onAccountChanged) await onAccountChanged().catch(() => {});
 					}
 					googleLogin = { state: "succeeded", email: account.email };
+					if (requestedProxy) onProxyBound?.(account.subject, requestedProxy);
+					});
 				} catch (err) {
 					if (controller.signal.aborted) googleLogin = { state: "cancelled" };
 					else if (err instanceof AgyRtError) googleLogin = { state: "failed", code: err.code };
@@ -330,6 +355,7 @@ export function createAgyAccountVault({
 					setActiveAgyRtAccount(null);
 					onQuotaTargetChanged?.(AGY_QUOTA_DEFAULT);
 					notifyChanged = true;
+					await onActiveAccountChanged?.();
 					return { ok: true };
 				}
 
@@ -337,12 +363,16 @@ export function createAgyAccountVault({
 
 				if (op === "add") {
 					if (typeof refreshToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(refreshToken)) throw new AgyRtError("invalid_input");
-					const verified = await probeInStage(refreshToken, null, signal, "rt");
+					const requestedProxy = typeof (input as Record<string, unknown>).proxyId === "string" && ((input as Record<string, unknown>).proxyId as string).trim()
+						? ((input as Record<string, unknown>).proxyId as string).trim() : null;
+					if (requestedProxy && requestedProxy.length > 128) throw new AgyRtError("invalid_input");
+					const verified = await withEgress({ purpose: "login", proxyId: requestedProxy, signal }, ctx => probeInStage(refreshToken, null, signal, ctx, "rt"));
 					const homeDir = agyRtHomeDir(dataDir(), verified.account.subject);
 					writeAgyTokenFileAtomic(agyTokenFilePath(homeDir), verified.rawContent);
 					const rows = load(s).filter(x => x.account.subject !== verified.account.subject);
 					save(s, [...rows, { account: verified.account, material: verified.latestRefreshToken, state: "ready", source: "rt" }]);
 					onQuotaTargetChanged?.(verified.account.subject);
+					if (requestedProxy) onProxyBound?.(verified.account.subject, requestedProxy);
 					return { email: verified.account.email, subject: verified.account.subject };
 				}
 
@@ -357,7 +387,7 @@ export function createAgyAccountVault({
 				const targetHome = agyRtHomeDir(dataDir(), target.account.subject);
 				let verified: Awaited<ReturnType<typeof probeInStage>>;
 				try {
-					verified = await probeInStage(target.material, targetHome, signal, target.source ?? "rt");
+					verified = await withEgress({ purpose: "login", subject: subject, signal }, ctx => probeInStage(target.material, targetHome, signal, ctx, target.source ?? "rt"));
 				} catch (err) {
 					if (err instanceof AgyRtError && err.code === "invalid_account") {
 						save(s, rows.map(x => x.account.subject === subject ? { ...x, state: "invalid" } : x));
@@ -372,6 +402,8 @@ export function createAgyAccountVault({
 				setActiveAgyRtAccount(committed);
 				onQuotaTargetChanged?.(committed.subject);
 				notifyChanged = true;
+				// 切号后旧常驻 agy 仍带上一账号的代理与登录态，必须立即停掉，等下次启动按新号重建。
+				await onActiveAccountChanged?.();
 				return { email: committed.email, subject: committed.subject };
 			} catch (err) {
 				if (err instanceof AgyRtError) throw err;

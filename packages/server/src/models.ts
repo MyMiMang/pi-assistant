@@ -1,4 +1,5 @@
 import { setEgressCredentialStore } from "./claude-egress/config.ts";
+import { setPoolCredentialStore } from "./egress/pool-store.ts";
 import { join } from "node:path";
 import { config } from "./config.ts";
 import { db, getSetting, setSetting } from "./db.ts";
@@ -31,6 +32,8 @@ export async function initModels(credentials?: CredentialStore) {
 	});
 	credentialStore = store;
 	setEgressCredentialStore(store instanceof EncryptedCredentialStore ? store : undefined);
+	// 共享代理池的密码也必须走同一加密后端，否则重启后节点密码丢失。
+	setPoolCredentialStore(store instanceof EncryptedCredentialStore ? store : undefined);
 	if (store instanceof EncryptedCredentialStore) credentialBackend = store.backend;
 	const modelsPath = join(config.dataDir, "models.json");
 	models = await PiModels.create({ credentials: vault.credentials, modelsPath, allowNetwork: config.allowModelNetwork });

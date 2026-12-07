@@ -231,11 +231,11 @@ try {
 	page.on("pageerror", (e) => console.error("  ⚠️ pageerror", String(e.stack ?? e).slice(0, 600)));
 	page.setDefaultTimeout(15_000);
 
-	console.log("\n── 导航：17 项 / 5 组 / 别名 / entry + downloads 仍可达 ──");
+	console.log("\n── 导航：18 项 / 5 组 / 别名 / entry + downloads 仍可达 ──");
 	await page.goto(`${base}/?settings=models`);
 	await page.getByTestId("settings-nav").waitFor();
 	const tabs = await page.getByTestId("settings-nav").locator("button[data-tab]").evaluateAll((bs) => bs.map((b) => b.dataset.tab));
-	check(`导航 17 项且包含 voice / chat`, tabs.length === 17 && tabs.includes("voice") && tabs.includes("chat"), JSON.stringify(tabs));
+	check(`导航 18 项且包含 egress / voice / chat`, tabs.length === 18 && tabs.includes("egress") && tabs.includes("voice") && tabs.includes("chat"), JSON.stringify(tabs));
 	check("导航含 entry 与 downloads", tabs.includes("entry") && tabs.includes("downloads"));
 	const groups = await page.getByTestId("settings-nav").locator("[data-settings-group]").evaluateAll((bs) => bs.map((b) => b.dataset.settingsGroup));
 	check("5 个分组标题（模型与语音 / 电脑 / 助理能力 / 连接 / 偏好与系统）", groups.length === 5, JSON.stringify(groups));

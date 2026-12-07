@@ -11,6 +11,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { isLocalAgyPage, useAgyQuota } from "./AgyQuotaPanel";
 import { AgyAccountsSection } from "./AgyAccountsSection";
+import { AgyEgressSection } from "./AgyEgressSection";
 import { ClaudeEgressSection } from "./ClaudeEgressSection";
 import { CodexAccountsSection } from "./CodexAccountsSection";
 import { ProviderQuotaSection, deleteCachedProviderQuota } from "./ProviderQuotaSection";
@@ -115,7 +116,9 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	const codexAccountsVersion = useStore((s) => s.codexAccountsVersion);
 	const initialCodexVerRef = useRef(codexAccountsVersion);
 	const claudeEgressVersion = useStore((s) => s.claudeEgressVersion);
+	const egressVersion = useStore((s) => s.egressVersion);
 	const initialClaudeEgressVerRef = useRef(claudeEgressVersion);
+	const initialEgressVerRef = useRef(egressVersion);
 	useEffect(() => {
 		if (kind !== "codex" || codexAccountsVersion === initialCodexVerRef.current) return;
 		initialCodexVerRef.current = codexAccountsVersion;
@@ -128,6 +131,11 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 		initialClaudeEgressVerRef.current = claudeEgressVersion;
 		void check(false);
 	}, [kind, claudeEgressVersion, check]);
+	useEffect(() => {
+		if ((kind !== "antigravity" && kind !== "claude-code") || egressVersion === initialEgressVerRef.current) return;
+		initialEgressVerRef.current = egressVersion;
+		void check(false);
+	}, [kind, egressVersion, check]);
 	useEffect(() => {
 		if (!info?.operation) return;
 		const timer = window.setInterval(() => void check(false), 1000);
@@ -204,6 +212,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 				{!info?.operation && info?.updateBlocked && <span className="text-mut">有新版本 v{info.latestVersion}，{info.updateBlocked}</span>}
 				{info?.registered && !info.statusPending && <span className="text-mut">{k.models}</span>}
 			</div>
+			{kind === "antigravity" && <AgyEgressSection disabled={busy || !!info?.operation} onChanged={() => void check(false)} />}
 			{isLocalAgy && (
 				<AgyAccountsSection disabled={busy || !!info?.operation} loggedIn={!!info?.installed && info.loggedIn && !info.operation} quota={agyQuota} onChanged={() => void check(false)} />
 			)}

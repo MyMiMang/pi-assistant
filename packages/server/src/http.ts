@@ -46,6 +46,12 @@ import { mountAgentFolderRoutes } from "./routes/agent-folders.ts";
 import { mountPersonaReviewRoutes } from "./routes/persona-review.ts";
 import { mountModelRoutes } from "./routes/models.ts";
 import { mountClaudeEgress } from "./routes/claude-egress.ts";
+import { mountEgress } from "./routes/egress.ts";
+import { prepareAntigravityEgress } from "./egress/runtime.ts";
+import { bindAccountProxy } from "./egress/pool-store.ts";
+import { closeEgressRuntime } from "./egress/runtime.ts";
+import { closeAntigravityBrowser } from "./egress/antigravity-browser.ts";
+import { disposeAntigravityProcesses } from "./pi-adapter/cli-models/antigravity.ts";
 import { closeClaudeLoginBrowser } from "./claude-egress/login-browser.ts";
 import { resetEgress } from "./claude-egress/guard.ts";
 import { mountCodexAccounts } from "./routes/codex-accounts.ts";
@@ -132,6 +138,7 @@ app.use("/api/*", async (c, next) => {
 mountSystemRoutes(app);
 mountModelRoutes(app);
 mountClaudeEgress(app);
+mountEgress(app);
 mountCodexAccounts(app, undefined, readCodexAccountCliStatus);
 const agyRt = antigravityRtRuntime();
 const agyVault = createAgyAccountVault({
@@ -141,12 +148,25 @@ const agyVault = createAgyAccountVault({
 	commandArgs: agyRt.commandArgs,
 	onAccountChanged: agyRt.refresh,
 	onQuotaTargetChanged: key => agyQuota.invalidate(key),
+	egress: input => prepareAntigravityEgress(input),
+	onProxyBound: (subject, proxyId) => bindAccountProxy(subject, proxyId),
+	onActiveAccountChanged: async () => { disposeAntigravityProcesses(); await closeAntigravityBrowser(); },
 	environment: {
 		PIA_AGY_OAUTH_CLIENT_ID: process.env.PIA_AGY_OAUTH_CLIENT_ID,
 		PIA_AGY_OAUTH_CLIENT_SECRET: process.env.PIA_AGY_OAUTH_CLIENT_SECRET,
 	},
 });
-const agyQuota = createAgyQuotaService({ userAgentVersion: () => nativeInstaller.installed("antigravity")?.version ?? releaseFor("antigravity-cli").version, targets: agyVault.quotaTargets, token: agyVault.quotaToken });
+const agyQuota = createAgyQuotaService({
+	userAgentVersion: () => nativeInstaller.installed("antigravity")?.version ?? releaseFor("antigravity-cli").version,
+	targets: agyVault.quotaTargets,
+	token: agyVault.quotaToken,
+	// 每个账号严格走自己的代理；代理不可用时失败，绝不回落本机网络。
+	resolveTransport: async (key, signal) => {
+		const egress = await prepareAntigravityEgress({ purpose: "quota", subject: key, signal });
+		// 启用专属代理时 transport 必然存在；未启用才走本机 fetch。
+		return egress.transport ?? fetch;
+	},
+});
 mountAgyRtImport(app, undefined, agyVault, agyQuota);
 const providerQuota = createProviderQuotaService({ agy: agyQuota, codex: codexQuotaRuntime });
 mountQuotaRoutes(app, providerQuota.read);
@@ -298,6 +318,8 @@ export function startHttp() {
 	server.once("close", closeThemeStore);
 	server.once("close", resetEgress);
 	server.once("close", () => { void closeClaudeLoginBrowser(); });
+	server.once("close", () => { void closeAntigravityBrowser(); });
+	server.once("close", closeEgressRuntime);
 	server.once("close", providerQuota.dispose);
 	// 本地语音识别是可选模块（决策 0013）：启动时不自动下载，用户在 设置 › 语音 显式安装。
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });

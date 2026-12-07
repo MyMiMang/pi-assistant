@@ -7,14 +7,15 @@ import type { ProviderQuotaSnapshot } from "@pi-assistant/shared";
 import { NATIVE_ACP_AGENTS } from "@pi-assistant/shared";
 import { nativeService } from "./native-cli-service.ts";
 import { managedCliEnv } from "./cli-agents/managed-env.ts";
+import { prepareAntigravityEgress, onEgressInvalidated } from "./egress/runtime.ts";
 import { managedActions } from "./cli-agents/managed-actions.ts";
 import { nativeInstaller, managedArgs } from "./cli-agents/managed-install.ts";
 export { nativeInstaller } from "./cli-agents/managed-install.ts";
 import { createCliChannelService, type CliChannelService } from "./cli-channel-service.ts";
 import { detectAgy, detectClaude, detectCodex, detectOpencode, listAgyModels, listOpencodeModels } from "./cli-agents/detect.ts";
 import { agyAccountGate } from "./cli-agents/agy-account-gate.ts";
-import { accountScope } from "./cli-agents/agy-account-journal.ts";
-import { registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
+import { accountScope, activeAgyRtAccount } from "./cli-agents/agy-account-journal.ts";
+import { disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
 import { registerClaudeCodeModels, registerClaudeCodeProvider } from "./pi-adapter/cli-models/claude-code.ts";
 import { registerCodexModels, registerCodexProvider } from "./pi-adapter/cli-models/codex.ts";
 import { registerOpencodeModels, registerOpencodeProvider } from "./pi-adapter/cli-models/opencode.ts";
@@ -107,6 +108,11 @@ async function probeManagedAgy<T>(probe: () => Promise<T>): Promise<T> {
 	try { return await probe(); } finally { release(); }
 }
 const agyOptions = () => ({ dataDir: config.dataDir, commandArgs: managedArgs("antigravity", "AGY_COMMAND") });
+/** 反重力受管出网（检测 / 列模型）也要走专属代理；未启用时完全直通。 */
+const agyEnv = async () => {
+	const prepared = await prepareAntigravityEgress({ purpose: "identity", subject: activeAgyRtAccount()?.subject });
+	try { return prepared.enabled ? { ...prepared.env } : undefined; } finally { prepared.release(); }
+};
 let lastAgyLogin: { revision: number; loggedIn: boolean } | undefined;
 const antigravity = createCliChannelService({
  ...agyManaged,
@@ -125,15 +131,17 @@ const antigravity = createCliChannelService({
 	},
 	detect: (command) => probeManagedAgy(async () => {
 		const revision = agyAccountGate.readRevision();
-		const status = await detectAgy({ command, ...agyOptions() });
+		const status = await detectAgy({ command, ...agyOptions(), baseEnv: await agyEnv() });
 		if (revision !== null) lastAgyLogin = !status.error || (status.installed && /authentication required|not (?:logged|signed) in|login required/i.test(status.error))
 			? { revision, loggedIn: status.loggedIn } : undefined;
 		return status;
 	}),
-	register: async (models, command) => registerAntigravityProvider(models, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: () => agyOptions().commandArgs, families: await probeManagedAgy(() => listAgyModels(agyCommand(command), agyOptions())) }),
-	refresh: async (models, channel) => void (await registerAntigravityModels(models, channel, await probeManagedAgy(() => listAgyModels(agyCommand(antigravity.command), agyOptions())))),
+	register: async (models, command) => registerAntigravityProvider(models, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: () => agyOptions().commandArgs, families: await probeManagedAgy(async () => listAgyModels(agyCommand(command), { ...agyOptions(), baseEnv: await agyEnv() })) }),
+	refresh: async (models, channel) => void (await registerAntigravityModels(models, channel, await probeManagedAgy(async () => listAgyModels(agyCommand(antigravity.command), { ...agyOptions(), baseEnv: await agyEnv() })))),
 	requireLogin: true, // `agy models` 成功才有模型可选
 });
+// 改代理 / 删节点 / 切账号绑定后立刻停掉旧的长驻 agy 进程，避免继续走旧出口。
+onEgressInvalidated(disposeAntigravityProcesses);
 
 /** 要用的 opencode 命令（注册 / 刷新时问 `opencode models --verbose`） */
 const opencodeCommand = (command: () => string | null): string => {

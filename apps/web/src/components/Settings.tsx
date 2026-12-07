@@ -21,6 +21,7 @@ import { PetSettings } from "./PetSettings";
 import { UsageTab } from "./Usage";
 import { VoiceSettings } from "./VoiceSettings";
 import { ChatSettings } from "./ChatSettings";
+import { EgressProxySettings } from "./EgressProxySettings";
 
 export default function Settings() {
 	const { settings: raw, set, system } = useStore();
@@ -51,6 +52,7 @@ export default function Settings() {
 					<div className="mt-6"><Downloads group="操作这台电脑" /></div>
 				</>
 			)}
+			{settings === "egress" && <EgressProxySettings />}
 			{settings === "channels" && (
 				<>
 					<ChannelsSettings />

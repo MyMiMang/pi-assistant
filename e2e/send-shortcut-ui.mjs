@@ -306,7 +306,7 @@ try {
 	const chatTab = page.locator('[data-testid=settings-nav] [data-tab=chat]');
 	await chatTab.waitFor();
 	check("导航有「聊天与输入」", ((await chatTab.textContent()) ?? "").includes("聊天与输入"));
-	check("导航项总数为 17（旧 16 + 新增 chat）", (await page.locator('[data-testid=settings-nav] [data-tab]').count()) === 17, String(await page.locator('[data-testid=settings-nav] [data-tab]').count()));
+	check("导航项总数为 18（含 egress 与 chat）", (await page.locator('[data-testid=settings-nav] [data-tab]').count()) === 18, String(await page.locator('[data-testid=settings-nav] [data-tab]').count()));
 	check("「聊天与输入」属「偏好与系统」组", await chatTab.evaluate((el) => { let n = el.previousElementSibling; while (n && !n.hasAttribute("data-settings-group")) n = n.previousElementSibling; return n?.getAttribute("data-settings-group") === "偏好与系统"; }));
 	await page.getByTestId("chat-settings").waitFor();
 	check("页面渲染出发送快捷键", await page.getByTestId("send-shortcut").isVisible());

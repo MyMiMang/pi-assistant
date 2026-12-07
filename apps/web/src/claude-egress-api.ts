@@ -170,7 +170,7 @@ const OPERATION_FALLBACK: Record<ClaudeEgressOperation, string> = {
 	clearBrowserProfile: "清空 Claude 隔离浏览器数据失败，请重试。",
 };
 
-function isSafeChineseMessage(message: string): boolean {
+export function isSafeChineseMessage(message: string): boolean {
 	if (!message || message.length > 240) return false;
 	if (/^error:|^(?:type|syntax|reference)error\b|[\r\n<>]|at\s+\S+\s*\(|https?:\/\/|socks5h?:\/\/|eyJ[A-Za-z0-9_-]{8,}|Bearer\s+|sk-[A-Za-z0-9_-]{8,}/i.test(message)) {
 		return false;
@@ -345,7 +345,7 @@ export function formatIpKindLabel(ipKind: ClaudeEgressIpKind): { label: string; 
 }
 
 const getOpts = (signal?: AbortSignal): RequestInit => ({ method: "GET", signal, cache: "no-store", redirect: "error" });
-const writeOpts = (method: "PUT" | "POST", json: unknown = {}, signal?: AbortSignal) => ({
+export const writeOpts = (method: "PUT" | "POST", json: unknown = {}, signal?: AbortSignal) => ({
 	method,
 	json,
 	signal,

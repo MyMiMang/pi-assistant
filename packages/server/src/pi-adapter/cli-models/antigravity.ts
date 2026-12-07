@@ -12,9 +12,16 @@
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完就关进程，不进对照表。
  */
 import { join } from "node:path";
-import { accountScope } from "../../cli-agents/agy-account-journal.ts";
+import { accountScope, activeAgyRtAccount } from "../../cli-agents/agy-account-journal.ts";
 import { agyAccountGate } from "../../cli-agents/agy-account-gate.ts";
 import { AgyProcess, type AgyExit, type AgyItem } from "../../cli-agents/agy-process.ts";
+import { acquireEgressSlot, prepareAntigravityEgress } from "../../egress/runtime.ts";
+
+/** 当前存活的长驻 agy 进程；换代理时必须全部停掉，避免继续走旧出口。 */
+const liveProcesses = new Set<AgyProcess>();
+export function disposeAntigravityProcesses() {
+	for (const proc of [...liveProcesses]) { try { proc.abort(); } catch { /* 单个进程收尾失败不影响其他 */ } }
+}
 import { agyThinkingMap, effortsOf, resolveAgyModel, resolveAgySelection, type AgyFamily } from "../../cli-agents/agy-models.ts";
 import { missingAgyUsage, type AgyUsage } from "../../cli-agents/agy-usage.ts";
 import { toolBridge, type Tool, type ToolBridge } from "../../cli-agents/tool-bridge.ts";
@@ -75,6 +82,8 @@ interface AgyLive extends CliLive {
 	responded: boolean;
 	/** 这一轮正常结束了（进程可以留着给下一轮用） */
 	cleanEnd: boolean;
+	/** 并发槽位按活跃轮次持有，幂等释放；长驻进程空闲退出与本槽位无关 */
+	releaseSlot: () => void;
 }
 
 /** agy 报错 → 中文说明，带上原文；地区限制单独提示 */
@@ -101,7 +110,13 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 			check();
 			const release = agyAccountGate.start();
 			if (!release) throw new Error("Antigravity 账号正在切换或尚未核对，暂不能启动任务。");
-			let retained = false;
+			/** 进程是这次新建的，agyAccountGate 由 fresh.done 释放；复用池中进程时本槽位不持有 gate。 */
+			let gateRetained = false;
+			/** 槽位所有权已交给返回的 AgyLive，由它的 abort/release/onExit 释放。 */
+			let slotHandedOff = false;
+			const slot = await acquireEgressSlot("antigravity");
+			let slotReleased = false;
+			const releaseSlot = () => { if (slotReleased) return; slotReleased = true; slot(); };
 			try {
 			const command = deps.command?.() ?? null;
 			if (!command) throw new Error("尚未安装 Antigravity，请在模型服务中安装并登录。");
@@ -109,6 +124,8 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 			let proc = await pool.take(req.key, req.composite, (p) => !!req.resumeSessionId && p.conversationId === req.resumeSessionId && p.model === model);
 			try { check(); } catch (error) { proc?.abort(); throw error; }
 			if (!proc) {
+				// 对话长驻进程同样走专属代理；已启用但代理不可用会抛错拦截，绝不回落本机网络。
+				const egress = await prepareAntigravityEgress({ purpose: "cli", subject: activeAgyRtAccount()?.subject });
 				const fresh = new AgyProcess({
 					command,
 					commandArgs: deps.commandArgs?.(),
@@ -121,35 +138,38 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 					conversationId: req.resumeSessionId,
 					collectMs: deps.collectMs,
 					idleMs: deps.idleMs,
-					baseEnv: deps.baseEnv,
+					baseEnv: egress.enabled ? { ...deps.baseEnv, ...egress.env } : deps.baseEnv,
 					extraEnv: deps.extraEnv?.(),
 					bridge: deps.bridge ?? toolBridge,
 				});
+				liveProcesses.add(fresh);
 				fresh.start();
-				retained = true;
-				void fresh.done.then(release);
+				gateRetained = true;
+				void fresh.done.then(() => { liveProcesses.delete(fresh); egress.release(); release(); });
 				release.canRetire(() => !fresh.busy, () => { fresh.shutdown(); return fresh.done; });
 				pool.add(req.key, fresh, req.composite);
 				proc = fresh;
 			}
 			const queue = new EventQueue<Item | { type: "aborted" }>();
-			const l: AgyLive = { key: req.key, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, cleanEnd: false, reported: {} };
+			const l: AgyLive = { key: req.key, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, cleanEnd: false, reported: {}, releaseSlot };
 			l.offs.push(
 				proc.attach({
 					onItem: (i) => queue.push(i),
 					onExit: (exit) => {
+						releaseSlot();
 						queue.push({ type: "exit", exit });
 						req.forget(l);
 					},
 				}),
 			);
 			proc.sendUserMessage(input);
+			slotHandedOff = true;
 			return l;
-			} finally { if (!retained) release(); }
+			} finally { if (!slotHandedOff) releaseSlot(); if (!gateRetained) release(); }
 		},
 		resume: async (l, cont, ids, check) => resolveToolResults(l.keyOf, cont, ids, (key, result) => void l.proc.resolveTool(key, result), check),
-		abort: (l) => l.proc.abort(),
-		release: (l, oneShot) => releaseProc(l.proc, l.cleanEnd, oneShot),
+		abort: (l) => { l.releaseSlot(); l.proc.abort(); },
+		release: (l, oneShot) => { l.releaseSlot(); return releaseProc(l.proc, l.cleanEnd, oneShot); },
 		dispose: () => pool.disposeAll(),
 		step(l, raw, b): Step[] {
 			const item = raw as Item;

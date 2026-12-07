@@ -1,4 +1,4 @@
-import { ArrowLeft, BarChart3, Brain, Cat, Download, Globe, Hand, Info, type LucideIcon, Mail, MessagesSquare, Mic, Monitor, MonitorPlay, Palette, Plug, Puzzle, Wifi } from "lucide-react";
+import { ArrowLeft, BarChart3, Brain, Cat, Download, Globe, Hand, Info, type LucideIcon, Mail, MessagesSquare, Mic, Monitor, MonitorPlay, Palette, Plug, Puzzle, Shield, Wifi } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../i18n";
@@ -18,7 +18,7 @@ export interface SettingsNavGroup {
 	items: readonly SettingsNavItem[];
 }
 
-/** 设置导航：17 项分 5 组（仍是一层点击，不变二级树）。旧 key / 深链全部保留。 */
+/** 设置导航：18 项分 5 组（仍是一层点击，不变二级树）。旧 key / 深链全部保留。 */
 export const SETTINGS_GROUPS: readonly SettingsNavGroup[] = [
 	{
 		title: "模型与语音",
@@ -45,6 +45,7 @@ export const SETTINGS_GROUPS: readonly SettingsNavGroup[] = [
 	{
 		title: "连接",
 		items: [
+			{ key: "egress", label: "固定代理", icon: Shield, subtitle: "管理多条专属固定代理 IP、防泄露体检与出口锁定，供 Claude 与反重力选用" },
 			{ key: "channels", label: "渠道", icon: MessagesSquare, subtitle: "接入飞书、钉钉、企业微信等外部聊天入口" },
 			{ key: "email", label: "邮箱", icon: Mail, subtitle: "连接收发邮件账号，让助理协助处理往来邮件" },
 			{ key: "remote", label: "远程访问与设备", icon: Wifi, subtitle: "通过加密隧道在手机访问，管理已配对设备与推送" },
