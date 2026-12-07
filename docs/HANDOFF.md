@@ -2,11 +2,11 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
-- 待发布候选 `v0.1.0-beta.112`（已获用户授权合并打包发布，待云端 CI 与 Secrets 双绿后打 tag 发布）：**右侧内置浏览器升级与 Claude 同代理隔离登录**（`cp_mxc4j1ekwo0smp`）：
+- 最新已发布 [beta.112](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.112)（`9e5ddfeb`，含 `9dcba2ce`、`8e1cc8b2`、`3cbdb738`）：**右侧内置浏览器升级与 Claude 同代理隔离登录**（`cp_mxc4j1ekwo0smp`）：
   - 后端（`browser-pages.ts`、`routes/browser.ts`、`agent-runtime/system-rules.ts`、`claude-egress/login-browser.ts`、`cli-agents/managed-auth.ts`）：新增右侧手动开页接口与 `browser.opened` 事件广播、引导助理优先用内置浏览器、Claude 登录拦截与同代理独立隔离 Chrome/Edge 启动器（含临时回环桥生命周期回收与 Windows/无支持浏览器阻断提示）；
   - 前端（`browser-links.ts`、`browser-workspace.ts`、`BrowserWorkspace.tsx`、`ChatSettings.tsx`、`externalLinks.ts`、`ClaudeEgressSection.tsx`、`store.ts`）：空白态直接输网址开页、助理开页自动展开（尊重手动收起与窄屏）、聊天外链默认内置打开开关与系统浏览器兜底、Claude 隔离登录三态提示；
-  - 本地 Node 24 隔离全量验收通过：typecheck、web 构建、前端 44/44 单测、服务端全量 2,382 通过 / 0 失败 / 11 跳过、`check:static`（离线跳过 `jscpd`）及 3 张真实无头浏览器实景截图核验。真实商业静态住宅代理下最新 Claude 官方 OAuth 网页流程与 Windows 实机待升级实测。
-- 最新已发布 [beta.111](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.111)（`554895ec`，含 `b37d2b0b`、`5ad519eb`）：**Claude Code 专属固定代理、一键防泄露体检与出口 IP 锁定熔断**（`cp_mxbuxzmi3aa627`），并顺手修复群聊附件 E2E 首屏历史消息竞态：
+  - 本地 Node 24 隔离全量验收（typecheck、web 构建、前端 44/44 单测、服务端全量 2,382 通过 / 0 失败 / 11 跳过、3 张真实浏览器截图）与同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47730571089)（6/6 含 `jscpd` 与完整 E2E）、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/47730571054)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47736158041) 全部全绿；13 项公开资产、6 项更新签名、Linux x64/arm64 SHA256 与公开 `latest.json` 已核验。真实商业静态住宅代理下最新 Claude 官方 OAuth 网页流程与 Windows 实机待升级实测，未触碰用户运行中 App。
+- 上一已发布 [beta.111](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.111)（`554895ec`，含 `b37d2b0b`、`5ad519eb`）：**Claude Code 专属固定代理、一键防泄露体检与出口 IP 锁定熔断**（`cp_mxbuxzmi3aa627`），并顺手修复群聊附件 E2E 首屏历史消息竞态：
   - 后端（`packages/server/src/claude-egress/`、`routes/claude-egress.ts`）：加密配置与解析、零依赖本机 HTTP→SOCKS5 远程解析转换桥（随机本机鉴权与强制 IPv4）、登录/检测/模型/对话四处入口统一熔断拦截、进程级时区语言对齐、可取消并发排队、只读出口 IP 体检与历史记录；
   - 前端（`ClaudeEgressSection.tsx`、`ClaudeEgressProbeCard.tsx`、`claude-egress-api.ts`）：Claude Code 卡片内嵌快捷粘贴配置、防护开关、一键体检卡（含隐藏 IP 联动打码与历史记录）及 WS 实时同步；
   - 本地 Node 24 隔离全量验收（typecheck、web 构建、前端 37/37 单测、服务端全量 2,376 通过 / 0 失败 / 11 跳过、3 张真实浏览器截图）与同提交 [CI](https://github.com/MyMiMang/pi-assistant/actions/runs/47686664632)（6/6 含 `jscpd` 与完整 E2E）、[Secrets](https://github.com/MyMiMang/pi-assistant/actions/runs/47686664613)、[五平台构建与安装冒烟](https://github.com/MyMiMang/pi-assistant/actions/runs/47693417753) 全部全绿；13 项公开资产、6 项更新签名、Linux x64/arm64 SHA256 与公开 `latest.json` 已核验。真实商业住宅代理与最新版 Claude CLI 实机核验待升级实测，未触碰用户运行中 App。
