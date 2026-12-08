@@ -217,3 +217,73 @@ test("HTTP：委派列表、取消与续跑", async () => {
 	assert.equal(ok.status, 200);
 	assert.equal(phase(r2.id), "running");
 });
+
+test("等待用户：tick 巡检与重启恢复都不得误结算", async () => {
+	const a = agent(), b = agent();
+	const r = pending(a, b);
+	R.markReceiptStarted(r.id);
+	R.markDelegationWaitingUser(b.cid, "等待用户确认方案卡");
+	assert.equal(phase(r.id), "waiting_user");
+	R.setReceiptTargetBusyCheck(() => false);
+	db.prepare("UPDATE agent_receipts SET started_at=?,last_activity_at=? WHERE id=?").run(now() - 120000, now() - 120000, r.id);
+	await R.tickAgentReceipts(now());
+	const afterTick = R.getAgentReceipt(r.id)!;
+	assert.equal(afterTick.phase, "waiting_user", "巡检不得把等用户确认误判完成");
+	assert.equal(afterTick.status, "pending");
+	await R.resumeAgentReceipts();
+	const afterResume = R.getAgentReceipt(r.id)!;
+	assert.equal(afterResume.phase, "waiting_user", "重启恢复不得把等用户确认误判中断");
+	assert.equal(afterResume.status, "pending");
+	assert.equal(afterResume.outcome, null);
+	R.setReceiptTargetBusyCheck(() => true);
+});
+
+test("失败收口：fireAgentReceipt 没给失败分类时自动补齐", () => {
+	const a = agent(), b = agent();
+	const r = pending(a, b);
+	R.markReceiptStarted(r.id);
+	R.fireAgentReceipt(r.id, "error", "429 rate limit");
+	const cur = R.getAgentReceipt(r.id)!;
+	assert.equal(cur.phase, "failed");
+	assert.equal(cur.status, "fired");
+	assert.equal(cur.failure_class, "rate_limit");
+	assert.match(cur.error ?? "", /429/);
+	assert.ok(R.receiptPrompt(cur).includes("失败分类：rate_limit"));
+});
+
+test("内置工具：超限或非法状态时不往目标对话插脏消息", async () => {
+	const caller = agent(), target = agent("目标助理B");
+	const tools = fakePi(caller);
+	const m = insertMessage({ agentId: target.id, conversationId: target.cid, role: "user", content: "派单" });
+	const r = R.registerAgentReceipt({ agentId: caller.id, conversationId: caller.cid }, target.id, target.cid, m.id);
+	R.markReceiptStarted(r.id);
+	R.onReceiptTargetError(target.id, target.cid, new Error("network timeout"));
+	const count = () => (db.prepare("SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?").get(target.cid) as { n: number }).n;
+	const before = count();
+	db.prepare("UPDATE agent_receipts SET phase='failed',retry_count=max_retries WHERE id=?").run(r.id);
+	const overLimit = await tools.get("agent_delegation_message")!.execute("t1", { delegationId: r.id, text: "再来一次", mode: "resume" });
+	assert.match(String(overLimit.content[0]?.text), /上限/);
+	assert.equal(count(), before, "超限续跑零脏消息");
+	assert.equal(phase(r.id), "failed");
+	db.prepare("UPDATE agent_receipts SET phase='cancelled',retry_count=0 WHERE id=?").run(r.id);
+	const illegal = await tools.get("agent_delegation_message")!.execute("t2", { delegationId: r.id, text: "打回返工", mode: "rework" });
+	assert.match(String(illegal.content[0]?.text), /不能/);
+	assert.equal(count(), before, "非法状态返工零脏消息");
+	const resumeIllegal = await tools.get("agent_delegation_message")!.execute("t3", { delegationId: r.id, text: "续跑", mode: "resume" });
+	assert.match(String(resumeIllegal.content[0]?.text), /不能/);
+	assert.equal(count(), before, "已取消不可续跑且零脏消息");
+});
+
+test("回执摘要：跳过前置归档记录，保留末尾真正结论", () => {
+	const a = agent(), b = agent();
+	const r = pending(a, b);
+	R.markReceiptStarted(r.id);
+	const noise = ["[Archived tool records: read(...)]", "调用参数原文：#0123456789", "调用参数原文：#abcdef0123", "- bash(...) -> ok (15000字)", "y".repeat(6000)].join("\n");
+	insertMessage({ agentId: b.id, conversationId: b.cid, role: "assistant", status: "done", content: `${noise}\n最终结论：全量测试 37 项全过，无回归，可以合并。` });
+	R.fireAgentReceipt(r.id, "done");
+	const summary = R.getAgentReceipt(r.id)!.summary ?? "";
+	assert.ok(summary.includes("最终结论"), "摘要必须保留末尾结论");
+	assert.ok(!summary.includes("[Archived tool records"), "摘要不得包含归档记录行");
+	assert.ok(!summary.includes("调用参数原文"), "摘要不得包含调用参数索引行");
+	assert.ok(summary.length <= 2000);
+});

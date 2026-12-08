@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { db } from "../db.ts";
 import { insertMessage } from "../messages.ts";
 import { currentConversation, getConversation } from "../conversations.ts";
-import { cancelAgentReceipt, getAgentReceipt, observeReceiptSend, registerAgentReceipt, reopenDelegation, type AgentReceipt } from "../agent-receipts.ts";
+import { assertCanReopenDelegation, cancelAgentReceipt, getAgentReceipt, observeReceiptSend, registerAgentReceipt, reopenDelegation, touchDelegationActivity, type AgentReceipt } from "../agent-receipts.ts";
 import { validateReceipt } from "../routes/agent-receipts.ts";
 import { runtime } from "./agent-runtime.ts";
 
@@ -24,11 +24,9 @@ function resolveTarget(ref: string) {
 }
 
 /** 向目标对话发一条指令并挂上委派回执，返回回执。 */
-function dispatch(input: { callerAgentId: string; callerConvId: string; targetAgentId: string; targetConvId: string; task: string; receipt?: { title?: string; doneCriteria?: string; correlationId?: string }; receiptId?: string }) {
+function dispatch(input: { callerAgentId: string; callerConvId: string; targetAgentId: string; targetConvId: string; task: string; receipt?: { title?: string; doneCriteria?: string; correlationId?: string } }) {
 	const message = insertMessage({ agentId: input.targetAgentId, conversationId: input.targetConvId, role: "user", content: input.task });
-	const receipt = input.receiptId
-		? reopenDelegation(input.receiptId, "resume", message.id)
-		: registerAgentReceipt({ agentId: input.callerAgentId, conversationId: input.callerConvId, correlationId: input.receipt?.correlationId }, input.targetAgentId, input.targetConvId, message.id, input.receipt);
+	const receipt = registerAgentReceipt({ agentId: input.callerAgentId, conversationId: input.callerConvId, correlationId: input.receipt?.correlationId }, input.targetAgentId, input.targetConvId, message.id, input.receipt);
 	const r = runtime(input.targetAgentId, input.targetConvId);
 	observeReceiptSend(receipt.id, r.send(input.task, [], { messageId: message.id, delegated: true }));
 	return receipt;
@@ -130,9 +128,13 @@ export function delegationTools(agentId: string, conversationId: string | null) 
 					if (mode === "steer") {
 						if (!["queued", "running", "waiting_user", "stalled"].includes(r.phase)) throw new Error(`当前状态（${r.phase}）不能补充要求；返工用 rework，续跑用 resume`);
 						const m = insertMessage({ agentId: r.target_agent_id, conversationId: r.target_conversation_id, role: "user", content: p.text });
-						runtime(r.target_agent_id, r.target_conversation_id).send(p.text, [], { messageId: m.id, delegated: true });
+						// 补充要求后刷新活动时间：卡住的单回到进行中，不被巡检误判完工。
+						runtime(r.target_agent_id, r.target_conversation_id).send(p.text, [], { messageId: m.id, delegated: true }).catch(() => {});
+						touchDelegationActivity(r.target_conversation_id);
 						return text(`已把补充要求插进对方当前任务（委派 ${r.id}，状态 ${r.phase}）。`);
 					}
+					// 先校验再插消息：超限或状态不合法时不在目标对话里留下脏消息。
+					assertCanReopenDelegation(r, mode === "rework" ? "rework" : "resume");
 					const m = insertMessage({ agentId: r.target_agent_id, conversationId: r.target_conversation_id, role: "user", content: p.text });
 					reopenDelegation(r.id, mode === "rework" ? "rework" : "resume", m.id);
 					observeReceiptSend(r.id, runtime(r.target_agent_id, r.target_conversation_id).send(p.text, [], { messageId: m.id, delegated: true }));

@@ -152,10 +152,19 @@ export function hasPendingConversationWork(cid: string) {
 	return false;
 }
 
+/** 归档工具记录行：整行丢弃，避免把真正的结论挤出摘要。 */
+const ARCHIVED_LINE = /^\s*(\[Archived tool records?:[^\]]*\]|调用参数原文：.*|-\s.*->\s(ok|error)\b.*)$/;
+/** 取正文里最后 2000 字作为摘要；先剔掉归档记录，保证末尾结论不被前段长文本截掉。 */
+function digest(raw: string) {
+	const kept = raw.split("\n").filter(l => !ARCHIVED_LINE.test(l)).join("\n").trim();
+	const body = kept || raw.trim();
+	return body.length > 2000 ? body.slice(-2000) : body;
+}
+
 function result(r: AgentReceipt) {
 	const where = "conversation_id=? AND rowid>(SELECT rowid FROM messages WHERE id=?) AND task_id IS NULL AND subagent_id IS NULL";
 	type Output = { role: string; status: string; content: string; meta: string };
-	const latest = (filter: string) => db.prepare(`SELECT role,status,SUBSTR(content,1,2000) AS content,meta FROM messages WHERE ${where} AND (${filter}) ORDER BY rowid DESC LIMIT 1`).get(r.target_conversation_id,r.source_message_id) as Output | undefined;
+	const latest = (filter: string) => db.prepare(`SELECT role,status,content,meta FROM messages WHERE ${where} AND (${filter}) ORDER BY rowid DESC LIMIT 1`).get(r.target_conversation_id,r.source_message_id) as Output | undefined;
 	const answer = latest("role='assistant' AND status='done'");
 	const terminal = latest("(role IN ('assistant','system') AND status='error') OR (role='assistant' AND status='done')");
 	const partial = latest("role='assistant'");
@@ -169,7 +178,7 @@ function result(r: AgentReceipt) {
 	}
 	return {
 		outcome: error !== null ? "error" : "done",
-		summary: ((error !== null ? partial?.content || answer?.content : answer?.content) || "（对方未输出最终正文回复）").slice(0,2000),
+		summary: digest((error !== null ? partial?.content || answer?.content : answer?.content) || "") || "（对方未输出最终正文回复）",
 		error: error?.slice(0,500) ?? null,
 	};
 }
@@ -232,8 +241,11 @@ export function fireAgentReceipt(id: string, outcome?: string, error?: string, p
 	const res = result(r);
 	const final = outcome ?? res.outcome;
 	const next = phase ?? phaseFromOutcome(final);
-	const n = db.prepare("UPDATE agent_receipts SET status='fired',outcome=?,summary=?,error=?,phase=?,delivery_status='pending',next_delivery_at=?,updated_at=? WHERE id=? AND status='pending'")
-		.run(final,res.summary,(error ?? res.error ?? (final === "error" ? "目标消息未能开始执行" : null))?.slice(0,500) ?? null,canTransitionDelegation(r.phase, next) ? next : r.phase,now(),now(),id).changes;
+	const finalError = (error ?? res.error ?? (final === "error" ? "目标消息未能开始执行" : null))?.slice(0, 500) ?? null;
+	// 失败收口必须带失败分类：调用方续跑/返工与回执建议都靠它判断。
+	const failureClass = next === "failed" && !r.failure_class ? classifyDelegationError(finalError).failureClass : r.failure_class;
+	const n = db.prepare("UPDATE agent_receipts SET status='fired',outcome=?,summary=?,error=?,failure_class=?,phase=?,delivery_status='pending',next_delivery_at=?,updated_at=? WHERE id=? AND status='pending'")
+		.run(final,res.summary,finalError,failureClass,canTransitionDelegation(r.phase, next) ? next : r.phase,now(),now(),id).changes;
 	if (n) {
 		changed(id);
 		void deliverReceipt(id);
@@ -313,7 +325,8 @@ export async function tickAgentReceipts(at = now()) {
 			`已超过 ${Math.round(DEFAULT_STALL_MS / 60000)} 分钟没有任何活动。可先用 agent_delegation_status 看现场，再决定补充要求、续跑或取消；恢复活动会自动回到进行中。`,
 		].join("\n"));
 	}
-	for (const r of db.prepare("SELECT * FROM agent_receipts WHERE status='pending'").all() as unknown as AgentReceipt[]) {
+	// 兜底结算跳过 waiting_user：目标停在等用户确认，不能被巡检误判完成。
+	for (const r of db.prepare("SELECT * FROM agent_receipts WHERE status='pending' AND phase!='waiting_user'").all() as unknown as AgentReceipt[]) {
 		if (at - (r.started_at ?? r.created_at) <= (r.started_at === null ? 60000 : 5000)) continue;
 		if (!busy(r.target_agent_id,r.target_conversation_id) && !hasPendingConversationWork(r.target_conversation_id)) fireAgentReceipt(r.id);
 	}
@@ -322,7 +335,8 @@ export async function tickAgentReceipts(at = now()) {
 
 export async function resumeAgentReceipts() {
 	db.prepare("UPDATE agent_receipts SET next_delivery_at=? WHERE status='fired' AND delivery_status='pending'").run(now());
-	for (const r of db.prepare("SELECT * FROM agent_receipts WHERE status='pending'").all() as unknown as AgentReceipt[]) {
+	// 重启恢复同样跳过 waiting_user：等用户确认的单不是中断。
+	for (const r of db.prepare("SELECT * FROM agent_receipts WHERE status='pending' AND phase!='waiting_user'").all() as unknown as AgentReceipt[]) {
 		if (!busy(r.target_agent_id,r.target_conversation_id) && !hasPendingConversationWork(r.target_conversation_id)) {
 			db.prepare("UPDATE agent_receipts SET failure_class='tool_or_runtime' WHERE id=?").run(r.id);
 			fireAgentReceipt(r.id,"interrupted","服务重启，目标对话未恢复执行","interrupted");
@@ -339,13 +353,18 @@ export function startReceiptScheduler() {
 }
 
 /** 返工 / 续跑：把终态或卡住的委派重新挂回 running，并换一条新的触发消息。 */
-export function reopenDelegation(id: string, mode: "resume" | "rework", sourceMessageId: string, note?: string) {
-	const r = getAgentReceipt(id);
-	if (!r) throw new Error("委派不存在");
+/** 续跑 / 返工的前置校验：内置工具、HTTP 接口与 reopenDelegation 共用，先校验再插消息，避免留下脏消息。 */
+export function assertCanReopenDelegation(r: AgentReceipt, mode: "resume" | "rework") {
 	if (mode === "resume") {
 		if (!["failed", "interrupted", "stalled"].includes(r.phase)) throw new Error(`当前状态（${r.phase}）不能续跑；只能续跑失败、中断或卡住的委派`);
 		if (r.retry_count >= r.max_retries) throw new Error(`续跑次数已达上限（${r.max_retries} 次），请纠正问题后重新派单`);
 	} else if (r.phase !== "completed") throw new Error(`当前状态（${r.phase}）不能返工；只有已完成的委派可以返工`);
+}
+
+export function reopenDelegation(id: string, mode: "resume" | "rework", sourceMessageId: string, note?: string) {
+	const r = getAgentReceipt(id);
+	if (!r) throw new Error("委派不存在");
+	assertCanReopenDelegation(r, mode);
 	const t = now();
 	db.prepare("UPDATE agent_receipts SET status='pending',phase='running',delivery_status=NULL,outcome=NULL,summary=NULL,error=NULL,failure_class=NULL,stalled_notified_at=NULL,waiting_reason=NULL,source_message_id=?,last_activity_at=?,started_at=?,retry_count=?,updated_at=?,next_delivery_at=NULL WHERE id=?")
 		.run(sourceMessageId, t, t, mode === "resume" ? r.retry_count + 1 : r.retry_count, t, id);

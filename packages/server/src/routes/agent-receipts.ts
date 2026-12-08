@@ -3,7 +3,7 @@ import type { Hono } from "hono";
 import { db } from "../db.ts";
 import { roomHooks } from "../agent-runtime/room-hooks.ts";
 import { currentConversation, getConversation } from "../conversations.ts";
-import { cancelAgentReceipt, getAgentReceipt, observeReceiptSend, reopenDelegation, type AgentReceipt } from "../agent-receipts.ts";
+import { assertCanReopenDelegation, cancelAgentReceipt, getAgentReceipt, observeReceiptSend, reopenDelegation, type AgentReceipt } from "../agent-receipts.ts";
 import { insertMessage } from "../messages.ts";
 import { runtime } from "../agent-runtime/agent-runtime.ts";
 export function validateReceipt(input: unknown, targetAgent: string, targetConv: string) {
@@ -86,8 +86,13 @@ export function mountAgentReceiptRoutes(app: Hono<Env>) {
 	app.post("/api/delegations/:id/resume", async c => {
 		const r = row(c.req.param("id"));
 		if (!r) return c.json({ error: "not_found" }, 404);
-		if (!["failed","interrupted","stalled"].includes(r.phase)) return c.json({ error: `当前状态是 ${r.phase}，只有失败、中断或疑似卡住的委派可以续跑` }, 400);
-		if (r.retry_count >= r.max_retries) return c.json({ error: `这条委派已续跑 ${r.retry_count} 次，超过上限 ${r.max_retries}；请改用返工或新派一单` }, 409);
+		// 先校验再插消息：不合法就不在目标对话里留下脏消息。
+		try {
+			assertCanReopenDelegation(r, "resume");
+		} catch (e) {
+			const message = (e as Error).message;
+			return c.json({ error: message }, message.includes("上限") ? 409 : 400);
+		}
 		const body = c.req.header("content-type")?.includes("json") ? await c.req.json().catch(() => ({})) as { note?: string } : {};
 		const text = body.note?.trim() || "继续把这件事做完，并说明这次的关键结论。";
 		const m = insertMessage({ agentId: r.target_agent_id, conversationId: r.target_conversation_id, role: "user", content: text });
