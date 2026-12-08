@@ -40,6 +40,8 @@ import { db, uid } from "../db.ts";
 import { deliverFromWorkspace, fileInfo, insideWorkspace, workspaceOf } from "../files.ts";
 import { insertMessage, roomOfConversation } from "../messages.ts";
 import { localBashOperations } from "../pi-adapter/index.ts";
+import { delegationTools } from "./delegation-tools.ts";
+import { markDelegationWaitingUser, touchDelegationActivity } from "../agent-receipts.ts";
 import { workingContextExtension } from "../pi-adapter/working-context-extension.ts";
 import { boundedCompaction } from "../pi-adapter/compaction-fallback.ts";
 import { compactionEffects } from "./compaction-effects.ts";
@@ -92,6 +94,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	const exts = [
 		{ name: "pia-themes", factory: themeTools(agentId) },
 		{ name: "working-context", factory: workingContextExtension },
+		...(conversationId && !taskId && !opts.subagentId && opts.actor !== "group" ? [{ name: "pia-delegation", factory: delegationTools(agentId, conversationId) as unknown as never }] : []),
 		{ name: "turn-context", factory: turnContextExtension([
 			() => roomHooks?.projectContext(agentId, conversationId) || chatProjectContext(conversationId),
 			async prompt => {
@@ -107,7 +110,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 				workspace,
 				guard: guardContext("host"),
 				// 电脑工具（sandbox 目标）和浏览器工具由各自的扩展把关（提交/付款/发送/上传才审批）
-				trusted: (n) => trustedComputerTool("sandbox")(n) || isBrowserTool(n) || isHostTool(n) || isEmailTool(n) || n === "wechat_open" || n === "room_assign" || n === "room_propose_member" || n === "propose_room" || n === "work_create" || n === "work_submit" || n === "work_verify" || n === "work_list" || n === "work_update" || n === "work_report" || n === "work_ask_user" || n === "room_plan" || n === "room_project_start" || n === "room_project_done" || n === "room_checkpoint" || n === "room_project_replan" || n === "room_project_resume" || n === "chat_plan" || n === "chat_project_start" || n === "chat_stage_done" || n === "chat_project_done" || n === "chat_project_close" || n === "ask_colleague" || n === "answer_colleague" || n === "report_upstream" || n === "work_rework",
+				trusted: (n) => trustedComputerTool("sandbox")(n) || isBrowserTool(n) || isHostTool(n) || isEmailTool(n) || n === "wechat_open" || n === "room_assign" || n === "room_propose_member" || n === "propose_room" || n === "work_create" || n === "work_submit" || n === "work_verify" || n === "work_list" || n === "work_update" || n === "work_report" || n === "work_ask_user" || n === "room_plan" || n === "room_project_start" || n === "room_project_done" || n === "room_checkpoint" || n === "room_project_replan" || n === "room_project_resume" || n === "chat_plan" || n === "chat_project_start" || n === "chat_stage_done" || n === "chat_project_done" || n === "chat_project_close" || n === "ask_colleague" || n === "answer_colleague" || n === "report_upstream" || n === "work_rework" || n === "agent_delegate" || n === "agent_delegation_status" || n === "agent_delegation_message" || n === "agent_delegation_cancel",
 				request: async (r) => {
 					const res = await requests.approval(agentId, taskId, r.toolName, r.input, r.summary, r.risk, conversationId);
 					return { approved: !!res.approved, note: res.note };
@@ -125,7 +128,11 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 					insertMessage({ agentId, conversationId, role: "assistant", content: caption ?? "", subagentId: toRoom ? null : opts.subagentId, meta: { attachments: [fileInfo(f)], fromTask: taskId, ...(toRoom ? { fromHelper: opts.subagentId } : {}) } });
 					return { fileId: f.id, name: f.name };
 				},
-				ask: async (question, options, allowFreeText) => (await requests.question(agentId, taskId, question, options, allowFreeText, conversationId)).answer ?? "",
+				ask: async (question, options, allowFreeText) => {
+					if (conversationId && !taskId) markDelegationWaitingUser(conversationId, "等待用户回答或确认");
+					try { return (await requests.question(agentId, taskId, question, options, allowFreeText, conversationId)).answer ?? ""; }
+					finally { if (conversationId && !taskId) touchDelegationActivity(conversationId); }
+				},
 				subagents: opts.allowSpawn ? {
 					spawn: async (input) => {
 						const a = getAgent(agentId)!;

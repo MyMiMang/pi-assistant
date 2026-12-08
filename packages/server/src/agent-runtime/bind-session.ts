@@ -8,6 +8,7 @@ import { type AgentSession, subscribeSession } from "../pi-adapter/index.ts";
 import { fastMetaOf, type FastTracker } from "../pi-adapter/fast-mode.ts";
 import { nativeAcpMessages } from "./native-acp-messages.ts";
 import { isManagedCompaction, resetManagedCompaction } from "../pi-adapter/compaction-fallback.ts";
+import { touchDelegationActivity } from "../agent-receipts.ts";
 
 /** 把一个 Pi 会话的事件落盘并广播。 */
 export function bindSession(session: AgentSession, agentId: string, conversationId: string | null, taskId: string | null, onSettled: (aborted: boolean) => void, subagentId?: string, pendingUserEntries?: string[], fastTracker?: FastTracker, allowEmpty?: () => boolean) {
@@ -79,6 +80,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			}
 			case "text_delta":
+				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
 				if (nativeMode && (!cur || cur.sealed)) startFragment();
 				if (!cur) break;
 				cur.text += e.delta;
@@ -100,6 +102,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				}
 				break;
 			case "native_tool": {
+				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
 				nativeMode = true;
 				runVisible = true;
 				// 只在新步骤出现时封存正文；同一步更新不切片，不造额外分组 / 偏移。

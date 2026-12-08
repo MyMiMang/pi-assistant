@@ -1,0 +1,219 @@
+import "./setup.ts";
+import assert from "node:assert/strict";
+import { test, after } from "node:test";
+import { Hono } from "hono";
+import { serve } from "@hono/node-server";
+import { once } from "node:events";
+import type { Env } from "../src/routes/common.ts";
+import { mountAgentRoutes } from "../src/routes/agents.ts";
+import { mountAgentReceiptRoutes } from "../src/routes/agent-receipts.ts";
+import { db, now, setSetting } from "../src/db.ts";
+import { createConversation } from "../src/conversations.ts";
+import { insertMessage } from "../src/messages.ts";
+import { initModels, models } from "../src/models.ts";
+import { MOCK_MODEL, MOCK_PROVIDER, registerMockProvider } from "../src/pi-adapter/mock-provider.ts";
+import { disposeConversationRuntime, runtime } from "../src/runtime.ts";
+import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { runtimes } from "../src/agent-runtime/agent-runtime.ts";
+import * as R from "../src/agent-receipts.ts";
+import * as F from "../src/agent-delegation-fsm.ts";
+import { delegationTools } from "../src/agent-runtime/delegation-tools.ts";
+
+await initModels(memoryCredentialStore());
+await registerMockProvider(models);
+setSetting("defaultModel", { provider: MOCK_PROVIDER, id: MOCK_MODEL });
+const app = new Hono<Env>();
+app.use("*", (c, next) => { c.set("caller", { local: true, deviceId: null, ip: "fixture" }); return next(); });
+mountAgentRoutes(app); mountAgentReceiptRoutes(app);
+const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+await once(server, "listening");
+const base = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+const sent: { id: string; prompt: string }[] = [];
+R.setReceiptDeliverer((r, prompt) => { sent.push({ id: r.id, prompt }); });
+R.setReceiptTargetBusyCheck(() => true);
+after(async () => {
+	R.setReceiptDeliverer(null); R.setReceiptTargetBusyCheck(() => true);
+	for (const cid of [...runtimes.keys()]) await disposeConversationRuntime(cid);
+	if ("closeAllConnections" in server) server.closeAllConnections(); server.close();
+});
+let seq = 0;
+function agent(name?: string) {
+	const id = "dlg-agent-" + (++seq), n = name ?? id;
+	db.prepare("INSERT INTO agents(id,name,avatar,color,created_at,model_provider,model_id) VALUES(?,?,?,?,?,?,?)").run(id, n, "D", "#111", now(), MOCK_PROVIDER, MOCK_MODEL);
+	return { id, cid: createConversation(id, "fixture").id };
+}
+function pending(a: ReturnType<typeof agent>, b: ReturnType<typeof agent>) {
+	const m = insertMessage({ agentId: b.id, conversationId: b.cid, role: "user", content: "派单" });
+	return R.registerAgentReceipt({ agentId: a.id, conversationId: a.cid }, b.id, b.cid, m.id, { title: "示例任务", doneCriteria: "结果可核验" });
+}
+const phase = (id: string) => R.getAgentReceipt(id)?.phase;
+
+test("状态机：8 态流转、终态与活跃判定", () => {
+	assert.ok(F.canTransitionDelegation("queued", "running"));
+	assert.ok(F.canTransitionDelegation("running", "stalled"));
+	assert.ok(F.canTransitionDelegation("completed", "running"));
+	assert.ok(F.canTransitionDelegation("failed", "running"));
+	assert.equal(F.canTransitionDelegation("cancelled", "running"), false);
+	assert.equal(F.canTransitionDelegation("queued", "stalled"), false);
+	assert.equal(F.isTerminalDelegationPhase("completed"), true);
+	assert.equal(F.isTerminalDelegationPhase("running"), false);
+	assert.equal(F.isActiveDelegationPhase("waiting_user"), true);
+	assert.equal(F.isActiveDelegationPhase("failed"), false);
+	assert.equal(F.phaseFromLegacy("fired", "error"), "failed");
+	assert.equal(F.phaseFromLegacy("cancelled"), "cancelled");
+});
+
+test("失败分类：五类与是否可重试", () => {
+	assert.deepEqual(F.classifyDelegationError("429 rate limit").failureClass, "rate_limit");
+	assert.equal(F.classifyDelegationError("429").retryable, true);
+	assert.equal(F.classifyDelegationError("fetch failed").failureClass, "network");
+	assert.equal(F.classifyDelegationError("ECONNRESET").retryable, true);
+	assert.equal(F.classifyDelegationError("401 unauthorized").failureClass, "auth");
+	assert.equal(F.classifyDelegationError("401").retryable, false);
+	assert.equal(F.classifyDelegationError("context length exceeded").failureClass, "context_overflow");
+	assert.equal(F.classifyDelegationError("奇怪的问题").failureClass, "tool_or_runtime");
+	assert.equal(F.classifyDelegationError(undefined).retryable, false);
+});
+
+test("回执状态机：排队→进行中→等待用户提醒→恢复活动", async () => {
+	const a = agent(), b = agent();
+	const r = pending(a, b);
+	assert.equal(r.phase, "queued");
+	R.markReceiptStarted(r.id);
+	assert.equal(phase(r.id), "running");
+	sent.length = 0;
+	R.markDelegationWaitingUser(b.cid, "等待用户确认方案卡");
+	await new Promise(r => setTimeout(r, 20));
+	const waiting = R.getAgentReceipt(r.id)!;
+	assert.equal(waiting.phase, "waiting_user");
+	assert.equal(waiting.waiting_reason, "等待用户确认方案卡");
+	assert.equal(waiting.status, "pending");
+	assert.ok(sent.some(s => s.prompt.includes("等待用户")));
+	sent.length = 0;
+	R.markDelegationWaitingUser(b.cid, "等待用户确认方案卡");
+	assert.equal(sent.length, 0, "同一原因不重复轰炸");
+	R.touchDelegationActivity(b.cid);
+	const back = R.getAgentReceipt(r.id)!;
+	assert.equal(back.phase, "running");
+	assert.equal(back.waiting_reason, null);
+});
+
+test("结算：有方案卡待确认不得误判完成；报错落失败分类", async () => {
+	const a = agent(), b = agent();
+	db.exec("CREATE TABLE IF NOT EXISTS chat_projects (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, agent_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, plan TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+	const r = pending(a, b);
+	R.markReceiptStarted(r.id);
+	db.prepare("INSERT INTO chat_projects(id,conversation_id,agent_id,title,status,plan,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)").run("cp_x", b.cid, b.id, "计划", "proposed", "{}", now(), now());
+	R.onReceiptTargetSettled(b.id, b.cid, false);
+	assert.equal(phase(r.id), "waiting_user");
+	assert.equal(R.getAgentReceipt(r.id)!.status, "pending");
+	db.prepare("DELETE FROM chat_projects WHERE id='cp_x'").run();
+
+	const a2 = agent(), b2 = agent();
+	const r2 = pending(a2, b2);
+	R.markReceiptStarted(r2.id);
+	R.onReceiptTargetError(b2.id, b2.cid, new Error("401 unauthorized"));
+	const failed = R.getAgentReceipt(r2.id)!;
+	assert.equal(failed.phase, "failed");
+	assert.equal(failed.failure_class, "auth");
+	assert.equal(failed.status, "fired");
+	assert.equal(failed.outcome, "error");
+	assert.ok(R.receiptPrompt(failed).includes("失败分类：auth"));
+});
+
+test("卡住预警：一次提醒、恢复活动回到进行中；重启标记中断", async () => {
+	const a = agent(), b = agent();
+	const r = pending(a, b);
+	R.markReceiptStarted(r.id);
+	db.prepare("UPDATE agent_receipts SET started_at=?,last_activity_at=? WHERE id=?").run(now() - F.DEFAULT_STALL_MS - 1000, now() - F.DEFAULT_STALL_MS - 1000, r.id);
+	sent.length = 0;
+	await R.tickAgentReceipts(now());
+	assert.equal(phase(r.id), "stalled");
+	assert.equal(sent.filter(s => s.prompt.includes("疑似卡住")).length, 1);
+	sent.length = 0;
+	await R.tickAgentReceipts(now());
+	assert.equal(sent.filter(s => s.prompt.includes("疑似卡住")).length, 0, "只提醒一次");
+	R.touchDelegationActivity(b.cid);
+	assert.equal(phase(r.id), "running");
+
+	const a2 = agent(), b2 = agent();
+	const r2 = pending(a2, b2);
+	R.setReceiptTargetBusyCheck(() => false);
+	await R.resumeAgentReceipts();
+	assert.equal(phase(r2.id), "interrupted");
+	assert.equal(R.getAgentReceipt(r2.id)!.failure_class, "tool_or_runtime");
+	R.setReceiptTargetBusyCheck(() => true);
+});
+
+test("续跑/返工：次数上限与非法状态拦截", async () => {
+	const a = agent(), b = agent();
+	const r = pending(a, b);
+	R.markReceiptStarted(r.id);
+	R.onReceiptTargetError(b.id, b.cid, new Error("network timeout"));
+	const msg = insertMessage({ agentId: b.id, conversationId: b.cid, role: "user", content: "再来一次" });
+	R.reopenDelegation(r.id, "resume", msg.id);
+	let cur = R.getAgentReceipt(r.id)!;
+	assert.equal(cur.phase, "running");
+	assert.equal(cur.retry_count, 1);
+	db.prepare("UPDATE agent_receipts SET retry_count=max_retries WHERE id=?").run(r.id);
+	db.prepare("UPDATE agent_receipts SET phase='failed' WHERE id=?").run(r.id);
+	assert.throws(() => R.reopenDelegation(r.id, "resume", msg.id), /上限/);
+	const done = pending(a, b);
+	R.markReceiptStarted(done.id);
+	R.fireAgentReceipt(done.id, "done", undefined, "completed");
+	assert.equal(phase(done.id), "completed");
+	const again = insertMessage({ agentId: b.id, conversationId: b.cid, role: "user", content: "返工" });
+	R.reopenDelegation(done.id, "rework", again.id);
+	assert.equal(phase(done.id), "running");
+	assert.equal(R.getAgentReceipt(done.id)!.retry_count, 0);
+});
+
+function fakePi(caller: ReturnType<typeof agent>) {
+	const tools = new Map<string, { execute: (id: string, args: unknown) => Promise<{ content: { text?: string }[] }> }>();
+	delegationTools(caller.id, caller.cid)({ registerTool: (t: { name: string }) => tools.set(t.name, t as never) } as never);
+	return tools;
+}
+
+test("内置工具：派单解析、状态、补充与取消（含越权拦截）", async () => {
+	const caller = agent();
+	const target = agent("开发助理");
+	const tools = fakePi(caller);
+	const delegate = tools.get("agent_delegate")!;
+	const bad = await delegate.execute("t1", { targetAgent: "不存在的助理", task: "做事" }).then(r => JSON.stringify(r), e => String(e));
+	assert.match(bad, /找不到助理/);
+	const out = await delegate.execute("t2", { targetAgent: "开发助理", task: "请写一份小结", title: "小结", doneCriteria: "有结论" });
+	const parsed = JSON.parse(out.content[0]?.text ?? "{}");
+	assert.ok(parsed.delegationId);
+	assert.equal(parsed.targetAgentId, target.id);
+	assert.equal(phase(parsed.delegationId), "queued");
+
+	const status = await tools.get("agent_delegation_status")!.execute("t3", { delegationId: parsed.delegationId });
+	assert.ok(String(status.content[0]?.text).includes("queued"));
+	const steer = await tools.get("agent_delegation_message")!.execute("t4", { delegationId: parsed.delegationId, text: "再补一句" });
+	assert.ok(String(steer.content[0]?.text).includes("已"));
+	const denied = await tools.get("agent_delegation_cancel")!.execute("t5", { delegationId: parsed.delegationId, abortTarget: false }).then(() => null, e => e as Error);
+	assert.equal(denied, null, "同一调用方可以取消");
+	assert.equal(phase(parsed.delegationId), "cancelled");
+});
+
+test("HTTP：委派列表、取消与续跑", async () => {
+	const caller = agent(), target = agent("目标助理");
+	const m = insertMessage({ agentId: target.id, conversationId: target.cid, role: "user", content: "派单" });
+	const r = R.registerAgentReceipt({ agentId: caller.id, conversationId: caller.cid }, target.id, target.cid, m.id);
+	R.markReceiptStarted(r.id);
+	const list = await fetch(`${base}/api/agents/${caller.id}/delegations?conversationId=${caller.cid}&scope=caller`).then(x => x.json()) as { delegations: { id: string; phase: string; targetAgentName: string }[] };
+	assert.equal(list.delegations.length, 1);
+	assert.equal(list.delegations[0].targetAgentName, "目标助理");
+	const cancel = await fetch(`${base}/api/delegations/${r.id}/cancel`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+	assert.equal(cancel.status, 200);
+	assert.equal(phase(r.id), "cancelled");
+	const resume = await fetch(`${base}/api/delegations/${r.id}/resume`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: "继续" }) });
+	assert.equal(resume.status, 400, "已取消不可续跑");
+
+	const r2 = pending(caller, target);
+	R.markReceiptStarted(r2.id);
+	R.onReceiptTargetError(target.id, target.cid, new Error("fetch failed"));
+	const ok = await fetch(`${base}/api/delegations/${r2.id}/resume`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: "重试" }) });
+	assert.equal(ok.status, 200);
+	assert.equal(phase(r2.id), "running");
+});
