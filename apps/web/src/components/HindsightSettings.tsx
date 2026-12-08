@@ -184,8 +184,10 @@ export function HindsightSettings() {
 	};
 	const clearModelTest = () => {
 		testSeqRef.current++;
+		setTesting(false);
 		setSteps(null);
 		setSpeed(null);
+		setMsg(null);
 	};
 	const test = async () => {
 		const seq = ++testSeqRef.current;

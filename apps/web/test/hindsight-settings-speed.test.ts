@@ -91,6 +91,8 @@ test("HindsightSettings 真实无头浏览器：测速快慢提示、切换模�
 		healthLevel: "slow" as "ok" | "slow" | "failing",
 		healthSummary: "反思最近超时 2 次，核心召回正常",
 		speedMode: "fast" as "fast" | "moderate" | "slow" | "null",
+		holdTest: false,
+		releaseTests: [] as Array<() => void>,
 	};
 
 	const models = [
@@ -139,7 +141,7 @@ test("HindsightSettings 真实无头浏览器：测速快慢提示、切换模�
 		null: null,
 	};
 
-	const server = createServer((req, res) => {
+	const server = createServer(async (req, res) => {
 		const url = req.url ?? "/";
 		const method = (req.method ?? "GET").toUpperCase();
 		if (url === "/" && method === "GET") {
@@ -158,6 +160,9 @@ test("HindsightSettings 真实无头浏览器：测速快慢提示、切换模�
 		};
 		if (url === "/api/memory/hindsight" && method === "GET") return sendJson(makeHindsightPayload());
 		if (url === "/api/memory/hindsight/test-model" && method === "POST") {
+			if (state.holdTest) {
+				await new Promise<void>((resolve) => state.releaseTests.push(resolve));
+			}
 			const speed = speedMap[state.speedMode];
 			return sendJson({
 				ok: true,
@@ -265,6 +270,32 @@ test("HindsightSettings 真实无头浏览器：测速快慢提示、切换模�
 		await menu.waitFor({ state: "detached" });
 		assert.equal(await page.getByTestId("hs-test-speed").count(), 0);
 		assert.equal(await page.getByTestId("hs-test-steps").count(), 0);
+
+		// 6.5 测试进行中切换模型：按钮立即解锁，旧请求结束后不回写旧测速与旧提示
+		state.holdTest = true;
+		state.speedMode = "slow";
+		await page.getByRole("button", { name: "测试", exact: true }).click();
+		const testingBtn = page.getByRole("button", { name: "测试中…", exact: true });
+		await testingBtn.waitFor();
+		assert.equal(await testingBtn.isDisabled(), true);
+
+		await page.getByTestId("hs-llm-picker").click();
+		await menu.waitFor();
+		await menu.getByTestId("hs-llm-picker-group-mock").click();
+		await menu.locator('[data-testid="hs-llm-picker-option"][data-model="mock/fast-mini"]').click();
+		await menu.waitFor({ state: "detached" });
+
+		const unlockedBtn = page.getByRole("button", { name: "测试", exact: true });
+		await unlockedBtn.waitFor();
+		assert.equal(await unlockedBtn.isDisabled(), false);
+		assert.equal(await page.getByTestId("hs-msg").count(), 0);
+
+		state.holdTest = false;
+		while (state.releaseTests.length) state.releaseTests.shift()?.();
+		await page.waitForTimeout(80);
+		assert.equal(await page.getByTestId("hs-test-speed").count(), 0);
+		assert.equal(await page.getByTestId("hs-test-steps").count(), 0);
+		assert.equal(await page.getByTestId("hs-msg").count(), 0);
 
 		// 7. speed 为 null 时隐藏 hs-test-speed 但正常显示 hs-test-steps
 		state.speedMode = "null";
