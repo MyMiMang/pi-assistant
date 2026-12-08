@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { claudeLoginUrl, isIsolatedLoginBrowserSupported, loginBrowserStatus, launchIsolatedClaudeLoginBrowser, prepareClaudeLoginBrowser } from "../src/claude-egress/login-browser.ts";
+import type { SpawnBrowser } from "../src/egress/isolated-browser.ts";
 import { parseProxyInput, patchConfig, saveConfig } from "../src/claude-egress/config.ts";
 import { resetEgress } from "../src/claude-egress/guard.ts";
 import { initModels } from "../src/models.ts";
@@ -25,6 +26,45 @@ test("隔离登录浏览器可用状态与平台支持一致", () => {
 });
 
 const official = "https://claude.ai/oauth/authorize";
+
+test("claude.com 与 platform.claude.com 官方授权地址通过白名单", () => {
+	for (const url of ["https://claude.com/cai/oauth/authorize?client_id=x", "https://platform.claude.com/oauth/authorize", "https://claude.com", "https://claude.ai"]) {
+		assert.ok(claudeLoginUrl(url), url);
+	}
+	for (const url of ["http://claude.com", "https://evilclaude.com", "https://claude.com.invalid", "https://claude.ai.evil.com"]) {
+		assert.equal(claudeLoginUrl(url), null, url);
+	}
+});
+
+test("回调前不标运行中，失败不缓存并可重试，成功后进入登录状态", { skip: process.platform === "win32", timeout: 30_000 }, async t => {
+	const dataDir = await mkdtemp(join(tmpdir(), "claude-login-state-"));
+	const controller = new AbortController();
+	let attempt: "fail" | "ok" = "fail";
+	const spawnChrome: SpawnBrowser = () => {
+		if (attempt === "fail") throw new Error("fixture launch failed");
+		return spawn(process.execPath, ["-e", "setTimeout(() => {}, 8000)"]);
+	};
+	const browser = await prepareClaudeLoginBrowser({ dataDir, env: process.env, proxy: { ...parseProxyInput("http://127.0.0.1:9"), forceIpv4: true },
+		signal: controller.signal, chromePath: process.execPath, spawnChrome });
+	t.after(async () => { controller.abort(); await browser.close().catch(() => {}); await rm(dataDir, { recursive: true, force: true }); });
+	// 尚未收到官方回调：不能对外报「已启动」。
+	assert.equal(loginBrowserStatus(dataDir).active, false);
+	assert.equal(loginBrowserStatus(dataDir).mode, "idle");
+	const opener = browser.env.PIA_CLAUDE_LOGIN_OPENER!;
+	assert.equal((await fetch(opener, { method: "POST", body: "https://evilclaude.com" })).status, 400);
+	assert.equal(loginBrowserStatus(dataDir).mode, "idle");
+	assert.equal((await fetch(opener, { method: "POST", body: "https://claude.com/cai/oauth/authorize?client_id=1" })).status, 502);
+	assert.equal(loginBrowserStatus(dataDir).mode, "idle");
+	attempt = "ok";
+	assert.equal((await fetch(opener, { method: "POST", body: "https://claude.com/cai/oauth/authorize?client_id=1" })).status, 204);
+	const running = loginBrowserStatus(dataDir);
+	assert.equal(running.active, true);
+	assert.equal(running.mode, "isolated_chrome");
+	assert.equal(running.purpose, "login");
+	await browser.close();
+	assert.equal(loginBrowserStatus(dataDir).active, false);
+	assert.equal(loginBrowserStatus(dataDir).mode, "idle");
+});
 
 test("仅允许官方 HTTPS 登录域，隔离启动参数与时区正确", async t => {
 	for (const url of ["http://claude.ai", "https://claude.ai.invalid", "https://evilclaude.ai", "https://a@claude.ai", "--user-data-dir=x", "https://claude.ai/\nfoo"]) assert.equal(claudeLoginUrl(url), null);
@@ -105,12 +145,13 @@ test("受管 Claude 通过 PATH open 与 BROWSER 打开隔离窗口，退出后�
 	const chrome = join(dataDir, "chrome-fixture");
 	const log = join(dataDir, "args");
 	await writeFile(chrome, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n`, { mode: 0o700 });
-	for (const opener of ["open", "BROWSER"]) {
+	const claudeCom = "https://claude.com/cai/oauth/authorize?client_id=fixture";
+	for (const [opener, url] of [["open", official], ["BROWSER", official], ["BROWSER", claudeCom]] as const) {
 		await rm(log, { force: true });
-		await runManagedLogin({ id: "claude-code", command: process.execPath, args: ["-e", `const { execFileSync } = require('node:child_process'); execFileSync(${opener === "open" ? '"open"' : 'process.env.BROWSER'}, [${JSON.stringify(official)}]); const fs = require("node:fs"); const deadline = Date.now() + 3000; const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(log)})) clearInterval(poll); else if (Date.now() > deadline) process.exit(1); }, 10);`],
+		await runManagedLogin({ id: "claude-code", command: process.execPath, args: ["-e", `const { execFileSync } = require('node:child_process'); execFileSync(${opener === "open" ? '"open"' : 'process.env.BROWSER'}, [${JSON.stringify(url)}]); const fs = require("node:fs"); const deadline = Date.now() + 3000; const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(log)})) clearInterval(poll); else if (Date.now() > deadline) process.exit(1); }, 10);`],
 			dataDir, signal: new AbortController().signal, claudeLoginOptions: { chromePath: chrome, endpoints: fixture.endpoints } });
 		const args = await readFile(log, "utf8");
-		assert.ok(args.includes(official));
+		assert.ok(args.includes(url));
 		assert.match(args, /isolated-browser-profile/);
 		assert.deepEqual(await readdir(join(dataDir, "cli-agents", "claude-code", "login-browser-opener")), []);
 		assert.ok(loginBrowserStatus(dataDir).profileExists);

@@ -15,7 +15,7 @@ import { readConfig, type ProxySettings } from "./config.ts";
 import { runEgressProbe } from "./guard.ts";
 import { isolatedProfile } from "./profile-prefs.ts";
 
-const CLAUDE_HOSTS = ["claude.ai", "anthropic.com"] as const;
+const CLAUDE_HOSTS = ["claude.ai", "claude.com", "anthropic.com"] as const;
 
 export function claudeLoginUrl(raw: string) {
 	return allowedBrowserUrl(raw, CLAUDE_HOSTS);
@@ -158,11 +158,15 @@ export async function prepareClaudeLoginBrowser(input: {
 			}
 			signal.throwIfAborted();
 			if (!claudeLoginUrl(raw) || !bridge || !root) { res.writeHead(400).end(); return; }
-			launch ??= launchIsolatedClaudeLoginBrowser({ url: raw, proxyPort: Number(new URL(bridge.url).port),
+			const pending = launch ??= launchIsolatedClaudeLoginBrowser({ url: raw, proxyPort: Number(new URL(bridge.url).port),
 				profileDir: isolatedProfile(input.dataDir), timezone: input.timezone, chromePath, spawnChrome: input.spawnChrome });
-			await launch;
+			try { await pending; }
+			catch (error) { launch = undefined; throw error; }
+			// 真正拉起隔离浏览器之后才对外报「运行中」，否则前端会误报已弹窗。
+			signal.throwIfAborted();
+			manager.update({ mode: "running", purpose: "login", targetUrl: raw });
 			res.writeHead(204).end();
-		} catch { res.writeHead(502).end(); }
+		} catch { if (!res.writableEnded) res.writeHead(502).end(); }
 	});
 	server.requestTimeout = 10_000;
 	server.headersTimeout = 5000;
@@ -189,7 +193,6 @@ export async function prepareClaudeLoginBrowser(input: {
 		const script = `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(js)} "$@"\n`;
 		for (const name of ["open", "xdg-open", "claude-login-open"]) await writeFile(join(root, name), script, { mode: 0o700 });
 		signal.throwIfAborted();
-		manager.update({ mode: "running", purpose: "login" });
 		return { close, signal, env: { ...input.env, BROWSER: join(root, "claude-login-open"),
 			PATH: `${root}${delimiter}${input.env.PATH ?? ""}`, PIA_CLAUDE_LOGIN_OPENER: `http://127.0.0.1:${address.port}${route}` } };
 	} catch {
