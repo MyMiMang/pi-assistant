@@ -1,7 +1,7 @@
 import { Check, RefreshCw } from "lucide-react";
 import { modelLabel } from "./ModelOptions";
 import { ModelPickerButton, useConfiguredModels, useModelPicks, type ModelEntry } from "./ModelPicker";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { pickKey } from "../modelMenu";
 import { useStore } from "../store";
@@ -31,6 +31,16 @@ type Health = {
 	model?: { active: string; primary: string };
 };
 type Step = { name: string; ok: boolean; ms: number; detail: string; skipped?: boolean };
+export type ModelSpeed = { avgModelMs: number; level: "fast" | "moderate" | "slow"; hint: string };
+export function speedBadgeMeta(speed: Pick<ModelSpeed, "level">) {
+	if (speed.level === "fast") {
+		return { label: "很快", tone: "green" as const, boxClass: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" };
+	}
+	if (speed.level === "moderate") {
+		return { label: "速度一般", tone: "amber" as const, boxClass: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300" };
+	}
+	return { label: "偏慢", tone: "red" as const, boxClass: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300" };
+}
 const OP_LABEL = { recall: "召回", reflect: "反思", boot: "读取整理好的记忆", model: "记忆模型", sidecar: "附属进程" } as const;
 const SCOPE_LABEL: Record<string, string> = { reflect: "反思", extract: "整理事实", text: "其他" };
 export interface MemoryModelSource {
@@ -133,7 +143,9 @@ export function HindsightSettings() {
 	const [s, setS] = useState<S | null>(null);
 	const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 	const [steps, setSteps] = useState<Step[] | null>(null);
+	const [speed, setSpeed] = useState<ModelSpeed | null>(null);
 	const [testing, setTesting] = useState(false);
+	const testSeqRef = useRef(0);
 	// 高级（运行方式 / 模型 / 下载源）默认收起；远程模式需要填地址时自动展开
 	const [advOpen, setAdvOpen] = useState(false);
 	const load = () =>
@@ -170,18 +182,28 @@ export function HindsightSettings() {
 			setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
 		}
 	};
+	const clearModelTest = () => {
+		testSeqRef.current++;
+		setSteps(null);
+		setSpeed(null);
+	};
 	const test = async () => {
+		const seq = ++testSeqRef.current;
 		setTesting(true);
 		setSteps(null);
+		setSpeed(null);
 		setMsg(null);
 		try {
-			const r = await api<{ ok: boolean; message: string; steps?: Step[] }>("/api/memory/hindsight/test-model", { method: "POST", json: { llm: s.llm } });
+			const r = await api<{ ok: boolean; message: string; steps?: Step[]; speed?: ModelSpeed | null }>("/api/memory/hindsight/test-model", { method: "POST", json: { llm: s.llm } });
+			if (seq !== testSeqRef.current) return;
 			setSteps(r.steps ?? null);
+			setSpeed(r.speed ?? null);
 			setMsg({ ok: r.ok, text: r.message });
 		} catch (e) {
+			if (seq !== testSeqRef.current) return;
 			setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
 		} finally {
-			setTesting(false);
+			if (seq === testSeqRef.current) setTesting(false);
 		}
 	};
 	const radio = (name: string, checked: boolean, onChange: () => void, label: React.ReactNode, testid?: string) => (
@@ -220,7 +242,7 @@ export function HindsightSettings() {
 					<div className="text-xs text-mut [overflow-wrap:anywhere]">{d.inUse ? d.status.detail : "还没有助理在用高级记忆：在上面选“高级记忆”或在助理的「记忆」页单独选择后自动安装并启动。"}</div>
 				)}
 				{h && h.level !== "ok" && (
-					<div className={cx("flex items-start gap-1 text-xs [overflow-wrap:anywhere]", h.level === "failing" ? "text-red-500" : "text-amber-600")} data-testid="hs-health">
+					<div className={cx("flex items-start gap-1 text-xs [overflow-wrap:anywhere]", h.level === "failing" ? "text-red-600 dark:text-red-400" : "text-amber-700 dark:text-amber-400")} data-testid="hs-health">
 						<span>{h.summary}</span>
 						<Help>
 							{(Object.keys(OP_LABEL) as (keyof typeof OP_LABEL)[]).filter((k) => h.ops[k]).map((k) => {
@@ -286,6 +308,7 @@ export function HindsightSettings() {
 								onPick={(m) => {
 									record(m);
 									setS({ ...s, llm: { provider: m.provider, id: m.id } });
+									clearModelTest();
 								}}
 								header={(close) => (
 									<button
@@ -294,6 +317,7 @@ export function HindsightSettings() {
 										data-testid="hs-llm-auto"
 										onClick={() => {
 											setS({ ...s, llm: null });
+											clearModelTest();
 											close();
 										}}
 									>
@@ -307,6 +331,21 @@ export function HindsightSettings() {
 							{testing ? "测试中…" : "测试"}
 						</Button>
 					</div>
+					{speed && (() => {
+						const meta = speedBadgeMeta(speed);
+						return (
+							<div
+								data-testid="hs-test-speed"
+								data-level={speed.level}
+								role="status"
+								className={cx("flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs", meta.boxClass)}
+							>
+								<Badge tone={meta.tone}>{meta.label}</Badge>
+								<span className="font-medium tabular-nums">平均单次 {(speed.avgModelMs / 1000).toFixed(1)} 秒</span>
+								<span className="min-w-0 [overflow-wrap:anywhere]">{speed.hint}</span>
+							</div>
+						);
+					})()}
 					{steps && (
 						<ul className="space-y-0.5 text-xs" data-testid="hs-test-steps">
 							{steps.map((x) => (
@@ -415,7 +454,7 @@ export function HindsightSettings() {
 
 				<section className="space-y-2" data-testid="hs-reranker">
 					<div className="flex items-center gap-1 text-xs font-medium text-mut">
-						③ 重排序 <Help>对找到的记忆再精排；关闭则只做多路融合。</Help>
+						③ 重排序 <Help>对找到的记忆再精排；关闭则只做多路融合。本地多语言重排序已自动限制精排条数以平衡速度；追求最快召回可选云端重排序或关闭重排序。</Help>
 					</div>
 					<div className="flex flex-wrap gap-4">
 						{radio("hs-rr", s.reranker.kind === "local", () => setS({ ...s, reranker: { kind: "local", model: d.localRerankers[0].id } }), "本地")}
