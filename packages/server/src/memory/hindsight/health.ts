@@ -36,6 +36,8 @@ export interface MemoryHealth {
 }
 
 const SLOW_MS = 8000;
+/** 只有最近 30 分钟的样本算数：半小时前偶发一次失败，不该把健康灯永久锁红 */
+export const SAMPLE_TTL_MS = 30 * 60_000;
 const WINDOW = 20;
 const NOTIFY_DEDUPE_MS = 6 * 3600_000;
 
@@ -55,19 +57,21 @@ const tail = (op: HealthOp) => samples.get(op) ?? [];
 /** 错误压成一句话；连接类错误翻成人话 */
 const short = (e: string) => (/fetch failed|ECONNREFUSED|ECONNRESET|socket hang up/i.test(e) ? "连不上高级记忆服务" : e.replace(/\s+/g, " ").slice(0, 160));
 
-function evaluate(): { level: HealthLevel; summary: string } {
-	if (sidecarProblem) return { level: "failing", summary: `${sidecarProblem}，已临时改用基础记忆（新记忆排队，恢复后补写）` };
-	const s = (op: HealthOp) => tail(op);
+function evaluate(now = Date.now()): { level: HealthLevel; summary: string } {
+	// 时间衰减：只按近期样本判断当前健康；历史累计计数（ops）保留给浮窗看趋势
+	const fresh = (op: HealthOp) => tail(op).filter((x) => now - x.at <= SAMPLE_TTL_MS);
+	const s = fresh;
 	const fails = (op: HealthOp) => s(op).filter((x) => !x.ok).length;
-	// 最近 3 次都失败才算 failing（偶发一次不打扰用户）
+	// 最近 n 次都失败才算（偶发一次不打扰用户）
 	const streak = (op: HealthOp, n = 3) => s(op).length >= n && s(op).slice(-n).every((x) => !x.ok);
-	if (model?.switchedAt && model.active !== model.primary) {
-		return { level: streak("model") ? "failing" : "slow", summary: `主记忆模型 ${model.primary} 连续失败，已自动换成备用模型 ${model.active}` };
-	}
+	if (sidecarProblem) return { level: "failing", summary: `${sidecarProblem}，已临时改用基础记忆（新记忆排队，恢复后补写）` };
+	if (model?.switchedAt && model.active !== model.primary && streak("model")) return { level: "failing", summary: `记忆模型 ${model.primary} 连续失败，备用模型 ${model.active} 也不可用` };
 	if (streak("model")) return { level: "failing", summary: `记忆模型调用连续失败：${ops.model?.lastError ?? "未知错误"}` };
-	if (streak("recall")) return { level: "failing", summary: `记忆召回最近 ${s("recall").length} 次有 ${fails("recall")} 次失败或超时，已临时改用基础记忆` };
-	if (streak("reflect", 2)) return { level: "failing", summary: `记忆反思连续失败：${ops.reflect?.lastError ?? "未知错误"}` };
+	if (streak("recall")) return { level: "failing", summary: `记忆召回连续 ${s("recall").length} 次失败或超时，已临时改用基础记忆` };
 	if (streak("boot")) return { level: "failing", summary: `读取整理好的记忆连续失败：${ops.boot?.lastError ?? "未知错误"}` };
+	if (model?.switchedAt && model.active !== model.primary) return { level: "slow", summary: `主记忆模型 ${model.primary} 连续失败，已自动换成备用模型 ${model.active}` };
+	// 反思只是整理/归纳：连续失败或超时不该把整盏灯判成红（召回与读写仍正常）
+	if (streak("reflect", 2)) return { level: "slow", summary: `记忆反思最近连续超时或失败，核心召回与读写仍正常：${ops.reflect?.lastError ?? "未知错误"}` };
 	const r = s("recall");
 	const slow = r.filter((x) => x.ok && (x.ms ?? 0) > SLOW_MS).length;
 	if (r.length >= 3 && (fails("recall") > 0 || slow * 2 >= r.length)) return { level: "slow", summary: `记忆召回偏慢：最近 ${r.length} 次里 ${slow} 次超过 ${SLOW_MS / 1000} 秒，${fails("recall")} 次超时（超时那次用了基础记忆）` };
@@ -141,7 +145,17 @@ export function setActiveModel(m: { active: string; primary: string; reason?: st
 	refresh();
 }
 
-export const memoryHealth = (): MemoryHealth => current;
+/** 读健康状态：若旧样本已过期，就地重算并推送（避免一直挂着过期红灯） */
+export const memoryHealth = (): MemoryHealth => {
+	refresh();
+	return current;
+};
+
+/** 换了记忆模型 / 重启附属进程后，清掉旧模型留下的近期失败样本，立即解除残留告警 */
+export function clearHealthSamples(targets: HealthOp[] = ["model", "reflect", "recall", "boot"]) {
+	for (const op of targets) samples.delete(op);
+	refresh();
+}
 
 /** 计时包装：成功/失败都记一笔，错误原样抛出 */
 export async function timed<T>(op: HealthOp, run: () => Promise<T>): Promise<T> {

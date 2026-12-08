@@ -16,7 +16,7 @@ const modelsMod = await import("../src/models.ts");
 await modelsMod.initModels(memoryCredentialStore());
 const { sidecar, sidecarEnv, paths, hindsightEnvHash, hindsightEnvInstalled } = await import("../src/memory/hindsight/sidecar.ts");
 const { downloadInfo } = await import("../src/downloads.ts");
-const { flush, mergeLedgerHits, stripRecallEcho, pendingCount, resyncAll, lastSyncError, isDocumentNotFound } = await import("../src/memory/hindsight/provider.ts");
+const { flush, mergeLedgerHits, stripRecallEcho, pendingCount, resyncAll, lastSyncError, isDocumentNotFound, hindsightMemory } = await import("../src/memory/hindsight/provider.ts");
 const settings = await import("../src/memory/hindsight/settings.ts");
 const { memory } = await import("../src/memory/index.ts");
 const { config } = await import("../src/config.ts");
@@ -266,7 +266,10 @@ test("附属进程环境：HOME/缓存/模型都在我们的数据目录；外�
 	assert.equal(env.HINDSIGHT_API_TENANT_API_KEY, "tk");
 	assert.equal(env.HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_ID, "intfloat/multilingual-e5-small");
 	assert.equal(env.HINDSIGHT_API_RERANKER_PROVIDER, "flashrank");
-	assert.equal(env.HINDSIGHT_API_RERANKER_MAX_CANDIDATES, "50", "本地重排序限候选数（官方配置项），CPU 上召回不再动辄几十秒");
+	assert.equal(env.HINDSIGHT_API_RERANKER_MAX_CANDIDATES, "30", "本地重排序默认收紧到 30 条（官方配置项），CPU 上召回不再动辄几十秒");
+	assert.equal(env.HINDSIGHT_API_RERANKER_MAX_CANDIDATES_LOW, "15", "自动注入的低预算召回只重排 15 条");
+	assert.equal(env.HINDSIGHT_API_RERANKER_MAX_CANDIDATES_MID, "30", "工具主动召回重排 30 条");
+	assert.equal(env.HINDSIGHT_API_REFLECT_MAX_ITERATIONS, "5", "反思轮次上限收紧到 5，避免空转撞 120s 超时");
 	assert.ok(env.HINDSIGHT_API_RERANKER_FLASHRANK_CACHE_DIR!.startsWith(paths().root));
 	for (const k of ["PYTHONPATH", "UV_INDEX_URL", "HINDSIGHT_API_LLM_API_KEY", "VIRTUAL_ENV"]) delete process.env[k];
 	assert.throws(() => settings.saveHindsightSettings({ embedding: { kind: "openai", baseUrl: "", model: "" } }), /向量接口/);
@@ -296,11 +299,13 @@ test("回合写入：原样列出的召回结果不再写回记忆，正常的�
 test("召回：真实分数跨库排序与官方检索参数", async () => {
  const fake = fakeHindsight("rk"), port = await fake.start();
  const requests: Record<string, unknown>[] = [];
+ const reflectRequests: Record<string, unknown>[] = [];
  let legacyMode = false;
  const proxy = createServer(async (req,res) => {
   const chunks: Buffer[]=[]; for await (const chunk of req) chunks.push(Buffer.from(chunk));
   const body=Buffer.concat(chunks);
-  if (req.url?.endsWith("/memories/recall")) {
+  if (req.url?.endsWith("/reflect")) { reflectRequests.push(JSON.parse(body.toString())); }
+ if (req.url?.endsWith("/memories/recall")) {
    requests.push(JSON.parse(body.toString()));
    const high=req.url.includes("/banks/user/");
    res.setHeader("Content-Type","application/json");
@@ -317,9 +322,18 @@ test("召回：真实分数跨库排序与官方检索参数", async () => {
  try {
   await sidecar.restart();
   assert.equal(sidecar.ready,true,sidecar.status.detail);
+  // user 库平时只由主会话写入：这里先放一条，验证「跨库按真实分数排序」不会被空库快速跳过。
+  for (const [id, bank, text] of [["seed_user_profile", "user", "用户的偏好和习惯"], ["seed_agent_fact", `agent_${agentId}`, "项目里的一个事实"]])
+   db.prepare("INSERT OR REPLACE INTO memory_items(id, bank, text, created_at) VALUES(?, ?, ?, ?)")
+    .run(id, bank, text, new Date().toISOString());
   const hits = await memory.recall(agentId,null,"唯一检索样本",8);
   assert.ok(requests.length >= 2);
-  for (const body of requests) { assert.equal(body.prefer_observations,true); assert.deepEqual(body.min_scores,{semantic:0.35}); }
+  for (const body of requests) { assert.equal(body.prefer_observations,true); assert.deepEqual(body.min_scores,{semantic:0.35}); assert.equal(body.budget,"mid","主动召回默认 mid"); }
+  await memory.recall(agentId,null,"唯一检索样本",8,{budget:"low"});
+  assert.equal(requests[requests.length-1]!.budget,"low","调用方可透传低预算召回");
+  await hindsightMemory.reflect!(`agent_${agentId}`,"今天聊了什么",{tags:["kind:fact"]});
+  await hindsightMemory.reflect!(`agent_${agentId}`,"今天聊了什么",{tags:["kind:fact"]});
+  assert.equal(reflectRequests[reflectRequests.length-1]!.budget,"low","反思默认走低预算，避免多轮空转超时");
   assert.equal(hits[0].score,0.9);
   assert.equal(hits.find(i=>i.id==="hs_low")?.score,0.12);
   assert.ok(!hits.some(i=>/zero|negative/.test(i.id)));
@@ -342,4 +356,25 @@ test("召回：账本原文和 Hindsight 抽出的同一句话只留一条", () 
 	const it = (id: string, text: string, score: number) => ({ id, bank: "user", text, kind: "fact", scope: "user", status: "verified", createdAt: "", score }) as never;
 	const out = mergeLedgerHits([it("mem_a", "车牌号是浙A·7Q2K9。 | Involving: 邓小明", 1), it("hs_b", "车牌号是浙A·7Q2K9。", 0.5), it("hs_c", "喝美式", 0.33)], [], 8) as { id: string }[];
 	assert.deepEqual(out.map((x) => x.id), ["mem_a", "hs_c"]);
+});
+
+test("空库：从没写入过的库直接跳过远程召回与反思（零等待、不发请求）", async () => {
+	const fake = fakeHindsight("rk");
+	const port = await fake.start();
+	try {
+		settings.saveHindsightSettings({ mode: "remote", remoteUrl: `http://127.0.0.1:${port}`, remoteKey: "rk" });
+		await sidecar.restart();
+		assert.equal(sidecar.ready, true, sidecar.status.detail);
+		const recalls = () => fake.calls.filter((c: string) => c.endsWith("/memories/recall")).length;
+		const reflects = () => fake.calls.filter((c: string) => c.endsWith("/memories/reflect")).length;
+		const before = recalls();
+		assert.deepEqual(await hindsightMemory.recall("agent_never_written", "随便问问", {}), []);
+		assert.equal(recalls(), before, "空库不触发远程召回");
+		const reflectBefore = reflects();
+		assert.deepEqual(await hindsightMemory.reflect!("agent_never_written", "随便问问", { tags: ["kind:fact"] }), { answer: "", citations: [] });
+		assert.equal(reflects(), reflectBefore, "空库不触发远程反思");
+	} finally {
+		await sidecar.stop();
+		await fake.stop();
+	}
 });

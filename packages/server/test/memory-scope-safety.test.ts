@@ -239,6 +239,9 @@ test("reflect fail closed + 跨助理隔离：未限定作用域直接拒绝；�
 	const B = "sa_refl_b";
 	insertAgent(A);
 	insertAgent(B);
+	// 空库快速跳过只针对真正没写过东西的库：A 的库里先有一条事实，反射才会真的发出去。
+	db.prepare("INSERT OR REPLACE INTO memory_items(id, bank, text, created_at) VALUES(?,?,?,?)")
+		.run("seed_refl_a", agentBank(A), "A 助理自己的一条事实", new Date().toISOString());
 	await memory.remember(B, "convB", { content: "B助理草稿：用户的备用邮箱是 b@example.com", kind: "fact", actor: "subagent", taskId: "b1", subagentId: "b1" });
 	await flush();
 	// fail closed：provider 没拿到显式作用域就不反思（不把整库送回模型）

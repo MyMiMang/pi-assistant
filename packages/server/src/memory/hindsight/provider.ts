@@ -14,6 +14,7 @@ import { db } from "../../db.ts";
 import { basicMemory } from "../basic.ts";
 import type { BankId, MemoryItem, MemoryProvider, RememberInput } from "../types.ts";
 import { embeddingSignature, hindsightSettings } from "./settings.ts";
+import { filterRetainTurn } from "../turn-filter.ts";
 import { memoryHealth, recordHealth, timed } from "./health.ts";
 import { hindsightVersion, sidecar } from "./sidecar.ts";
 
@@ -63,7 +64,7 @@ export function mergeLedgerHits(hs: MemoryItem[], ledger: MemoryItem[], limit: n
 }
 
 /** 回合原文里原样列出的召回结果（「- [hs_…] (scope/kind, 日期) …」）不再写回记忆：否则每次「回忆」都把旧记忆再存一份，越存越多、还层层嵌套。 */
-export const stripRecallEcho = (text: string) => text.replace(/^[-*]?\s*\[(?:hs|mem)_[\w-]+\]\s*\([^)\n]*\).*$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+export { stripRecallEcho } from "../turn-filter.ts";
 
 export const pendingCount = () => (db.prepare("SELECT COUNT(*) AS n FROM memory_sync").get() as { n: number }).n;
 export const lastSyncError = () => (db.prepare("SELECT last_error FROM memory_sync WHERE last_error IS NOT NULL ORDER BY seq LIMIT 1").get() as { last_error: string } | undefined)?.last_error ?? null;
@@ -200,6 +201,21 @@ const toItem = (bank: string, r: { id: string; text: string; type?: string | nul
 	return { id: docId ?? `hs_${r.id}`, text: r.text, kind: r.type === "observation" ? "observation" : undefined, createdAt: src?.created_at ?? r.mentioned_at ?? new Date().toISOString(), occurredAt: r.occurred_start ?? undefined, score, meta: { ...meta, hindsightType: r.type } };
 };
 
+/** 已经自动写过对话回合的库（用来判断“从没写过”的空库，避免误判） */
+const retainedBanks = new Set<string>();
+const countRows = (sql: string, ...args: (string | number | null)[]) => (db.prepare(sql).get(...args) as { n: number }).n;
+
+/**
+ * 已知空库：一个库从来没写过任何东西时，召回/反思只会白等一轮网络往返。
+ *  - user 库只由记忆工具写入（自动入库从不写 user）：账本和同步队列都空 → 空库；
+ *  - 其它库（agent_*）：没建过远程库、账本为空、也从没自动写过回合 → 空库。
+ */
+export function isBankKnownEmpty(bank: BankId): boolean {
+	if (bank === "user") return countRows("SELECT COUNT(*) AS n FROM memory_items WHERE bank = ?", bank) === 0 && countRows("SELECT COUNT(*) AS n FROM memory_sync WHERE bank = ?", bank) === 0;
+	if (retainedBanks.has(bank)) return false;
+	return !db.prepare("SELECT 1 FROM hindsight_banks WHERE bank = ?").get(bank) && countRows("SELECT COUNT(*) AS n FROM memory_items WHERE bank = ?", bank) === 0 && countRows("SELECT COUNT(*) AS n FROM memory_sync WHERE bank = ?", bank) === 0;
+}
+
 /** 设置页「测试」：在用户库上真实召回一次（不退回基础记忆，出错直接抛出），结果也记进健康状态 */
 export async function probeRecall(query = "用户的偏好和习惯") {
 	if (!sidecar.ready) throw new Error(`高级记忆服务没在运行：${sidecar.status.detail}`);
@@ -238,8 +254,9 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 	async recall(bank, query, opts = {}) {
 		if (!sidecar.ready) return basicMemory.recall(bank, query, opts);
 		try {
+			if (isBankKnownEmpty(bank)) return [];
 			if (!db.prepare("SELECT 1 FROM hindsight_banks WHERE bank = ?").get(bank)) await ensureRemoteBank(bank);
-			const res = await timed("recall", () => abortable((signal) => client().recall(bank, query, { maxTokens: opts.tokenBudget ?? 2048, preferObservations: true, minScores: { semantic: 0.35 }, budget: "mid", types: ["world", "experience", "observation"], signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
+			const res = await timed("recall", () => abortable((signal) => client().recall(bank, query, { maxTokens: opts.tokenBudget ?? 2048, preferObservations: true, minScores: { semantic: 0.35 }, budget: opts.budget ?? "mid", types: ["world", "experience", "observation"], signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
 			const results = ((res as { results?: unknown[] }).results ?? []) as Parameters<typeof toItem>[1][];
 			const items = results.map((r, i) => toItem(bank, r, 1 / (1 + i))).filter(Boolean) as MemoryItem[];
 			const limit = opts.limit ?? 8;
@@ -254,6 +271,8 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 		if (!sidecar.ready) throw new Error("高级记忆暂时不可用（Hindsight 未就绪），稍后再试");
 		// 源端隔离 fail closed：没有显式作用域就拒绝反思，避免把整个库（含兄弟草稿）送回模型
 		if (!scope) throw new Error("拒绝在未限定作用域的记忆库上反思");
+		// 已知空库：没人写过东西，反思只会白等一次 LLM 往返
+		if (isBankKnownEmpty(bank)) return { answer: "", citations: [] };
 		await ensureRemoteBank(bank);
 		const filter: Record<string, unknown> =
 			"all" in scope
@@ -261,7 +280,7 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 				: "tagGroups" in scope
 					? { tagGroups: scope.tagGroups }
 					: { tags: scope.tags, tagsMatch: scope.tagsMatch ?? "any" };
-		const r = await timed("reflect", () => abortable((signal) => client().reflect(bank, query, { budget: "mid", includeFacts: true, ...filter, signal } as never), REFLECT_TIMEOUT_MS, "记忆反思"));
+		const r = await timed("reflect", () => abortable((signal) => client().reflect(bank, query, { budget: "low", includeFacts: true, ...filter, signal } as never), REFLECT_TIMEOUT_MS, "记忆反思"));
 		const memories = ((r.based_on as { memories?: Parameters<typeof toItem>[1][] } | null)?.memories ?? []).map((m, i) => toItem(bank, m, 1 / (1 + i))).filter(Boolean) as MemoryItem[];
 		return { answer: r.text, citations: memories };
 	},
@@ -278,8 +297,10 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 		const tags = [`kind:experience`, `scope:${scope}`, `status:${turn.status}`, `actor:${turn.actor}`, ...(turn.taskId ? [`task:${turn.taskId}`] : [])];
 		const createdAt = new Date().toISOString();
 		const metadata: Record<string, string> = { kind: "experience", source: "turn", actor: turn.actor, status: turn.status, assistantId: turn.assistantId, createdAt, ...(turn.taskId ? { taskId: turn.taskId } : {}) };
-		const reply = stripRecallEcho(turn.assistant).slice(0, 4000);
-		const content = `用户：${turn.user.slice(0, 4000)}${reply ? `\n助理：${reply}` : ""}`;
+		const filtered = filterRetainTurn(turn);
+		if (!filtered.retain) return;
+		retainedBanks.add(bank);
+		const content = `用户：${filtered.user}${filtered.assistant ? `\n助理：${filtered.assistant}` : ""}`;
 		await client()
 			.retain(bank, content, { documentId: `${TURN_DOC}${turn.conversationId ?? "-"}:${Date.now()}`, timestamp: createdAt, context: "对话回合", metadata, tags, async: true } as never)
 			.catch((e: unknown) => recordHealth("model", { ok: false, error: `自动写入对话失败：${e instanceof Error ? e.message : e}` }));

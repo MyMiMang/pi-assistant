@@ -4,6 +4,7 @@ import { setSetting } from "../db.ts";
 import { defaultModel, models, providerNames, withProviderName } from "../models.ts";
 import { globalMemoryProviderId, hindsightInUse, listMemoryProviders, memory } from "../memory/index.ts";
 import { flush, hindsightMemory, probeRecall, resyncAll } from "../memory/hindsight/provider.ts";
+import { clearHealthSamples } from "../memory/hindsight/health.ts";
 import { configuredModels, resetEmbeddingStore, resolveMemoryModel, sidecar } from "../memory/hindsight/sidecar.ts";
 import { embeddingSignature, LOCAL_EMBEDDINGS, LOCAL_RERANKERS, pickMemoryModel, publicSettings, saveHindsightSettings } from "../memory/hindsight/settings.ts";
 import { llmProxy } from "../llm-proxy.ts";
@@ -51,6 +52,8 @@ export function mountMemoryRoutes(app: Hono<Env>) {
 			const sigChanged = embeddingSignature(before.embedding) !== embeddingSignature(after.embedding) || before.mode !== after.mode || before.remoteUrl !== after.remoteUrl;
 			const needRestart = sigChanged || JSON.stringify(before.reranker) !== JSON.stringify(after.reranker) || before.mirror !== after.mirror;
 			const embChanged = embeddingSignature(before.embedding) !== embeddingSignature(after.embedding);
+			// 换模型（含备用模型列表）后，旧模型的连续失败样本不该继续把灯锁红
+			if (before.llm !== after.llm || JSON.stringify(before.llmFallbacks) !== JSON.stringify(after.llmFallbacks)) clearHealthSamples(["model", "reflect"]);
 			if (needRestart && sidecar.status.state !== "off")
 				void sidecar.restart({ resetStore: embChanged }).then(() => (sigChanged ? resyncAll() : flush()));
 			// 没在运行：现在就清掉旧维度的内嵌库，否则下次启动 Hindsight 会因向量维度不一致直接报错
@@ -63,6 +66,8 @@ export function mountMemoryRoutes(app: Hono<Env>) {
 		}
 	});
 	app.post("/api/memory/hindsight/restart", localOnly, async (c) => {
+		// 主动重启就是一次重新检查：清掉重启前的失败样本，恢复后立即重新判断
+		clearHealthSamples(["sidecar", "boot", "recall", "reflect", "model"]);
 		void sidecar.restart();
 		return c.json({ ok: true });
 	});

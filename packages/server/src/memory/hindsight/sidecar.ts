@@ -1,14 +1,7 @@
 /**
- * Hindsight 附属进程：我们自己的 uv + 我们自己的 Python 环境 + 我们自己的数据目录 + 每次随机端口。
- *
- * 隔离（DESIGN.md §5.19）：
- *  - hindsight-embed / pg0 的所有“默认路径”都基于 HOME（~/.hindsight、~/.pg0），所以给附属进程单独的 HOME =
- *    数据目录/hindsight/home；uv 缓存、Python、HuggingFace 缓存、flashrank 模型也都在 数据目录/hindsight 下
- *  - 只用 数据目录/bin 里（或安装包内置）的固定版本 uv；清掉外部 PYTHONPATH / VIRTUAL_ENV / UV_* / CONDA 等变量
- *  - 端口每次启动动态挑选，只监听 127.0.0.1；开启 Hindsight 的 API Key 租户扩展，用我们生成的密钥握手，
- *    确认连上的是我们自己拉起的进程；从不连接默认端口 8888 上已有的实例
- *  - 模型调用走本机网关（llm-proxy），令牌每次启动随机；密钥不写进 Hindsight 配置
- * 生命周期：按需安装 → 启动 → 每 20 秒健康检查 → 崩溃按退避重启；服务退出时停止。
+ * Hindsight 附属进程：我们自己的 uv + Python 环境 + 数据目录 + 每次随机端口。
+ * 隔离：附属进程单独 HOME/XDG，uv、Python、HF、flashrank 都在数据目录下；清掉宿主 PYTHONPATH、UV_ 前缀、HINDSIGHT_ 前缀等变量；
+ * 只监听 127.0.0.1，用我们生成的密钥握手；从不连接默认端口上的已有实例。按需安装 → 启动 → 健康检查 → 崩溃按退避重启。
  */
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -24,6 +17,7 @@ import { llmProxy, type LlmProxy } from "../../llm-proxy.ts";
 import { ensureUv } from "./uv-bin.ts";
 import { readZip } from "./zip.ts";
 import { recordHealth, setActiveModel, setSidecarProblem } from "./health.ts";
+import { LOCAL_RERANK_ENV, REFLECT_ENV } from "./limits.ts";
 import { hindsightSecrets, hindsightSettings, LOCAL_EMBEDDINGS, LOCAL_RERANKERS, pickMemoryModel, type HindsightSecrets, type HindsightSettings, type Mirror } from "./settings.ts";
 import { filterMemoryModels } from "./model-filter.ts";
 export const PROFILE = "pia";
@@ -68,9 +62,6 @@ export async function resolveMirror(m: Mirror): Promise<"official" | "china"> {
 	return pypi && hf ? "official" : "china";
 }
 
-/** 本地重排序每次最多精排的条数（见 sidecarEnv） */
-export const LOCAL_RERANK_MAX_CANDIDATES = 50;
-
 /** 外部环境里会干扰我们 Python/uv 的变量：一律清空 */
 const SCRUB = /^(PYTHON[A-Z_]*|VIRTUAL_ENV|CONDA_[A-Z_]*|PIP_[A-Z_]*|UV_[A-Z_]*|HF_[A-Z_]*|HUGGINGFACE_[A-Z_]*|TRANSFORMERS_[A-Z_]*|HINDSIGHT_[A-Z_]*|OPENAI_[A-Z_]*|XDG_[A-Z_]*)$/;
 
@@ -114,6 +105,8 @@ export function sidecarEnv(o: { s: HindsightSettings; sec: HindsightSecrets; mir
 		HINDSIGHT_API_LLM_STRICT_SCHEMA: "false",
 		HINDSIGHT_API_SKIP_LLM_VERIFICATION: "true",
 		HINDSIGHT_API_LLM_OUTPUT_LANGUAGE: undefined,
+		...LOCAL_RERANK_ENV,
+		...REFLECT_ENV,
 	};
 	const emb = o.s.embedding;
 	if (emb.kind === "local") {
@@ -135,9 +128,6 @@ export function sidecarEnv(o: { s: HindsightSettings; sec: HindsightSecrets; mir
 			HINDSIGHT_API_RERANKER_PROVIDER: "flashrank",
 			HINDSIGHT_API_RERANKER_FLASHRANK_MODEL: rr.model,
 			HINDSIGHT_API_RERANKER_FLASHRANK_CACHE_DIR: p.flashrank,
-			// 本地交叉编码器在 CPU 上约 0.1 秒/条：默认最多精排 300 条，大一点的库一次召回要 15–30 秒、超过我们的超时。
-			// 官方开关：只精排 RRF 融合后的前 50 条（其余保持融合顺序），召回约 2 秒
-			HINDSIGHT_API_RERANKER_MAX_CANDIDATES: String(LOCAL_RERANK_MAX_CANDIDATES),
 		});
 	else if (rr.kind === "siliconflow") Object.assign(e, { HINDSIGHT_API_RERANKER_PROVIDER: "siliconflow", HINDSIGHT_API_RERANKER_SILICONFLOW_MODEL: rr.model, HINDSIGHT_API_RERANKER_SILICONFLOW_API_KEY: o.sec.rerankerKey, HINDSIGHT_API_RERANKER_SILICONFLOW_BASE_URL: rr.baseUrl });
 	else if (rr.kind === "alibaba") Object.assign(e, { HINDSIGHT_API_RERANKER_PROVIDER: "alibaba", HINDSIGHT_API_RERANKER_ALIBABA_MODEL: rr.model, HINDSIGHT_API_RERANKER_ALIBABA_API_KEY: o.sec.rerankerKey });

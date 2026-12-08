@@ -69,7 +69,7 @@ export interface MemoryProvider {
 	health(): Promise<{ ok: boolean; detail?: string }>;
 	ensureBank(bank: BankId, profile: { name: string; persona?: string; language?: string }): Promise<void>;
 	remember(bank: BankId, input: RememberInput): Promise<{ ids?: string[]; async?: boolean }>;
-	recall(bank: BankId, query: string, opts?: { tokenBudget?: number; limit?: number; timeRange?: [string, string] }): Promise<MemoryItem[]>;
+	recall(bank: BankId, query: string, opts?: { tokenBudget?: number; limit?: number; timeRange?: [string, string]; budget?: "low" | "mid" | "high" }): Promise<MemoryItem[]>;
 	reflect?(bank: BankId, query: string, scope: ReflectScope): Promise<{ answer: string; citations?: MemoryItem[] }>;
 	listContext?(bank: BankId, opts: { categories?: MemoryCategory[]; kinds?: string[]; statuses?: string[]; taskId?: string; conversationId?: string; limit: number }): Promise<MemoryItem[]>;
 	list(bank: BankId, opts?: { cursor?: string; limit?: number; q?: string }): Promise<{ items: MemoryItem[]; cursor?: string }>;

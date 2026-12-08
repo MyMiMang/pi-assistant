@@ -18,6 +18,7 @@ import { basicMemory } from "./basic.ts";
 import { DEFAULT_MEMORY_BUDGET, HELPER_MEMORY_BUDGET, extractRecallTerms, selectContextMemory } from "./context-select.ts";
 import { hindsightMemory } from "./hindsight/provider.ts";
 import { inferMemoryCategory, newMemoryCategory } from "./category.ts";
+import { filterRetainTurn } from "./turn-filter.ts";
 import type { MemoryCategory, MemoryExport, MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
 
 export type { MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
@@ -238,12 +239,14 @@ export const memory = {
 	async retainTurn(agentId: string, conversationId: string | null, turn: { user: string; assistant: string; actor?: MemoryActor; taskId?: string | null }) {
 		const p = providerFor(agentId);
 		if (!p.retainTurn) return;
-		const user = recallQuery(turn.user, 4000);
-		if (!user || (turn.assistant !== "" && turn.assistant.trim().length < 2) || SECRET_RE.test(user) || SECRET_RE.test(turn.assistant)) return;
+		const filtered = filterRetainTurn({ user: recallQuery(turn.user, 4000), assistant: turn.assistant });
+		if (!filtered.retain) return;
+		const user = filtered.user;
+		if (!user || (filtered.assistant !== "" && filtered.assistant.trim().length < 2) || SECRET_RE.test(user) || SECRET_RE.test(filtered.assistant)) return;
 		const actor = turn.actor ?? "main";
 		const bank = agentBank(agentId);
 		await ready(p, bank, agentId);
-		await p.retainTurn(bank, { user, assistant: turn.assistant, conversationId, taskId: turn.taskId ?? null, actor, status: privileged(actor) ? "verified" : "draft", assistantId: agentId });
+		await p.retainTurn(bank, { user, assistant: filtered.assistant, conversationId, taskId: turn.taskId ?? null, actor, status: privileged(actor) ? "verified" : "draft", assistantId: agentId });
 	},
 
 	async remember(agentId: string, conversationId: string | null, a: RememberArgs) {
@@ -293,14 +296,14 @@ export const memory = {
 		return { id: r.ids?.[0] ?? "", bank, scope, kind, status, async: !!r.async };
 	},
 
-	async recall(agentId: string, conversationId: string | null, query: string, limit = 8, opts?: { taskId?: string | null; parent?: boolean }): Promise<ScopedItem[]> {
+	async recall(agentId: string, conversationId: string | null, query: string, limit = 8, opts?: { taskId?: string | null; parent?: boolean; budget?: "low" | "mid" | "high"; tokenBudget?: number }): Promise<ScopedItem[]> {
 		const p = providerFor(agentId);
 		const ctx = readCtx(conversationId, opts);
 		// 两个库同时查（以前一个接一个，慢的时候两段时间叠加）
 		const banksOut = await Promise.all(
 			[agentBank(agentId), USER_BANK].map(async (bank) => {
 				await ready(p, bank, agentId);
-				return (await p.recall(bank, query, { limit: limit * 2 })).map((i) => scoped(i, bank)).filter((i) => memoryVisible(i, ctx));
+				return (await p.recall(bank, query, { limit: limit * 2, ...(opts?.budget ? { budget: opts.budget } : {}), ...(opts?.tokenBudget ? { tokenBudget: opts.tokenBudget } : {}) })).map((i) => scoped(i, bank)).filter((i) => memoryVisible(i, ctx));
 			}),
 		);
 		const out = banksOut.flat();
@@ -349,7 +352,7 @@ export const memory = {
 		const boot = p.capabilities.mentalModels && p.bootContext?.bind(p);
 		const [visible, related, insights] = await Promise.all([
 			memory.contextItems(agentId, conversationId, opts),
-			(p.capabilities.semanticRecall ? q.trim().length >= 2 : terms.length > 0) ? memory.recall(agentId, conversationId, q, 20, opts) : [],
+			(p.capabilities.semanticRecall ? q.trim().length >= 2 : terms.length > 0) ? memory.recall(agentId, conversationId, q, 20, { ...opts, budget: "low", tokenBudget: 1024 }) : [],
 			boot ? Promise.all([agentBank(agentId), USER_BANK].map(async bank => {
 				await ready(p, bank, agentId);
 				return boot(bank).catch(() => "");
@@ -491,8 +494,14 @@ export const memory = {
 		const rs = await Promise.all(banks.map(([b, s]) => p.reflect!(b, query, s).catch((e: unknown) => ({ error: e }))));
 		const ok = rs.filter((r): r is Exclude<(typeof rs)[number], { error: unknown }> => !("error" in r));
 		if (!ok.length) throw (rs[0] as { error: unknown }).error;
-		const best = ok.reduce((a, b) => ((b.citations?.length ?? 0) > (a.citations?.length ?? 0) ? b : a));
-		return { answer: best.answer, citations: ok.flatMap((r) => r.citations ?? []) };
+		// 空库会返回空回答：不能拿「空回答」当结论，也不能把空库的 0 条依据当成更可信
+		const answered = ok.filter((r) => (r.answer ?? "").trim());
+		if (!answered.length) return { answer: "记忆库里暂时还没有相关记录。", citations: [] };
+		const best = answered.reduce((a, b) => ((b.citations?.length ?? 0) > (a.citations?.length ?? 0) ? b : a));
+		type Citation = NonNullable<(typeof answered)[number]["citations"]>[number];
+		const citations = new Map<string, Citation>();
+		for (const r of answered) for (const c of r.citations ?? []) citations.set(c.id, c);
+		return { answer: best.answer, citations: [...citations.values()] };
 	},
 
 	capabilities: (agentId: string) => providerFor(agentId).capabilities,

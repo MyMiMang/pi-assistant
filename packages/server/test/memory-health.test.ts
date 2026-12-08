@@ -109,11 +109,12 @@ test("健康：连续失败才报 failing；通知 6 小时去重、错误变了
 		health.recordHealth("reflect", { ok: false, error: "反思 502" });
 		health.recordHealth("reflect", { ok: false, error: "反思 502" });
 		health.recordHealth("recall", { ok: true, ms: 300 });
+		assert.equal(health.memoryHealth().level, "slow", "反思连续失败只降黄灯，核心召回恢复后不再红灯");
 		assert.match(health.memoryHealth().summary, /反思/);
-		assert.equal(sent.length, 2, "问题变了 → 马上提醒");
+		assert.equal(sent.length, 2, "从红灯恢复时提醒一次（反思问题本身不重复打扰）");
+		assert.equal((sent[sent.length-1] as { title?: string })?.title, "高级记忆已恢复");
 		health.recordHealth("reflect", { ok: true, ms: 900 });
 		assert.notEqual(health.memoryHealth().level, "failing");
-		assert.equal(sent.at(-1)!.title, "高级记忆已恢复");
 		const n = sent.length;
 		health.recordHealth("recall", { ok: true, ms: 200 });
 		assert.equal(sent.length, n, "恢复只发一次");
@@ -133,6 +134,45 @@ test("健康：连续失败才报 failing；通知 6 小时去重、错误变了
 		assert.equal(health.memoryHealth().level === "failing", false);
 	} finally {
 		off();
+		health.resetHealth();
+	}
+});
+
+test("健康：30 分钟前的失败样本自动过期，健康灯自己恢复", () => {
+	health.resetHealth();
+	const sent: unknown[] = [];
+	health.setNotifier((n) => sent.push(n));
+	const realNow = Date.now;
+	try {
+		let now = realNow();
+		Date.now = () => now;
+		for (let i = 0; i < 3; i++) health.recordHealth("recall", { ok: false, error: "超时" });
+		assert.equal(health.memoryHealth().level, "failing");
+		now += health.SAMPLE_TTL_MS + 1000;
+		assert.equal(health.memoryHealth().level, "ok", "半小时没有新失败就不再锁红灯");
+		assert.equal((sent[sent.length-1] as { title?: string })?.title, "高级记忆已恢复");
+	} finally {
+		Date.now = realNow;
+		health.resetHealth();
+	}
+});
+
+test("健康：反思连续失败 2 次 → 黄灯，不清成红灯；换模型清旧样本立即解除告警", () => {
+	health.resetHealth();
+	health.setNotifier(() => {});
+	try {
+		health.recordHealth("reflect", { ok: false, error: "反思超时" });
+		health.recordHealth("reflect", { ok: false, error: "反思超时" });
+		assert.equal(health.memoryHealth().level, "slow");
+		assert.match(health.memoryHealth().summary, /核心召回与读写仍正常/);
+		health.recordHealth("model", { ok: false, error: "旧模型 404" });
+		health.recordHealth("model", { ok: false, error: "旧模型 404" });
+		health.recordHealth("model", { ok: false, error: "旧模型 404" });
+		assert.equal(health.memoryHealth().level, "failing");
+		health.clearHealthSamples(["model", "reflect"]);
+		assert.equal(health.memoryHealth().level, "ok", "换了模型后旧模型的失败样本立刻清掉");
+		assert.ok(health.memoryHealth().ops.model!.total >= 3, "累计统计保留给浮窗看趋势");
+	} finally {
 		health.resetHealth();
 	}
 });
