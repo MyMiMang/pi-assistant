@@ -57,6 +57,9 @@ const tail = (op: HealthOp) => samples.get(op) ?? [];
 /** 错误压成一句话；连接类错误翻成人话 */
 const short = (e: string) => (/fetch failed|ECONNREFUSED|ECONNRESET|socket hang up/i.test(e) ? "连不上高级记忆服务" : e.replace(/\s+/g, " ").slice(0, 160));
 
+/** 连接级故障的翻译文案（见 short()）；与「超时 / 慢响应」区分，前者是真掉线。 */
+const OUTAGE_ERROR = "连不上高级记忆服务";
+
 function evaluate(now = Date.now()): { level: HealthLevel; summary: string } {
 	// 时间衰减：只按近期样本判断当前健康；历史累计计数（ops）保留给浮窗看趋势
 	const fresh = (op: HealthOp) => tail(op).filter((x) => now - x.at <= SAMPLE_TTL_MS);
@@ -69,6 +72,8 @@ function evaluate(now = Date.now()): { level: HealthLevel; summary: string } {
 	if (streak("model")) return { level: "failing", summary: `记忆模型调用连续失败：${ops.model?.lastError ?? "未知错误"}` };
 	if (streak("recall")) return { level: "failing", summary: `记忆召回连续 ${s("recall").length} 次失败或超时，已临时改用基础记忆` };
 	if (streak("boot")) return { level: "failing", summary: `读取整理好的记忆连续失败：${ops.boot?.lastError ?? "未知错误"}` };
+	// 反思连续失败要分因：连不上服务是真掉线，超时则只是慢，灯的语义不能混。
+	if (streak("reflect", 2) && ops.reflect?.lastError === OUTAGE_ERROR) return { level: "failing", summary: `记忆反思连续失败：${ops.reflect.lastError}` };
 	if (model?.switchedAt && model.active !== model.primary) return { level: "slow", summary: `主记忆模型 ${model.primary} 连续失败，已自动换成备用模型 ${model.active}` };
 	// 反思只是整理/归纳：连续失败或超时不该把整盏灯判成红（召回与读写仍正常）
 	if (streak("reflect", 2)) return { level: "slow", summary: `记忆反思最近连续超时或失败，核心召回与读写仍正常：${ops.reflect?.lastError ?? "未知错误"}` };

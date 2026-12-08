@@ -177,6 +177,24 @@ test("健康：反思连续失败 2 次 → 黄灯，不清成红灯；换模型
 	}
 });
 
+test("健康：反思超时是黄灯，连不上服务才是红灯", () => {
+	health.resetHealth();
+	health.setNotifier(() => {});
+	try {
+		health.recordHealth("reflect", { ok: false, error: "记忆反思超时（120000ms）" });
+		health.recordHealth("reflect", { ok: false, error: "记忆反思超时（120000ms）" });
+		assert.equal(health.memoryHealth().level, "slow", "服务在线、只是慢：不误判成掉线");
+		assert.match(health.memoryHealth().summary, /核心召回与读写仍正常/);
+		health.recordHealth("reflect", { ok: false, error: "fetch failed" });
+		health.recordHealth("reflect", { ok: false, error: "fetch failed" });
+		assert.equal(health.memoryHealth().ops.reflect?.lastError, "连不上高级记忆服务");
+		assert.equal(health.memoryHealth().level, "failing", "连续连不上服务是真掉线，必须红灯");
+		assert.match(health.memoryHealth().summary, /记忆反思连续失败：连不上高级记忆服务/);
+	} finally {
+		health.resetHealth();
+	}
+});
+
 test("健康：召回经常超过 8 秒 → slow（不通知）", () => {
 	health.resetHealth();
 	const sent: unknown[] = [];
