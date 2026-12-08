@@ -53,7 +53,7 @@ export function mountMemoryRoutes(app: Hono<Env>) {
 			const needRestart = sigChanged || JSON.stringify(before.reranker) !== JSON.stringify(after.reranker) || before.mirror !== after.mirror;
 			const embChanged = embeddingSignature(before.embedding) !== embeddingSignature(after.embedding);
 			// 换模型（含备用模型列表）后，旧模型的连续失败样本不该继续把灯锁红
-			if (before.llm !== after.llm || JSON.stringify(before.llmFallbacks) !== JSON.stringify(after.llmFallbacks)) clearHealthSamples(["model", "reflect"]);
+			if (JSON.stringify(before.llm) !== JSON.stringify(after.llm) || JSON.stringify(before.llmFallbacks) !== JSON.stringify(after.llmFallbacks)) clearHealthSamples(["model", "reflect"]);
 			if (needRestart && sidecar.status.state !== "off")
 				void sidecar.restart({ resetStore: embChanged }).then(() => (sigChanged ? resyncAll() : flush()));
 			// 没在运行：现在就清掉旧维度的内嵌库，否则下次启动 Hindsight 会因向量维度不一致直接报错

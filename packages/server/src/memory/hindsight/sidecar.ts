@@ -105,7 +105,6 @@ export function sidecarEnv(o: { s: HindsightSettings; sec: HindsightSecrets; mir
 		HINDSIGHT_API_LLM_STRICT_SCHEMA: "false",
 		HINDSIGHT_API_SKIP_LLM_VERIFICATION: "true",
 		HINDSIGHT_API_LLM_OUTPUT_LANGUAGE: undefined,
-		...LOCAL_RERANK_ENV,
 		...REFLECT_ENV,
 	};
 	const emb = o.s.embedding;
@@ -125,6 +124,7 @@ export function sidecarEnv(o: { s: HindsightSettings; sec: HindsightSecrets; mir
 	if (rr.kind === "off") e.HINDSIGHT_API_RERANKER_PROVIDER = "rrf";
 	else if (rr.kind === "local")
 		Object.assign(e, {
+			...LOCAL_RERANK_ENV,
 			HINDSIGHT_API_RERANKER_PROVIDER: "flashrank",
 			HINDSIGHT_API_RERANKER_FLASHRANK_MODEL: rr.model,
 			HINDSIGHT_API_RERANKER_FLASHRANK_CACHE_DIR: p.flashrank,

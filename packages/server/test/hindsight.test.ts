@@ -16,7 +16,7 @@ const modelsMod = await import("../src/models.ts");
 await modelsMod.initModels(memoryCredentialStore());
 const { sidecar, sidecarEnv, paths, hindsightEnvHash, hindsightEnvInstalled } = await import("../src/memory/hindsight/sidecar.ts");
 const { downloadInfo } = await import("../src/downloads.ts");
-const { flush, mergeLedgerHits, stripRecallEcho, pendingCount, resyncAll, lastSyncError, isDocumentNotFound, hindsightMemory } = await import("../src/memory/hindsight/provider.ts");
+const { flush, mergeLedgerHits, stripRecallEcho, pendingCount, resyncAll, lastSyncError, isDocumentNotFound, isBankKnownEmpty, hindsightMemory } = await import("../src/memory/hindsight/provider.ts");
 const settings = await import("../src/memory/hindsight/settings.ts");
 const { memory } = await import("../src/memory/index.ts");
 const { config } = await import("../src/config.ts");
@@ -365,6 +365,9 @@ test("空库：从没写入过的库直接跳过远程召回与反思（零等�
 		settings.saveHindsightSettings({ mode: "remote", remoteUrl: `http://127.0.0.1:${port}`, remoteKey: "rk" });
 		await sidecar.restart();
 		assert.equal(sidecar.ready, true, sidecar.status.detail);
+		// 空库跳过只在本机自管（local）模式成立：远程模式可能别处已写入，必须实检。
+		const remote = { mode: "remote" as const, remoteUrl: `http://127.0.0.1:${port}`, remoteKey: "rk" };
+		settings.saveHindsightSettings({ mode: "local" });
 		const recalls = () => fake.calls.filter((c: string) => c.endsWith("/memories/recall")).length;
 		const reflects = () => fake.calls.filter((c: string) => c.endsWith("/memories/reflect")).length;
 		const before = recalls();
@@ -373,8 +376,24 @@ test("空库：从没写入过的库直接跳过远程召回与反思（零等�
 		const reflectBefore = reflects();
 		assert.deepEqual(await hindsightMemory.reflect!("agent_never_written", "随便问问", { tags: ["kind:fact"] }), { answer: "", citations: [] });
 		assert.equal(reflects(), reflectBefore, "空库不触发远程反思");
+		settings.saveHindsightSettings(remote);
 	} finally {
 		await sidecar.stop();
 		await fake.stop();
 	}
+});
+
+test("远程模式不做空库跳过；分级重排上限只注入本地重排", () => {
+	settings.saveHindsightSettings({ mode: "remote", remoteUrl: "http://127.0.0.1:1", remoteKey: "rk" });
+	assert.equal(isBankKnownEmpty("agent_remote_unknown"), false, "远程模式不能凭本机账本判空库");
+	assert.equal(isBankKnownEmpty("user"), false, "远程模式的 user 库同样不跳过");
+	const base = { sec: { tenantKey: "tk" }, mirror: "china" as const, proxyUrl: "http://127.0.0.1:9/v1", proxyToken: "pt", uvDir: "/x/bin" };
+	const local = sidecarEnv({ ...base, s: { ...settings.DEFAULTS, reranker: { kind: "local", model: "ms-marco-MultiBERT-L-12" } } });
+	assert.equal(local.HINDSIGHT_API_RERANKER_MAX_CANDIDATES_LOW, "15");
+	assert.equal(local.HINDSIGHT_API_RERANKER_MAX_CANDIDATES_MID, "30");
+	assert.equal(local.HINDSIGHT_API_REFLECT_MAX_ITERATIONS, "5");
+	const remoteRr = sidecarEnv({ ...base, sec: { tenantKey: "tk", rerankerKey: "rk" }, s: { ...settings.DEFAULTS, reranker: { kind: "siliconflow", model: "BAAI/bge-reranker-v2-m3", baseUrl: "https://api.siliconflow.cn/v1" } } });
+	assert.equal(remoteRr.HINDSIGHT_API_RERANKER_MAX_CANDIDATES_LOW, undefined, "云端重排不受本地候选上限约束");
+	assert.equal(remoteRr.HINDSIGHT_API_RERANKER_MAX_CANDIDATES_MID, undefined);
+	assert.equal(remoteRr.HINDSIGHT_API_REFLECT_MAX_ITERATIONS, "5", "反思轮次上限对两种重排都生效");
 });

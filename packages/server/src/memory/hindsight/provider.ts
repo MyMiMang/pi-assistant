@@ -211,6 +211,8 @@ const countRows = (sql: string, ...args: (string | number | null)[]) => (db.prep
  *  - 其它库（agent_*）：没建过远程库、账本为空、也从没自动写过回合 → 空库。
  */
 export function isBankKnownEmpty(bank: BankId): boolean {
+	// 远程模式下别的地方也可能写入过记忆，本机账本为空不能代表远端库为空。
+	if (hindsightSettings().mode === "remote") return false;
 	if (bank === "user") return countRows("SELECT COUNT(*) AS n FROM memory_items WHERE bank = ?", bank) === 0 && countRows("SELECT COUNT(*) AS n FROM memory_sync WHERE bank = ?", bank) === 0;
 	if (retainedBanks.has(bank)) return false;
 	return !db.prepare("SELECT 1 FROM hindsight_banks WHERE bank = ?").get(bank) && countRows("SELECT COUNT(*) AS n FROM memory_items WHERE bank = ?", bank) === 0 && countRows("SELECT COUNT(*) AS n FROM memory_sync WHERE bank = ?", bank) === 0;
