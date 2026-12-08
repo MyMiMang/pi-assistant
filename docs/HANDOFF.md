@@ -2,6 +2,7 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
+- 待发布 `v0.1.0-beta.115`（基于 `04f04fc3`，含 `148d5434`）：**修复新版 Claude Code 登录无法弹出隔离浏览器窗口**——`packages/server/src/claude-egress/login-browser.ts` 白名单补齐 `claude.com`（覆盖 `claude.com` 与 `platform.claude.com` 授权地址），改为真正拉起隔离 Chrome 后再报运行态（失败不缓存 Promise），并对状态接口 `targetUrl` 脱敏去 query（不泄露 OAuth `state`/本地回调端口）。已在 Node 24 独立隔离环境通过 `check:staged`、`typecheck`、5 组专项测试（28/28）及本机真实 `claude.exe`（v2.1.322）+ 真 Google Chrome 隔离弹窗与取消回收实测；待云端 CI/Secrets 全绿后打 tag 发版。
 - 最新已发布 [beta.114](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.114)（`dcde2c27`，含 `488655fa`、`148c1eea`）：**独立「固定代理」页面与反重力全套防泄露**（`cp_mxddtj8bxb0bno`）：
   - 后端（`packages/server/src/egress/`、`routes/egress.ts`、`cli-agents/agy-{account-vault,quota}.ts`、`pi-adapter/cli-models/antigravity.ts`、`cli-services.ts`）：抽离纯 TCP 远程 DNS 代理桥/双平台体检/6 项防泄露隔离浏览器共用底层，落地加密多节点代理池与旧 Claude 无感迁移；反重力对话、模型检测、RT 刷新、后台查额度与账号核验全链路接统一代理池与出口熔断，支持默认代理与按号绑定 IP、切号/改代理自动停旧常驻进程并关旧窗口，落地反重力专属无鉴权回环桥隔离浏览器；
   - 前端（`egress-api.ts`、`EgressProxySettings.tsx`、`EgressProxyNodeForm.tsx`、`EgressProxyNodeCard.tsx`、`EgressChannelSection.tsx`、`IsolatedBrowserCard.tsx`、`AgyEgressSection.tsx`、`ClaudeEgressSection.tsx`、`AgyAccountsSection.tsx`、`SettingsShell.tsx`）：全屏设置左侧「连接」首位新增独立「固定代理」工作台，Claude 减负改为下拉选 IP，反重力及多账号落地按号选 IP 与专属隔离浏览器控制卡；
