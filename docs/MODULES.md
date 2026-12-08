@@ -197,6 +197,9 @@
 | `memory/hindsight/model-filter.ts` | 记忆候选纯生图过滤、显式已选项保留；自动选择复用过滤，不沿用已选豁免 |
 | `test/memory-model-filter.test.ts`、`test/model-settings-backend.test.ts` | 记忆候选、自动选择、渠道快照复用与登出广播的离线回归 |
 | `memory/hindsight/sidecar.ts` | hindsightEnvHash / hindsightEnvInstalled：按当前包哈希统一核验安装与下载完成状态 |
+| `memory/hindsight/limits.ts` | 本地重排分级候选数（low 15 / mid 30）与反思最大迭代（5）官方环境变量常量 |
+| `memory/turn-filter.ts` | 回合自动入库过滤（拦系统事件/纯寒暄、清系统注入块与召回回声、1500/2000 截断） |
+| `memory/recall-rank.ts` | 上下文相关记忆 0.2 最低相关性门槛与 14 天半衰期旧对话流水账时间衰减 |
 | `skills.ts` | 技能库（Pi Agent Skills）；内置技能在 `packages/server/skills/<名字>/SKILL.md`（只读，要在助理上显式启用；`team-onboarding` 是「全能培训师」模板用的组建团队与入职强化） |
 | `skill-assignments.ts` | 每个助理启用哪些技能（唯一事实来源） |
 | `skill-scope.ts` | 技能有效选集（唯一实现） |
@@ -461,7 +464,7 @@
 | `provider-icons.ts` | 自动生成的服务图标（勿手改） |
 | `ModelStrengths.tsx` | 模型擅长标签 |
 | `ImageModels.tsx` | 图片生成模型 |
-| `HindsightSettings.tsx` | 高级记忆设置 |
+| `HindsightSettings.tsx` | 高级记忆设置（含三态健康分级、`speedBadgeMeta` 测速快慢提示、重排序取舍指引） |
 | `MemoryHealthDot.tsx` | 高级记忆健康角标（正常 / 慢 / 出错） |
 | `VoiceSettings.tsx` | 语音配置 |
 | `LocalAsrModels.tsx` | 本地语音模型 |
