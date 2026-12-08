@@ -85,11 +85,32 @@ export function mountMemoryRoutes(app: Hono<Env>) {
 		const steps = await memorySelfTest(m);
 		const bad = steps.filter((x) => !x.ok);
 		const skipped = steps.filter((x) => x.skipped);
-		return c.json({ ok: !bad.length, steps, message: bad.length ? `${bad.map((x) => x.name).join("、")}没通过` : skipped.length ? `${m.provider}/${m.id} 可用（${skipped.map((x) => x.name).join("、")}跳过）` : `${m.provider}/${m.id} 三项检查都通过` });
+		return c.json({ ok: !bad.length, steps, speed: evaluateMemoryModelSpeed(steps), message: bad.length ? `${bad.map((x) => x.name).join("、")}没通过` : skipped.length ? `${m.provider}/${m.id} 可用（${skipped.map((x) => x.name).join("、")}跳过）` : `${m.provider}/${m.id} 三项检查都通过` });
 	});
 }
 
 type Step = { name: string; ok: boolean; ms: number; detail: string; skipped?: boolean };
+
+export type MemoryModelSpeed = { avgModelMs: number; level: "fast" | "moderate" | "slow"; hint: string };
+
+/**
+ * 从自检步骤估算「单次模型往返」耗时，给设置页选模型做参考。
+ * 多轮工具调用含 2 次往返、JSON 输出含 1 次；跳过未运行或失败的步骤，全部无效时返回 null。
+ */
+export function evaluateMemoryModelSpeed(steps: readonly Step[]): MemoryModelSpeed | null {
+	const usable = steps.filter(x => x.ok && !x.skipped && Number.isFinite(x.ms) && x.ms > 0);
+	const rounds: number[] = [];
+	for (const x of usable) {
+		if (x.name === "多轮工具调用") rounds.push(x.ms / 2);
+		else if (x.name === "JSON 输出") rounds.push(x.ms);
+		if (rounds.length >= 2) break;
+	}
+	if (!rounds.length) return null;
+	const avgModelMs = Math.round(rounds.reduce((a, b) => a + b, 0) / rounds.length);
+	if (avgModelMs <= 3500) return { avgModelMs, level: "fast", hint: "响应很快，适合记忆提取与反思" };
+	if (avgModelMs <= 8000) return { avgModelMs, level: "moderate", hint: "速度一般，日常召回可用，反思可能稍慢" };
+	return { avgModelMs, level: "slow", hint: "响应偏慢，记忆反思容易超时，建议换更快的非深度思考模型" };
+}
 const SKIP = "跳过：";
 const TEST_ALIAS = "memory-selftest";
 export async function memorySelfTest(m: { provider: string; id: string }): Promise<Step[]> {

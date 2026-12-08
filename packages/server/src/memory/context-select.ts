@@ -1,5 +1,6 @@
 import { inferMemoryCategory } from "./category.ts";
 import type { ScopedItem } from "./index.ts";
+import { rankContextRelated } from "./recall-rank.ts";
 
 const segmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
 const stop = new Set("这个 那个 什么 怎么 如何 可以 帮忙 请问 需要 关于 以及 进行 继续 一下 我们 你们 他们 是否 and the for what how you your with of to is it in on a an my me".split(" "));
@@ -63,7 +64,7 @@ export function selectContextMemory(input: {
 	add("自动整理出的认识", insights.map(text => ({ text: text.slice(0, Math.max(0, Math.floor((insightBudget - 20) / Math.max(1, insights.length)))) })), insightBudget);
 	const relatedBudget = insights.length ? (helper ? 300 : 500) : 900;
 	add("近期项目事实", rows(own), Math.min(insights.length ? 220 : 350, Math.max(0, remaining - relatedBudget - (insights.length ? 180 : 0))), 3);
-	add("可能相关的较早记忆", rows(related.filter(i => i.status !== "draft")), relatedBudget, 5);
+	add("可能相关的较早记忆", rows(rankContextRelated(related, { now })), relatedBudget, 5);
 	const drafts = all.filter(i => i.status === "draft");
 	const draftRows = parent && drafts.length ? [{ text: `- 本次索引中有 ${drafts.length} 条帮手/后台草稿待核验（用 memory_review 查看，不要直接当成事实）` }] : rows(drafts.filter(i => taskId && i.taskId === taskId));
 	const notes = all.filter(i => i.scope !== "user" && i.kind === "note" && i.status !== "draft" && (!i.expiresAt || i.expiresAt > now));

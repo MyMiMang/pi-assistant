@@ -57,7 +57,7 @@ export function mergeLedgerHits(hs: MemoryItem[], ledger: MemoryItem[], limit: n
 	// 同一句话（账本原文和 Hindsight 抽出的事实一字不差，只差「| Involving: …」后缀）只留分高的那条，免得召回里一条信息出现两遍
 	const seen = new Set<string>();
 	const norm = (t: string) => t.split(" | ")[0].replace(/\s+/g, "").replace(/[。.]$/, "");
-	return [...hs, ...extra.map((b, j) => ({ ...b, score: (pendingIds.has(b.id) ? (hsTop > 0 ? hsTop * 0.9 : 0.6) : (hsTop > 0 ? Math.min(hsTop * 0.65, 0.4) : 0.35)) / (1 + j * 0.01) }))]
+	return [...hs, ...extra.map((b, j) => ({ ...b, meta: { ...b.meta, scoreSource: "ledger" }, score: (pendingIds.has(b.id) ? (hsTop > 0 ? hsTop * 0.9 : 0.6) : (hsTop > 0 ? Math.min(hsTop * 0.65, 0.4) : 0.35)) / (1 + j * 0.01) }))]
 		.sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
 		.filter((x) => !seen.has(norm(x.text)) && !!seen.add(norm(x.text)))
 		.slice(0, limit);
@@ -188,17 +188,20 @@ const turnMeta = (m: Record<string, string>) => ({
 });
 
 const toItem = (bank: string, r: { id: string; text: string; type?: string | null; document_id?: string | null; mentioned_at?: string | null; occurred_start?: string | null; metadata?: Record<string, string> | null; scores?: { final?: number | null } | null }, score: number): MemoryItem | null => {
+	let realScore = false;
 	if (r.scores?.final !== undefined && r.scores.final !== null) {
 		if (!Number.isFinite(r.scores.final) || r.scores.final <= 0) return null;
 		score = r.scores.final;
+		realScore = true;
 	}
+	const scoreSource = realScore ? "hindsight" : "rank";
 	const docId = r.document_id ?? undefined;
 	// 自动写入的对话回合（不在账本里）：作用域信息在 metadata 里，按经历返回
-	if (docId?.startsWith(TURN_DOC)) return { id: `hs_${r.id}`, text: r.text, createdAt: r.mentioned_at ?? new Date().toISOString(), occurredAt: r.occurred_start ?? undefined, score, meta: { ...turnMeta(r.metadata ?? {}), hindsightType: r.type } };
+	if (docId?.startsWith(TURN_DOC)) return { id: `hs_${r.id}`, text: r.text, createdAt: r.mentioned_at ?? new Date().toISOString(), occurredAt: r.occurred_start ?? undefined, score, meta: { ...turnMeta(r.metadata ?? {}), hindsightType: r.type, scoreSource } };
 	const src = docId ? row(docId) : undefined;
 	if (docId && (!src || src.bank !== bank)) return null; // 账本里已删除的，不再返回
 	const meta = src ? metaOf(src) : { kind: r.type === "observation" ? "fact" : "experience" };
-	return { id: docId ?? `hs_${r.id}`, text: r.text, kind: r.type === "observation" ? "observation" : undefined, createdAt: src?.created_at ?? r.mentioned_at ?? new Date().toISOString(), occurredAt: r.occurred_start ?? undefined, score, meta: { ...meta, hindsightType: r.type } };
+	return { id: docId ?? `hs_${r.id}`, text: r.text, kind: r.type === "observation" ? "observation" : undefined, createdAt: src?.created_at ?? r.mentioned_at ?? new Date().toISOString(), occurredAt: r.occurred_start ?? undefined, score, meta: { ...meta, hindsightType: r.type, scoreSource } };
 };
 
 /** 已经自动写过对话回合的库（用来判断“从没写过”的空库，避免误判） */
