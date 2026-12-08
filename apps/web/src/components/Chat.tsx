@@ -2,6 +2,7 @@ import { SubagentTasks } from "./Subagents";
 import { AgentStatusLine } from "./MemberStatus";
 import { JumpToLatest } from "./JumpToLatest";
 import { HostControlBar, HostTierButton } from "./HostControl";
+import { DelegationBar } from "./DelegationBar";
 import { ModelPicker } from "./ModelPicker";
 import { openAgentDetails } from "./InfoPane";
 import { WorkspaceButton } from "./WorkspaceStart";
@@ -172,6 +173,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 				<WorkspaceButton />
 			</header>
 			<HostControlBar />
+			<DelegationBar agentId={agentId} conversationId={convId} />
 			<div
 				ref={scroller}
 				className="pa-scroll"

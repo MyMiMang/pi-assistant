@@ -375,6 +375,8 @@
 |---|---|
 | `ui.tsx` | 通用基础组件（见共用工具清单）；Help焦点转入portal链接不失焦关闭，外移关闭、Tab/独立Esc回归见e2e/help-links-ui.mjs |
 | `Chat.tsx` | 单聊页与输入框工具栏 |
+| `DelegationBar.tsx` | 单聊顶部跨助理委派状态条（单条/多条汇总、展开详情、看现场直达、续跑、行内确认取消、忽略与近期已结束折叠） |
+| `delegation-helpers.ts` | 跨助理委派状态条纯逻辑（8 态与 5 类失败中文映射、告警优先级排序、24h 异常筛选、续跑/取消边界、汇总文案与相对时间） |
 | `ChatMessages.tsx` | 共用消息展示 |
 | `RoomChat.tsx` | 群聊页 |
 | `ChatHistorySearch.tsx` | 单聊与群聊共用的历史搜索入口、结果面板和原文往返 |

@@ -60,7 +60,7 @@ interface State {
 	routinesVersion: number;
 	/** 长期任务看板版本：每次服务端 work.items 事件 +1，面板只按事件刷新，不轮询 */
 	workVersion: number;
-	skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number; claudeEgressVersion: number; egressVersion: number;
+	skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number; claudeEgressVersion: number; egressVersion: number; delegationsVersion: number;
 	tasks: Record<string, Helper[]>;
 	pendingDevices: Device[]; loginEvents: Record<string, any[]>;
 	drawer: boolean;
@@ -163,7 +163,7 @@ export const useStore = create<State>((set, get) => ({
 	messages: {}, convs: {}, msgState: {}, selKey: "",
 	memoryVersion: 0, hindsightVersion: 0, downloads: {},
 	hostVersion: 0, actionsVersion: 0, channelsVersion: 0, proactiveVersion: 0,
-	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0, claudeEgressVersion: 0, egressVersion: 0,
+	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0, claudeEgressVersion: 0, egressVersion: 0, delegationsVersion: 0,
 	tasks: {}, pendingDevices: [], loginEvents: {},
 	cloudflareSteps: [], tunnelSteps: [], desktopVersion: 0,
 	drawer: false,
@@ -558,6 +558,7 @@ export const useStore = create<State>((set, get) => ({
 			case "routines.changed": set({ routinesVersion: get().routinesVersion + 1 }); break;
 			case "skills.changed": set({ skillsVersion: get().skillsVersion + 1 }); break;
 			case "mcp.changed": case "packages.changed": set({ extVersion: get().extVersion + 1 }); break;
+			case "agent_receipt.updated": set({ delegationsVersion: get().delegationsVersion + 1 }); break;
 			case "themes.changed": case "themes.preview": case "themes.apply": handleThemeEvent(e); break;
 		}
 	},
