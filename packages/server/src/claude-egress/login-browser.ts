@@ -157,14 +157,16 @@ export async function prepareClaudeLoginBrowser(input: {
 				if (raw.length > 8192) { req.destroy(); return; }
 			}
 			signal.throwIfAborted();
-			if (!claudeLoginUrl(raw) || !bridge || !root) { res.writeHead(400).end(); return; }
-			const pending = launch ??= launchIsolatedClaudeLoginBrowser({ url: raw, proxyPort: Number(new URL(bridge.url).port),
+			const parsed = claudeLoginUrl(raw);
+			if (!parsed || !bridge || !root) { res.writeHead(400).end(); return; }
+			const pending = launch ??= launchIsolatedClaudeLoginBrowser({ url: parsed.href, proxyPort: Number(new URL(bridge.url).port),
 				profileDir: isolatedProfile(input.dataDir), timezone: input.timezone, chromePath, spawnChrome: input.spawnChrome });
 			try { await pending; }
-			catch (error) { launch = undefined; throw error; }
+			catch (error) { if (launch === pending) launch = undefined; throw error; }
 			// 真正拉起隔离浏览器之后才对外报「运行中」，否则前端会误报已弹窗。
 			signal.throwIfAborted();
-			manager.update({ mode: "running", purpose: "login", targetUrl: raw });
+			// 只保留脱敏后的路径：OAuth 的 state / code_challenge / 本地回调端口绝不外泄。
+			manager.update({ mode: "running", purpose: "login", targetUrl: `${parsed.origin}${parsed.pathname}` });
 			res.writeHead(204).end();
 		} catch { if (!res.writableEnded) res.writeHead(502).end(); }
 	});

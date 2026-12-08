@@ -56,11 +56,15 @@ test("回调前不标运行中，失败不缓存并可重试，成功后进入�
 	assert.equal((await fetch(opener, { method: "POST", body: "https://claude.com/cai/oauth/authorize?client_id=1" })).status, 502);
 	assert.equal(loginBrowserStatus(dataDir).mode, "idle");
 	attempt = "ok";
-	assert.equal((await fetch(opener, { method: "POST", body: "https://claude.com/cai/oauth/authorize?client_id=1" })).status, 204);
+	assert.equal((await fetch(opener, { method: "POST", body: "https://claude.com/cai/oauth/authorize?client_id=1&state=secret_token" })).status, 204);
 	const running = loginBrowserStatus(dataDir);
 	assert.equal(running.active, true);
 	assert.equal(running.mode, "isolated_chrome");
 	assert.equal(running.purpose, "login");
+	// targetUrl 必须脱敏：不得带 query（state / code_challenge）或本地回调端口。
+	assert.equal(running.targetUrl, "https://claude.com/cai/oauth/authorize");
+	assert.ok(!(running.targetUrl ?? "").includes("state"));
+	assert.ok(!(running.targetUrl ?? "").includes("?"));
 	await browser.close();
 	assert.equal(loginBrowserStatus(dataDir).active, false);
 	assert.equal(loginBrowserStatus(dataDir).mode, "idle");
