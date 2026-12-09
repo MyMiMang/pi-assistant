@@ -53,6 +53,11 @@ export interface BridgeRunOptions {
 	onCall?: (call: BridgeCall) => void;
 	/** claude 取消了某个调用（自己超时 / 中止）时调用 */
 	onCancelled?: (toolUseId: string) => void;
+	/**
+	 * 调用前闸门（可选）：返回结果 = 直接拦下（回这个结果，不登记挂起、不调 `onCall`、宿主零执行）；
+	 * 返回 null = 放行。在「工具名是否已知」之前判定，所以恢复重放里的旧工具名也拦得住。
+	 */
+	onToolCallGate?: (call: BridgeCall) => CallToolResult | null;
 }
 
 /** waiting = 调用已到、等回填；early = 结果先到、等调用；done = 已回过；cancelled = 已取消 */
@@ -98,6 +103,13 @@ export class BridgeRun {
 	 * 回填工具结果。调用已到就立刻放行；调用还没到就先存着，等它到了直接返回。
 	 * 返回 false = 这个调用已取消 / 已回过 / 运行已结束，结果被忽略。
 	 */
+	/** 诊断：当前还挂在这条运行上的调用数（被闸门拦下的调用不会进来） */
+	get pendingCount(): number {
+		let n = 0;
+		for (const e of this.entries.values()) if (e.state === "waiting") n++;
+		return n;
+	}
+
 	resolveTool(toolUseId: string, result: CallToolResult): boolean {
 		if (this.closed) return false;
 		const e = this.entries.get(toolUseId) ?? { state: "early" as const };
@@ -170,11 +182,14 @@ export class BridgeRun {
 
 	private async callTool(rpcId: JsonRpcId, params: Record<string, unknown>): Promise<JsonRpcResponse> {
 		const name = typeof params.name === "string" ? params.name : "";
-		if (!this.tools.some((t) => t.name === name)) return rpcErr(rpcId, JSON_RPC_ERROR_CODES.invalidParams, `未知工具：${name}`);
-		if (this.closed) return rpcOk(rpcId, cancelledResult());
 		const meta = isObj(params._meta) ? params._meta : {};
 		const toolUseId = (this.opts.callKey ?? claudeCallKey)(meta) ?? `rpc-${rpcId}`;
 		const args = isObj(params.arguments) ? params.arguments : {};
+		// 闸门在最前面：拦下的调用当拍回结果，不登记挂起、不进工具表
+		const gated = this.opts.onToolCallGate?.({ toolUseId, name, args });
+		if (gated) return rpcOk(rpcId, gated);
+		if (!this.tools.some((t) => t.name === name)) return rpcErr(rpcId, JSON_RPC_ERROR_CODES.invalidParams, `未知工具：${name}`);
+		if (this.closed) return rpcOk(rpcId, cancelledResult());
 		const e = this.entries.get(toolUseId);
 		if (e?.state === "cancelled") return rpcOk(rpcId, cancelledResult());
 		if (e?.state === "early" && e.result) {
@@ -229,6 +244,13 @@ export class ToolBridge {
 
 	get size(): number {
 		return this.runs.size;
+	}
+
+	/** 诊断：所有运行里还挂着的调用总数 */
+	get pendingCount(): number {
+		let n = 0;
+		for (const r of this.runs.values()) n += r.pendingCount;
+		return n;
 	}
 }
 

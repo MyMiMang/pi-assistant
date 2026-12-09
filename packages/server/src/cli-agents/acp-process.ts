@@ -124,6 +124,11 @@ export class AcpProcess {
 	readonly done: Promise<AcpExit>;
 	/** 会话 id：续用时一开始就有，新开的从 `session/new` 得到 */
 	sessionId: string | undefined;
+	/** 握手 / session 建立完成的信号（测试与上层可等待；不会 reject） */
+	get whenReady(): Promise<void> {
+		return this.ready;
+	}
+
 	private client: RpcClient | undefined;
 	private dir: string | undefined;
 	private sink: AcpSink | undefined;
@@ -145,6 +150,7 @@ export class AcpProcess {
 	/** 原样 initialize 回包，供上层读取能力和认证方法，不做登录探测。 */
 	initializeResult: unknown;
 	private acceptingUpdates = false;
+	private handshakeDone = false;
 	/** 能力不支持 load 而新建，必须使用上层提供的完整历史输入。 */
 	private freshFallback = false;
 	private readonly replayTools = new Set<string>();
@@ -244,6 +250,7 @@ export class AcpProcess {
 		if (!this.sessionId) this.sessionId = isObj(res) && typeof res.sessionId === "string" ? res.sessionId : undefined;
 		if (!this.sessionId) throw new Error("session/new 没有返回会话 id");
 		this.learnOptions(isObj(res) ? res.configOptions : undefined);
+		this.handshakeDone = true;
   if (native && isObj(res) && isObj(res.models)) {
    const list = res.models.availableModels;
    this.legacyModels = Array.isArray(list) ? list.filter(isObj).flatMap(m => typeof m.modelId === "string" ? [m.modelId] : []) : [];
@@ -313,6 +320,16 @@ export class AcpProcess {
 		this.deliver({ type: "result", stopReason, isError, text, usage, sessionId: this.sessionId ?? "" });
 		if (this.aborted) { if (stopReason !== "inactivity") this.client?.close(); }
 		else this.armIdle();
+	}
+
+	/**
+	 * 供独立 MCP 工具桥判定：这个进程此刻处在哪个阶段。
+	 * loading = 握手 / session 建立 / load 重放（这段时间来的工具调用一律不执行）；
+	 * prompt = 真正在跑 session/prompt 的受理段；idle = 一轮结束 / 取消之后。
+	 */
+	get phase(): "loading" | "prompt" | "idle" {
+		if (this.acceptingUpdates) return "prompt";
+		return this.handshakeDone ? "idle" : "loading";
 	}
 
 	/** 往命令行发一轮用户输入（ACP 内容块）。进程已结束返回 false。 */

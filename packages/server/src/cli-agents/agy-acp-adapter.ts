@@ -8,13 +8,16 @@
  *   不退回直连。代理变量只从门禁给出的那一份里取，不从宿主环境继承。
  * - **按账号 + 进程世代隔离**：每个账号一份 HOME / 工作目录 / 运行目录；切账号推进世代，旧世代的迟到通知、工具调用、权限请求全部丢弃。
  *
+ * 每次启动的环境都来自一份**不可变快照**（账号档案 + 世代 + 门禁 verdict 一起冻结）：等门禁期间账号被切走、
+ * 门禁异常、门禁没跑完，都不会带着半套环境起进程。
+ *
  * 阶段一没有接进生产入口：这里只提供可独立测试的适配层（配置、环境、门禁、账本、闸门），
  * 由总管决定什么时候在 `cli-models/acp.ts` / `cli-channel-service.ts` 里挂上。
  */
 import { join } from "node:path";
 import type { AcpProfile } from "./acp-process.ts";
 import { AGY_ENV_ISOLATION, AgyIsolationError, agyAcpEnv, prepareAgyAcpProfile, type AgyAcpProfile } from "./agy-acp-profile.ts";
-import { AGY_ACP_QUOTA, AgyGuardedBridge, AgySessionRegistry, type AgyTurnToken } from "./agy-acp-session.ts";
+import { AGY_ACP_QUOTA, AgyGuardedBridge, AgySessionRegistry, type AgyProcessToken, type AgyTurnToken } from "./agy-acp-session.ts";
 import { toolBridge, type ToolBridge } from "./tool-bridge.ts";
 
 export class AgyEgressError extends Error {
@@ -62,6 +65,26 @@ export function agyEgressBlocker(verdict: AgyEgressVerdict): string | null {
 	return null;
 }
 
+export type AgyAcpErrorKind = "auth" | "network" | "generic";
+
+const AUTH_PATTERNS = [/authentication required/i, /not authenticated/i, /please (?:sign|log) ?in/i, /login required/i, /sign in to continue/i];
+const NETWORK_PATTERNS = [/authmethods?/i, /enetunreach|enotfound|econnrefused|econnreset|etimedout|eai_again|socket hang up|getaddrinfo|network|fetch failed|proxy/i, /\b40[13]\b/, /\b50[234]\b/];
+
+/**
+ * 失败归类：只有官方**明确的认证拒绝**才算「需要登录」。
+ * JSON-RPC `-32000`（agy 也用它报 MCP 启动失败）、裸 403、含 authMethod 字样（说明是接口形状 / 传输问题）都不算。
+ */
+export function classifyAgyAcpError(input: string | { message?: string; code?: number }): AgyAcpErrorKind {
+	const raw = typeof input === "string" ? input : `${input.code ?? ""} ${input.message ?? ""}`;
+	const text = raw.trim();
+	if (!text) return "generic";
+	// 明确文字（“Authentication required”等）优先：即使回包同时带状态码，也是官方在要求登录
+	if (AUTH_PATTERNS.some((re) => re.test(text))) return "auth";
+	// 形状 / 传输问题：-32000（agy 也用它报 MCP 启动失败）、裸 403/401、含 authMethod 字样、网络错误
+	if (NETWORK_PATTERNS.some((re) => re.test(text))) return "network";
+	return "generic";
+}
+
 export interface AgyAcpDeps {
 	dataDir: string;
 	/** Pi 内部生成的不透明账号档案 ID（不含邮箱 / 主题） */
@@ -80,9 +103,27 @@ export interface AgyAcpDeps {
 
 export interface AgyAcpStart {
 	token: AgyTurnToken;
+	process: AgyProcessToken;
 	profile: AgyAcpProfile;
 	command: string;
-	env: Record<string, string>;
+}
+
+/** 一次启动尝试的不可变快照：账号档案、世代、命令一起冻结，后来者改不了。 */
+interface AgyLaunchSnapshot {
+	readonly id: number;
+	readonly conversationId: string;
+	readonly profileId: string;
+	readonly epoch: number;
+	readonly profile: AgyAcpProfile;
+	readonly command: string;
+}
+
+/** 快照外面这层是可变的：门禁结果、是否已被取走、是否被切号取消。 */
+interface AgyLaunchAttempt {
+	readonly snapshot: AgyLaunchSnapshot;
+	gate?: { readonly enabled: boolean; readonly env?: Record<string, string>; readonly blocker: string | null };
+	aborted?: string;
+	consumed?: boolean;
 }
 
 /**
@@ -92,12 +133,11 @@ export interface AgyAcpStart {
  */
 export function createAgyAcpAdapter(deps: AgyAcpDeps) {
 	const sessions = new AgySessionRegistry();
-	const bridge = new AgyGuardedBridge(() => Boolean(current) && sessions.isAccepting(current), deps.toolBridge ?? toolBridge);
-	let current: AgyTurnToken | undefined;
-	let gateEnv: Record<string, string> | undefined;
-	let gateEnabled = false;
-	/** 本轮门禁是否已经跑过（负责在进程启动前拦住）；没有跑过时 `env` 直接抛错，绝不带着半套环境起进程 */
-	let gateDone = false;
+	const bridge = new AgyGuardedBridge((process, phase) => sessions.callVerdict(process, phase), deps.toolBridge ?? toolBridge);
+	/** 还没被 env() 取走的启动尝试；同一时刻多于一个就拒绝（宁可拦，不猜） */
+	const launches = new Map<number, AgyLaunchAttempt>();
+	let seq = 0;
+	let closed = false;
 
 	const profile: AcpProfile = {
 		mode: "native",
@@ -105,28 +145,23 @@ export function createAgyAcpAdapter(deps: AgyAcpDeps) {
 		toolPrefix: "pia_",
 		args: () => (deps.processPerSession ? ["acp", "--process-per-session"] : ["acp"]),
 		env: (input) => {
-			if (gateEnabled && !gateDone) throw new AgyEgressError("proxy", "专属代理已启用，但这一轮没有先过代理门禁，拒绝启动");
-			const isolated = prepareAgyAcpProfile(deps.dataDir, deps.accountProfileId());
-			return agyAcpEnv({ profile: isolated, baseEnv: input.baseEnv, egressEnv: gateEnv });
+			const ready = [...launches.values()].filter((attempt) => !attempt.consumed && !attempt.aborted);
+			if (ready.length !== 1) throw new AgyEgressError("isolation", "启动环境未就绪（没有唯一待启动轮次），拒绝启动反重力 ACP");
+			const attempt = ready[0];
+			if (attempt.aborted) throw new AgyEgressError("isolation", attempt.aborted);
+			const snapshot = attempt.snapshot;
+			if (deps.accountProfileId() !== snapshot.profileId) throw new AgyEgressError("isolation", "账号在启动前被切走，拒绝用旧档案启动");
+			if (!attempt.gate) throw new AgyEgressError("proxy", "这一轮没有跑完代理门禁，拒绝启动");
+			attempt.consumed = true;
+			launches.delete(snapshot.id);
+			return agyAcpEnv({ profile: snapshot.profile, baseEnv: input.baseEnv, egressEnv: attempt.gate.env });
 		},
-		prepare: () => {
-			prepareAgyAcpProfile(deps.dataDir, deps.accountProfileId());
-		},
+		// 账号目录已在 startTurn 里按冻结快照建好（AcpProcess 的 prepare 不携带账号档案，不能在这里再读一次会变的 deps）
+		prepare: () => {},
 		runFiles: () => [],
-		mcpServers: (url: string, token: string) => [{ name: "pia", url, headers: { authorization: `Bearer ${token}` } }],
+		// ACP 的 mcpServers 用的是 { type: "http", url, headers: [{ name, value }] }（与 agy 官方一致）
+		mcpServers: (url: string, token: string) => [{ type: "http", name: "pia", url, headers: [{ name: "authorization", value: `Bearer ${token}` }] }],
 	};
-
-	async function gate(): Promise<void> {
-		const verdict = await deps.egress({ subject: deps.subject(), purpose: "cli" });
-		// 先记下「代理已启用」再判定：判定失败时 `env()` 也会拦，fail-closed 不依赖调用顺序
-		gateEnabled = verdict.enabled;
-		gateDone = false;
-		const blocker = agyEgressBlocker(verdict);
-		if (blocker) throw new AgyEgressError(verdict.denied ? "proxy" : "isolation", blocker);
-		gateEnabled = verdict.enabled;
-		gateEnv = verdict.enabled ? verdict.env : undefined;
-		gateDone = true;
-	}
 
 	return {
 		profile,
@@ -134,25 +169,73 @@ export function createAgyAcpAdapter(deps: AgyAcpDeps) {
 		bridge,
 		quota: AGY_ACP_QUOTA,
 		envIsolation: AGY_ENV_ISOLATION,
-		/** 当前轮（给闸门 / 宿主判断用） */
-		current: () => current,
+		/** 当前轮（给闸门 / 宿主判断用）：判定以注册时绑定的进程为准，这里只是诊断 */
+		phaseOf: (turn: AgyTurnToken) => sessions.phaseOf(turn),
 		async startTurn(): Promise<AgyAcpStart> {
+			if (closed) throw new AgyEgressError("isolation", "适配层已关闭");
 			const command = deps.command();
 			if (!command) throw new AgyIsolationError("没有找到官方 agy，不能启动反重力 ACP");
+			// 一次性冻结：后面所有判断都用这份，不再二次读取会变的 deps
 			const conversationId = deps.conversationId();
-			const isolated = prepareAgyAcpProfile(deps.dataDir, deps.accountProfileId());
-			await gate();
-			const token = sessions.beginTurn(conversationId, isolated.profileId);
-			current = token;
-			return { token, profile: isolated, command, env: agyAcpEnv({ profile: isolated, baseEnv: process.env, egressEnv: gateEnv }) };
+			const profileId = deps.accountProfileId();
+			const epoch = sessions.epochOf(conversationId);
+			const snapshot: AgyLaunchSnapshot = Object.freeze({
+				id: (seq += 1),
+				conversationId,
+				profileId,
+				epoch,
+				profile: prepareAgyAcpProfile(deps.dataDir, profileId),
+				command,
+			});
+			const attempt: AgyLaunchAttempt = { snapshot };
+			launches.set(snapshot.id, attempt);
+			let verdict: AgyEgressVerdict;
+			try {
+				verdict = await deps.egress({ subject: deps.subject(), purpose: "cli" });
+			} catch (error) {
+				launches.delete(snapshot.id);
+				throw new AgyEgressError("proxy", `代理门禁没有完成：${error instanceof Error ? error.message : String(error)}`);
+			}
+			if (attempt.aborted) {
+				launches.delete(snapshot.id);
+				throw new AgyEgressError("isolation", attempt.aborted);
+			}
+			// 等门禁期间被切号 / 换档案 → 拒绝这套快照（不拿旧档案配新世代启动）
+			const nowEpoch = sessions.epochOf(snapshot.conversationId);
+			if (nowEpoch !== snapshot.epoch || deps.accountProfileId() !== snapshot.profileId) {
+				launches.delete(snapshot.id);
+				throw new AgyEgressError("isolation", "等待代理门禁期间账号已切换，拒绝用旧档案启动反重力 ACP");
+			}
+			const blocker = agyEgressBlocker(verdict);
+			attempt.gate = Object.freeze({ enabled: verdict.enabled, env: verdict.env, blocker });
+			if (blocker) {
+				launches.delete(snapshot.id);
+				throw new AgyEgressError(verdict.denied ? "proxy" : "isolation", blocker);
+			}
+			// 进程绑定：从这一刻起，独立 MCP 闸门只看这个进程身份
+			const proc = sessions.beginProcess(snapshot.conversationId, snapshot.profileId);
+			const token = sessions.beginTurn(proc, "recovery");
+			// 环境在 AcpProcess 真正 spawn 时由 profile.env 从这份冻结快照取（并再核对账号没变）
+			return { token, process: proc, profile: snapshot.profile, command };
+		},
+		/**
+		 * 交给 AcpProcess 的桥：注册时绑定这个进程身份；判受理只看进程自己的真实阶段（phase()）。
+		 * 旧进程的桥在账号切走、或新进程开新轮之后，一律按 stale-process / recovery / idle 拒绝。
+		 */
+		bridgeFor(process: AgyProcessToken, phase: () => "loading" | "prompt" | "idle"): ToolBridge {
+			return bridge.forProcess(process, phase);
+		},
+		/** 握手 / load 完成，要真正发 prompt 了：受理窗口从 recovery 切到 prompt */
+		beginPrompt(token: AgyTurnToken): boolean {
+			return sessions.markPromptActive(token);
 		},
 		endTurn(token?: AgyTurnToken): void {
 			if (token) sessions.endTurn(token);
-			if (current === token) current = undefined;
 		},
-		/** 切账号 / 停旧进程：推进世代，旧世代一切事件立刻作废（含独立 MCP 闸门） */
+		/** 切账号 / 停旧进程：先作废还在等门禁的启动，再推进世代（旧世代一切事件立刻作废） */
 		switchAccount(): { previousEpoch: number; epoch: number } {
-			current = undefined;
+			for (const attempt of launches.values()) attempt.aborted = "账号切换中，这一轮启动被取消";
+			launches.clear();
 			return sessions.switchAccount(deps.conversationId());
 		},
 		/** 官方会话 / 运行目录，按账号隔离（不同账号不同目录） */
@@ -164,6 +247,15 @@ export function createAgyAcpAdapter(deps: AgyAcpDeps) {
 		},
 		recordUsage(token: AgyTurnToken): boolean {
 			return sessions.recordUsage(token);
+		},
+		pendingLaunches(): number {
+			return launches.size;
+		},
+		close(): void {
+			closed = true;
+			for (const attempt of launches.values()) attempt.aborted = "适配层已关闭";
+			launches.clear();
+			sessions.close();
 		},
 	};
 }
