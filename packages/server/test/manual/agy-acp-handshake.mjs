@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// 不登录的 ACP 握手探针：只发 initialize，打印官方公布的能力，然后关掉 stdin 结束进程。
-// 不登录、不建会话、不写真实 HOME（配合 agy-acp-macos.sb 在一次性目录里跑）。
-// 用法：node agy-acp-handshake.mjs --agy /path/to/agy [--timeout 20000]
+// 不登录的 ACP 握手探针：只发 initialize，按协议回包判定成功，不靠输出文本猜。
+// 退出码：0=回包结构合格；1=回包是错误或结构不合格；2=进程起不来；3=超时；4=未发出请求。
+// 用法：node agy-acp-handshake.mjs --agy <可执行文件> [--timeout 20000]
 import { spawn } from "node:child_process";
 
 const args = process.argv.slice(2);
@@ -18,34 +18,28 @@ if (!agy) {
 
 const child = spawn(agy, ["acp"], {
   stdio: ["pipe", "pipe", "pipe"],
+  cwd: process.cwd(),
   env: { ...process.env, PIA_ACP_PROBE: "1" },
 });
 const stderr = [];
 child.stderr.on("data", (b) => stderr.push(String(b)));
 
 let out = "";
-let finished = false;
-const send = (msg) => {
-  try {
-    child.stdin.write(`${JSON.stringify(msg)}\n`);
-  } catch (err) {
-    console.error("写入失败：", err.message);
-  }
-};
+let settled = false;
 const finish = (code, text) => {
-  if (finished) return;
-  finished = true;
-  console.log(text);
+  if (settled) return;
+  settled = true;
+  (code === 0 ? console.log : console.error)(text);
   try {
     child.stdin.end();
   } catch {}
-  setTimeout(() => child.kill("SIGTERM"), 300).unref?.();
+  setTimeout(() => child.kill("SIGTERM"), 200).unref?.();
   process.exitCode = code;
-  setTimeout(() => process.exit(code), 1200).unref?.();
+  setTimeout(() => process.exit(code), 1000).unref?.();
 };
 
 const timer = setTimeout(() => {
-  finish(1, `✗ 握手超时（${timeoutMs}ms）；stderr：${stderr.join("").trim().slice(0, 500)}`);
+  finish(3, `✗ 握手超时（${timeoutMs}ms）；stderr：${stderr.join("").trim().slice(0, 400)}`);
 }, timeoutMs);
 
 child.on("error", (err) => {
@@ -53,10 +47,48 @@ child.on("error", (err) => {
   finish(2, `✗ 进程起不来：${err.message}`);
 });
 
+const checkResult = (msg) => {
+  if (msg.error) {
+    finish(1, `✗ 握手被拒（这是失败，不是成功）：${JSON.stringify(msg.error).slice(0, 300)}`);
+    return;
+  }
+  const res = msg.result;
+  if (!res || typeof res !== "object") {
+    finish(1, "✗ 回包没有 result 对象");
+    return;
+  }
+  if (typeof res.protocolVersion !== "number") {
+    finish(1, "✗ 回包缺 protocolVersion（不是合格握手）");
+    return;
+  }
+  if (!res.agentCapabilities || typeof res.agentCapabilities !== "object") {
+    finish(1, "✗ 回包缺 agentCapabilities");
+    return;
+  }
+  if (!Array.isArray(res.authMethods)) {
+    finish(1, "✗ 回包缺 authMethods 数组");
+    return;
+  }
+  clearTimeout(timer);
+  const caps = res.agentCapabilities;
+  const sess = caps.sessionCapabilities ?? {};
+  const prompt = caps.promptCapabilities ?? {};
+  console.log("✓ 握手回包结构合格");
+  console.log(`  protocolVersion=${res.protocolVersion}`);
+  console.log(`  loadSession=${caps.loadSession === true}`);
+  console.log(`  sessionCapabilities=${Object.entries(sess).filter(([, v]) => v).map(([k]) => k).join(",") || "(空)"}`);
+  console.log(`  prompt.image=${prompt.image === true} prompt.embeddedContext=${prompt.embeddedContext === true}`);
+  console.log(`  authMethods=${res.authMethods.map((m) => m.id).join(",") || "(空)"}`);
+  finish(0, "（探针结束：未登录、未建会话）");
+};
+
 child.stdout.on("data", (buf) => {
   out += String(buf);
-  for (const line of out.split("\n")) {
-    if (!line.trim()) continue;
+  let idx;
+  while ((idx = out.indexOf("\n")) >= 0) {
+    const line = out.slice(0, idx).trim();
+    out = out.slice(idx + 1);
+    if (!line || settled) continue;
     let msg;
     try {
       msg = JSON.parse(line);
@@ -64,42 +96,22 @@ child.stdout.on("data", (buf) => {
       continue;
     }
     if (msg.id !== 1) continue;
-    clearTimeout(timer);
-    if (msg.error) {
-      finish(1, `✗ 握手被拒：${JSON.stringify(msg.error).slice(0, 400)}`);
-      return;
-    }
-    const res = msg.result ?? {};
-    const caps = res.agentCapabilities ?? {};
-    console.log("✓ 握手成功");
-    console.log(`  协议版本：${res.protocolVersion ?? "(未提供)"}`);
-    console.log(`  会话恢复 loadSession：${caps.loadSession === true}`);
-    const sess = caps.sessionCapabilities ?? {};
-    console.log(`  会话能力：${Object.entries(sess).filter(([, v]) => v).map(([k]) => k).join(", ") || "(无)"}`);
-    const prompt = caps.promptCapabilities ?? {};
-    console.log(`  提示能力：图片=${prompt.image === true} 内嵌上下文=${prompt.embeddedContext === true}`);
-    console.log(`  登录方式：${(res.authMethods ?? []).map((m) => `${m.id}(${m.name ?? m.type ?? "?"})`).join(", ") || "(未提供)"}`);
-    finish(0, "（探针结束：未登录、未建会话）");
+    checkResult(msg);
     return;
   }
 });
 
 child.on("exit", (code, signal) => {
-  if (finished) return;
+  if (settled) return;
   clearTimeout(timer);
-  const tail = stderr.join("").trim().slice(0, 500);
-  finish(
-    code === 0 ? 0 : 1,
-    `✗ 进程提前退出（code=${code ?? "null"} signal=${signal ?? "-"}）；stderr：${tail || "(空)"}`,
-  );
+  finish(1, `✗ 进程提前退出（code=${code ?? "null"} signal=${signal ?? "-"}）；stderr：${stderr.join("").trim().slice(0, 400) || "(空)"}`);
 });
 
-send({
-  jsonrpc: "2.0",
-  id: 1,
-  method: "initialize",
-  params: {
-    protocolVersion: 1,
-    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-  },
-});
+child.stdin.write(
+  `${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } } },
+  })}\n`,
+);

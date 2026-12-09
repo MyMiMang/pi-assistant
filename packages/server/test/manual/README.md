@@ -14,9 +14,13 @@
 
 ## 文件
 
-- `agy-acp-macos.sb`：macOS 沙箱配置。默认拒绝；真实 `$HOME` 不可读不可写（凭证与系统钥匙串都在里面，配置里不点名具体文件）；出站**只**放行 `localhost:<PROXY_PORT>`。
+- `agy-acp-macos.sb`：macOS 沙箱配置模板（占位符由脚本替换）。默认放行 + 精准拒绝：真实 `$HOME` 不可读不可写（凭证与系统钥匙串都在里面，配置不点名具体文件）；除 `localhost:<代理端口>` 外 TCP 出站被内核拒绝。
+  为什么不是「默认全拒 + 白名单」：本机实测那样会把 dyld/系统缓存也挡住，二进制直接 Abort，测出来的“被拒”无法归因。代价是 mach-lookup、其余路径、系统服务**不在**保证范围内。
+- `fake-agy-acp.mjs`：假 ACP 程序，只回 `initialize`；`--fail-auth` 时回 `-32000`，用来验证失败退出码能传出去。
+- `agy-acp-sandbox-check.test.ts`（在 `test/`）：把 `--selftest` 纳入自动回归，非 macOS 跳过。
 - `agy-acp-sandbox-check.sh`：`bash agy-acp-sandbox-check.sh` 做系统层强制自检（不启动任何官方进程）。
-  自检通过标准：真实 HOME 被拒 + 一次性目录可写 + **非代理端口 `EPERM`** + 代理端口是 `ECONNREFUSED`（放行路径通到网络栈，只是没人监听）。
+  自检通过标准：真实 HOME 被拒 + 一次性目录可写 + 现取舍行端口有监听时 `CONNECTED`、无监听时 `ECONNREFUSED` + **现取拒绝端口 `EPERM`** + 假程序握手退出码 0、认证拒绝退出码 1。
+  端口每次现取，不依赖本机固定端口；出现 `CONNECTED` 与「应无监听」矛盾时直接判失败，不写成死代理。
 - `agy-acp-handshake.mjs`：不登录的 `initialize` 探针，只打印官方公布的能力，不建会话。
 - `agy-acp-macos-first-run.md`：macOS 首测的环境选择、可执行步骤、人工登录前后的证据/门禁矩阵。
 
