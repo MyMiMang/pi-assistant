@@ -257,6 +257,13 @@ export function createAgyAcpAdapter(deps: AgyAcpDeps) {
 		endTurn(token?: AgyTurnToken): void {
 			if (token) sessions.endTurn(token);
 		},
+		/**
+		 * 宿主侧接线：子进程真的退出（崩溃 / 被停）时按**这个进程身份**结清登记，
+		 * 只清它自己的轮次，不动同会话的其他轮次；之后同一账号档案可以重新拿到新进程。
+		 */
+		endProcess(process: AgyProcessToken): void {
+			sessions.endProcess(process);
+		},
 		/** 切账号 / 停旧进程：先作废还在等门禁的启动，再推进世代（旧世代一切事件立刻作废） */
 		switchAccount(): { previousEpoch: number; epoch: number } {
 			for (const launch of launches) launch.aborted = "账号切换中，这一轮启动被取消";

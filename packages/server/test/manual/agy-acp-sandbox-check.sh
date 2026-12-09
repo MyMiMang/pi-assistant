@@ -10,7 +10,28 @@
 #       真跑官方程序必须另行人工授权（见 README / agy-acp-macos-first-run.md）。
 set -uo pipefail
 
-NODE="${NODE:-node}"
+# Node 解析：显式 NODE 环境变量 → PATH → 常见安装位置；都找不到就明确报先决条件（不自动安装）
+resolve_node() {
+  if [ -n "${NODE:-}" ]; then printf '%s' "$NODE"; return 0; fi
+  local c
+  if c="$(command -v node 2>/dev/null)" && [ -n "$c" ]; then printf '%s' "$c"; return 0; fi
+  for c in /opt/homebrew/opt/node@24/bin/node /opt/homebrew/opt/node/bin/node /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
+    [ -x "$c" ] && printf '%s' "$c" && return 0
+  done
+  return 1
+}
+if ! NODE="$(resolve_node)"; then
+  cat >&2 <<'EOF'
+先决条件不满足：找不到 Node.js（>= 20）。
+
+本脚本不安装依赖、不改 PATH、不动系统。请任选一种方式提供 Node：
+  1) 把 Node 加进 PATH 再跑：export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
+  2) 或直接指定：NODE=/opt/homebrew/opt/node@24/bin/node bash test/manual/agy-acp-sandbox-check.sh --selftest
+
+其余先决条件：macOS（需要 /usr/bin/sandbox-exec，系统自带，免提权）、bash 3.2+。
+EOF
+  exit 3
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROFILE_TEMPLATE="$HERE/agy-acp-macos.sb"
 PROBE="$HERE/agy-acp-handshake.mjs"
