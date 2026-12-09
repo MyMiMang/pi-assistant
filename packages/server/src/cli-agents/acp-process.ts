@@ -98,6 +98,12 @@ export interface AcpProcessOptions {
 	idleMs?: number;
 	baseEnv?: NodeJS.ProcessEnv;
 	extraEnv?: Record<string, string>;
+	/**
+	 * 上层绑定的启动环境（可选）：给了就完全替代 `profile.env`。
+	 * 反重力用它把环境钉在「这一次启动」的账号 / 世代 / 代理结果快照上；
+	 * 没给就是原有行为，其他渠道不受影响。
+	 */
+	envOverride?: (input: { baseEnv?: NodeJS.ProcessEnv; command: string; dataDir: string; runDir: string; extra?: Record<string, string> }) => NodeJS.ProcessEnv;
 	/** 测试可换成独立的工具桥登记表 */
 	bridge?: ToolBridge;
 	/** native：宿主异步审批，返回原样 optionId；只接受 allow_once / reject_once。 */
@@ -217,7 +223,7 @@ export class AcpProcess {
 				command: o.command,
 				args: o.profile.args(o.workDir),
 				cwd: o.workDir,
-				env: o.profile.env({ baseEnv: o.baseEnv, command: o.command, dataDir: o.dataDir, runDir: dir, extra: o.extraEnv }),
+				env: (o.envOverride ?? o.profile.env)({ baseEnv: o.baseEnv, command: o.command, dataDir: o.dataDir, runDir: dir, extra: o.extraEnv }),
 				onNotification: (method, params) => this.onNotification(method, params),
 				onRequest: (id, method, params) => this.onServerRequest(id, method, params),
 				onExit: (exit) => this.onExit(exit),

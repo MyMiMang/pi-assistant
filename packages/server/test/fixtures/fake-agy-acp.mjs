@@ -121,7 +121,7 @@ async function onRequest(msg) {
 			if (!sessions.has(sessionId)) sessions.set(sessionId, { replayed: false });
 			mcp = msg.params?.mcpServers?.[0] ?? null;
 			log(`load:${sessionId}`);
-			
+
 			process.stderr.write(`[fake] load start ${sessionId} mcp=${Boolean(mcp?.url)}\n`);
 			if (!loaded.has(sessionId)) {
 				loaded.add(sessionId);
@@ -133,7 +133,7 @@ async function onRequest(msg) {
 				// 恢复重放真的走一次 HTTP 工具桥：宿主侧必须拦下（不执行、立刻结束）
 				process.stderr.write("[fake] replay call begin\n");
 				const replay = await bridgeCall("pia_replay_tool", { path: "/replay-protected" });
-				
+
 				process.stderr.write(`[fake] replay call done ${JSON.stringify(replay).slice(0,80)}\n`);
 				log(`replay:${JSON.stringify(replay).slice(0, 160)}`);
 			}
@@ -144,7 +144,7 @@ async function onRequest(msg) {
 			const sessionId = msg.params?.sessionId;
 			notify("session/update", { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } });
 			const tool = await bridgeCall("pia_write", { path: "/workspace/out.txt", content: "hello" });
-			
+
 			log(`tool:${JSON.stringify(tool).slice(0, 120)}`);
 			if (promptsInProcess === 1) await sleep(600);
 			return respond(msg.id, {

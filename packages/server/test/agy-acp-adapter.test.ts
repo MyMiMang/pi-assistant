@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { after, describe, it } from "node:test";
 import { AgyEgressError, agyAcpCallKey, classifyAgyAcpError, agyEgressBlocker, agyEgressEnvReady, createAgyAcpAdapter, type AgyEgressVerdict } from "../src/cli-agents/agy-acp-adapter.ts";
 import { AGY_CREDENTIAL_ENV, AGY_ENV_ISOLATION, AgyIsolationError, agyAcpEnv, agyProfileId, prepareAgyAcpProfile } from "../src/cli-agents/agy-acp-profile.ts";
@@ -58,6 +58,17 @@ describe("反重力 ACP 账号档案隔离", () => {
 		assert.ok(a.root.startsWith(join(dataDir, "agy-acp")));
 		for (const dir of [a.root, a.home, a.workDir, a.runsRoot, a.tmpDir]) assert.ok(statSync(dir).isDirectory());
 		assert.equal(statSync(a.root).mode & 0o777, 0o700);
+	});
+
+	it("预建的宽权限目录会被收紧到 0700，路径都按平台分隔符拼", () => {
+		const dataDir = tmp();
+		const root = join(dataDir, "agy-acp");
+		mkdirSync(root, { recursive: true, mode: 0o755 });
+		const p = prepareAgyAcpProfile(dataDir, "account-a");
+		assert.equal(statSync(p.root).mode & 0o777, 0o700, "预建的 0755 目录要用之前先收紧");
+		assert.ok(p.home.startsWith(p.root + sep), "HOME 在账号目录之下");
+		assert.ok(p.runsRoot.startsWith(p.root + sep));
+		assert.ok(!p.home.includes(`${sep}..${sep}`), "路径里没有 .. 穿越");
 	});
 
 	it("档案 ID 单向哈希，邮箱 / 主题不进目录名", () => {
@@ -132,7 +143,7 @@ describe("代理门禁 fail-closed", () => {
 		const dataDir = tmp();
 		const a = adapter({ dataDir, egress: proxyOk });
 		const start = await a.startTurn();
-		const env = a.profile.env({ command: start.command, dataDir, runDir: "r" });
+		const env = start.env();
 		assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7890");
 		a.endTurn(start.token);
 		const blocked = adapter({
@@ -173,6 +184,73 @@ describe("账号切换、进程世代与重放不重复执行", () => {
 		assert.equal(a.sessions.acceptUpdates(newTurn.token), true);
 		assert.equal(a.sessions.acceptUpdates(oldTurn.token), false, "旧世代迟到的文本被丢弃");
 		a.endTurn(newTurn.token);
+	});
+
+	it("A 拿到票后再切 B、B 也拿到票：旧 A 的票取环境被拒，B 正常拿到自己的环境", async () => {
+		let profileId = "account-a";
+		const dataDir = tmp();
+		const a = createAgyAcpAdapter({
+			dataDir,
+			accountProfileId: () => profileId,
+			conversationId: () => "c_1",
+			command: () => "/usr/local/bin/agy",
+			egress: async () => proxyOk,
+			subject: () => "agy-subject-a",
+		});
+		const ticketA = await a.startTurn();
+		a.switchAccount();
+		profileId = "account-b";
+		const ticketB = await a.startTurn();
+		// 旧 A 的票在 B 已经拿到票之后才请求环境：必须拒绝，且不能拿到 B 的环境
+		assert.throws(() => ticketA.env(), (error: unknown) => error instanceof AgyEgressError && error.kind === "isolation");
+		const envB = ticketB.env();
+		assert.equal(envB.PIA_AGY_PROFILE_ID, prepareAgyAcpProfile(dataDir, "account-b").profileId);
+		assert.equal(a.pendingLaunches(), 0, "两张票都不残留");
+		assert.throws(() => ticketB.env(), AgyEgressError, "一张票只能用一次");
+		a.endTurn(ticketB.token);
+	});
+
+	it("并发重复启动：胜者可用、败者按 busy 清账，下一轮不被污染", async () => {
+		const a = adapter();
+		const results = await Promise.allSettled([a.startTurn(), a.startTurn()]);
+		const won = results.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof a.startTurn>>> => r.status === "fulfilled");
+		const lost = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+		assert.equal(won.length, 1, "同一对话同一时刻只有一个胜者");
+		assert.equal(lost.length, 1);
+		assert.ok(lost[0].reason instanceof AgyBusyError);
+		assert.equal(a.pendingLaunches(), 1, "败者不残留启动票");
+		const env = won[0].value.env();
+		assert.ok(env.HOME, "胜者的环境正常");
+		a.endTurn(won[0].value.token);
+		const next = await a.startTurn();
+		assert.equal(next.token.epoch, won[0].value.token.epoch, "下一轮不受败者影响");
+		a.endTurn(next.token);
+	});
+
+	it("门禁异常 / 已关闭都能清账，同一实例可以再试", async () => {
+		const a = adapter({ egress: new Error("代理体检超时") });
+		await assert.rejects(() => a.startTurn(), (error: unknown) => error instanceof AgyEgressError && error.kind === "proxy");
+		assert.equal(a.pendingLaunches(), 0, "失败后没有残留启动票");
+		const ok = adapter();
+		const start = await ok.startTurn();
+		assert.ok(start.env().HOME);
+		ok.endTurn(start.token);
+		const again = await ok.startTurn();
+		assert.ok(again.env().HOME, "正常结束后能再启动下一轮");
+		ok.endTurn(again.token);
+		ok.close();
+		await assert.rejects(() => ok.startTurn(), AgyEgressError);
+		assert.equal(ok.pendingLaunches(), 0);
+	});
+
+	it("代理变量按票复制：门禁结果后来被改写也不影响已取的环境", async () => {
+		const verdict: AgyEgressVerdict = { enabled: true, env: { HTTPS_PROXY: "http://127.0.0.1:7890", HTTP_PROXY: "http://127.0.0.1:7890" } };
+		const a = adapter({ egress: verdict });
+		const start = await a.startTurn();
+		const env = start.env();
+		(verdict.env as Record<string, string>).HTTPS_PROXY = "http://127.0.0.1:1";
+		assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7890");
+		a.endTurn(start.token);
 	});
 
 	it("恢复重放：同一世代内工具调用与用量只记一次，切账号后新账号按新账本记", () => {

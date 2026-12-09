@@ -78,7 +78,9 @@ function rig(options: { egress?: () => Promise<never> } = {}) {
 		...adapter.profile,
 		label: "反重力(假)",
 		args: () => [FAKE, "acp", "--tag", tag, "--mcp-before-reply", "--mcp-after-reply"],
-		env: (input) => adapter.profile.env(input),
+		env: () => {
+			throw new Error("测试必须走 start.env 这一票");
+		},
 		mcpServers: (url, token) => [{ type: "http", name: "pia", url, headers: [{ name: "authorization", value: `Bearer ${token}` }] }],
 	};
 	return {
@@ -155,6 +157,8 @@ async function startProcess(r: Rig, opts: { sessionId?: string } = {}): Promise<
 		bridgeBaseUrl: baseUrl,
 		tools: TOOLS,
 		sessionId: opts.sessionId,
+		// 环境由这一票（start.env）提供，进程身份也绑在这一票上
+		envOverride: (input) => start.env(input),
 		// 阶段来自真实 AcpProcess：握手 / load 是 loading，受理段才是 prompt
 		bridge: r.adapter.bridge.forProcess(start.process, () => proc.phase),
 		collectMs: 60,

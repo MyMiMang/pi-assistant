@@ -12,8 +12,8 @@
  * 那需要系统调用级实测（见交付说明的实测流程），本模块不做这个承诺。
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
 
 export class AgyIsolationError extends Error {}
 
@@ -49,8 +49,10 @@ function assertPrivateDir(base: string, dir: string, label: string): void {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const stat = lstatSync(dir);
 	if (!stat.isDirectory() || stat.isSymbolicLink()) throw new AgyIsolationError(`隔离目录不可建立：${label} 必须是私有目录（当前是符号链接或非目录）`);
+	// 预建目录也要收紧到 0700：别的进程留下的宽权限不能带进隔离环境
+	if ((stat.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
 	const root = real(base);
-	if (!real(dir).startsWith(`${root}/`)) throw new AgyIsolationError(`隔离目录不可建立：${label} 解析后跑到账号目录之外`);
+	if (!real(dir).startsWith(`${root}${sep}`)) throw new AgyIsolationError(`隔离目录不可建立：${label} 解析后跑到账号目录之外`);
 }
 
 /**
