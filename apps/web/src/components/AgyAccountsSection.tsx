@@ -244,15 +244,18 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 			if (fastSwitch) {
 				// 防止之前在途的列表刷新覆盖刚生效的切号状态。
 				statusRequest.current++;
+				let expectedSubject = operation === "switch" ? payload.subject : "";
 				if (changed) {
 					if (operation === "switch") {
+						expectedSubject = typeof switchResult?.subject === "string" && switchResult.subject ? switchResult.subject : payload.subject;
 						setStatus((cur) => {
 							if (!cur) return cur;
-							const nextSubject = typeof switchResult?.subject === "string" && switchResult.subject ? switchResult.subject : payload.subject;
 							const nextEmail = typeof switchResult?.email === "string" && switchResult.email
 								? switchResult.email
-								: (cur.accounts.find((a) => a.subject === nextSubject)?.email ?? "");
-							return nextEmail ? { ...cur, current: { subject: nextSubject, email: nextEmail } } : cur;
+								: (cur.accounts.find((a) => a.subject === expectedSubject)?.email
+									?? cur.accounts.find((a) => a.subject === payload.subject)?.email
+									?? "");
+							return nextEmail ? { ...cur, current: { subject: expectedSubject, email: nextEmail } } : cur;
 						});
 					} else {
 						setStatus((cur) => (cur ? { ...cur, current: null } : cur));
@@ -266,7 +269,7 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 				void refresh().then((refreshed) => {
 					if (!mounted.current || opSeq !== mutateSeq.current) return;
 					if (changed && !refreshed) setError("未能刷新账号列表，请重新打开查看。");
-					else if (changed && operation === "switch" && refreshed?.current?.subject !== payload.subject) setError(agyAccountError(null, operation));
+					else if (changed && operation === "switch" && refreshed?.current?.subject !== expectedSubject) setError(agyAccountError(null, operation));
 				});
 				if (changed) {
 					void quota.reload();

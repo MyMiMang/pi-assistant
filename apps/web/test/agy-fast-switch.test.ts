@@ -23,6 +23,8 @@ const { buildFrontendTestBundle, findChromeExecutable } = await import("./browse
 const ACC_A = { subject: "sub_a", email: "a@fixture.test", state: "ready" as const, source: "rt" as const };
 const ACC_B = { subject: "sub_b", email: "b@fixture.test", state: "ready" as const, source: "google" as const };
 const ACC_C = { subject: "sub_c", email: "c@fixture.test", state: "ready" as const, source: "rt" as const };
+const ACC_LEGACY = { subject: "rt:legacy", email: "RT 账号 (legacy)", state: "ready" as const, source: "rt" as const };
+const ACC_UPGRADED = { subject: "sub_upgraded", email: "upgraded@fixture.test", state: "ready" as const, source: "rt" as const };
 
 test("静态契约：文件行数 <= 600、保留关键 data-testid、静默刷新与 settingsVersion 监听", () => {
 	const agySrc = readFileSync(new URL("../src/components/AgyAccountsSection.tsx", import.meta.url), "utf8");
@@ -85,6 +87,7 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 	);
 
 	let current: { subject: string; email: string } | null = { subject: ACC_A.subject, email: ACC_A.email };
+	let accounts = [ACC_A, ACC_B, ACC_C, ACC_LEGACY];
 	let loggedIn = true;
 	let registered = true;
 	let switchMode: "ok_refreshing" | "ok_instant" | "err_400" | "err_409" = "ok_refreshing";
@@ -153,7 +156,7 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 				canSwitch: true,
 				canGoogleLogin: true,
 				current,
-				accounts: [ACC_A, ACC_B, ACC_C],
+				accounts,
 			};
 			if (holdBackgroundReads) {
 				heldStatusQueue.push(() => sendJson(200, snap));
@@ -172,7 +175,17 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 				if (switchMode === "err_409") {
 					return sendJson(409, { error: "occupied_internal_stack_should_not_leak" });
 				}
-				const target = [ACC_A, ACC_B, ACC_C].find((x) => x.subject === body?.subject);
+				if (body?.subject === ACC_LEGACY.subject) {
+					accounts = accounts.map((x) => (x.subject === ACC_LEGACY.subject ? ACC_UPGRADED : x));
+					current = { subject: ACC_UPGRADED.subject, email: ACC_UPGRADED.email };
+					loggedIn = true;
+					return sendJson(200, {
+						email: ACC_UPGRADED.email,
+						subject: ACC_UPGRADED.subject,
+						refreshing: false,
+					});
+				}
+				const target = accounts.find((x) => x.subject === body?.subject);
 				if (!target) return sendJson(400, { error: "invalid_account" });
 				current = { subject: target.subject, email: target.email };
 				loggedIn = true;
@@ -361,6 +374,15 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 		releaseHeld();
 		await page.evaluate(() => (window as any).__emitModelsChanged());
 		await page.waitForFunction(() => !document.querySelector('[data-testid="agy-bg-refreshing"]'));
+
+		// 4b. rt:legacy 占位标识切号时服务端校验后升级为真实 subject 与邮箱：后台 refresh 返回新 subject 时不误报错误
+		switchMode = "ok_instant";
+		await row(ACC_LEGACY.email).getByRole("button", { name: "切换到此账号" }).click();
+		await section.getByText(`当前账号：${ACC_UPGRADED.email}`, { exact: true }).waitFor();
+		await row(ACC_UPGRADED.email).getByText("当前使用", { exact: true }).waitFor();
+		await page.waitForTimeout(50);
+		assert.equal(await section.getByRole("alert").count(), 0, "rt:legacy 升级为真实 subject 后 refresh() 不得误报切换失败");
+		assert.equal(await row(ACC_UPGRADED.email).getByRole("button", { name: "移除" }).isDisabled(), true);
 
 		// 5. 失败路径：400 与 409 均保留原账号（当前为 Google 登录），显示固定安全错误文案（不泄密），且触发 refresh()
 		await row(ACC_A.email).getByRole("button", { name: "切换到此账号" }).click();
