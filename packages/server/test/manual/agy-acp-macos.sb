@@ -1,0 +1,18 @@
+;; 反重力 ACP 一次性沙箱（macOS sandbox-exec）：系统层强制，不靠环境变量
+;; 用法：sandbox-exec -D SBX=<一次性目录> -D REAL_HOME=<真实 HOME> -D PROXY_PORT=9 -f agy-acp-macos.sb <命令>
+;; 设计口径：
+;; - 默认拒绝；只允许一次性目录读写，真实 HOME 一律不可读不可写（里面就是凭证/钥匙串所在，不点名具体文件）
+;; - 网络只放行到固定代理端口（PROXY_PORT，默认 9 = 死端口），其余出站内核直接 EPERM —— 这就是「无旁路」的强制条件
+;; - 这不是观察，是内核拒绝：连不上和「没观测到连接」是两件事，只有前者能当证据
+(version 1)
+(deny default)
+(allow process-exec* process-fork)
+(allow signal (target self))
+(allow sysctl-read)
+(allow mach-lookup)
+(allow file-read*)
+(allow file-read-metadata)
+(allow file-write* (subpath (param "SBX")))
+(allow file-write* (subpath "/dev"))
+(deny file-read* file-read-metadata file-write* (subpath (param "REAL_HOME")))
+(allow network-outbound (remote ip (string-append "localhost:" (param "PROXY_PORT"))))

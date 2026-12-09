@@ -1,89 +1,169 @@
-#!/usr/bin/env bash
-# 反重力 ACP 沙箱自检：只用一次性环境 + 不需要登录的握手。
-# 不登录、不读凭据、不碰真实钥匙串、不运行 App、不接生产代理、不调付费模型。
-# 用法：bash test/manual/agy-acp-sandbox-check.sh [agy 可执行文件路径]
-set -euo pipefail
+#!/bin/bash
+# 反重力 ACP：一次性隔离环境自检（macOS）
+#
+# 这个脚本只做两件事：
+#   1) 验证「系统层强制」真的成立——沙箱里连非代理端口内核直接拒（EPERM），
+#      连代理端口才是 ECONNREFUSED；真实 HOME（凭证所在）不可读。这是内核拒绝，不是「没观测到连接」。
+#   2) 给人工登录前后的握手/采样留出固定入口，但默认不启动任何官方进程。
+#
+# 纪律：
+#   - 不 pgrep 选进程：可能选到用户自己在用的登录进程。采样必须显式给 PID（--pid）。
+#   - 单次 lsof / fs_usage 只是时点观察，不能当「没有访问」的证明；报告里只能标「观察」。
+#   - 不读凭据内容、不登录、不连外网、不装依赖、不提权、不动生产代理。
+#
+# 用法：
+#   bash agy-acp-sandbox-check.sh                 # 强制自检（安全，不启动 agy）
+#   bash agy-acp-sandbox-check.sh --pid 1234      # 对一个你明确知道的 PID 做时点观察（可选）
+#   PIA_ALLOW_START_AGY=1 bash agy-acp-sandbox-check.sh --handshake --agy /path/to/agy
+#                                                 # 需人工明确同意后才用；隔离未证实前不要跑
+set -uo pipefail
 
-AGY="${1:-$(command -v agy || true)}"
-if [ -z "$AGY" ] || [ ! -x "$AGY" ]; then
-	echo "找不到官方 agy（可以用第一个参数指定路径）；本机未安装就记为「未验证」。" >&2
-	exit 2
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+PROFILE="$HERE/agy-acp-macos.sb"
+MODE=self
+PID=""
+AGY=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --handshake) MODE=handshake ;;
+    --pid) MODE=sample; PID="${2:-}"; shift ;;
+    --agy) AGY="${2:-}"; shift ;;
+    *) echo "未知参数：$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+say() { printf '%s\n' "$*"; }
+fail() { say "✗ $*"; }
+
+if [ "$(uname -s)" != "Darwin" ]; then
+  fail "本脚本只针对 macOS（sandbox-exec 是 macOS 专有）；其他平台见 README 的差异说明"
+  exit 2
+fi
+if [ ! -x /usr/bin/sandbox-exec ]; then
+  fail "找不到 /usr/bin/sandbox-exec：本机无法做系统层强制，只能退化为观察证据"
+  exit 2
+fi
+NODE_BIN=$(command -v node 2>/dev/null || true)
+if [ -z "$NODE_BIN" ] && [ -x /opt/homebrew/opt/node@24/bin/node ]; then
+  NODE_BIN=/opt/homebrew/opt/node@24/bin/node
+  PATH="/opt/homebrew/opt/node@24/bin:$PATH"
+fi
+if [ -z "$NODE_BIN" ]; then
+  fail "需要 node 做端口探测（只做本地 127.0.0.1 连接尝试）"
+  exit 2
 fi
 
-SBX="$(mktemp -d "${TMPDIR:-/tmp}/pia-agy-sandbox.XXXXXX")"
-cleanup() { rm -rf "$SBX"; }
-trap cleanup EXIT
+SBX=$(mktemp -d "${TMPDIR:-/tmp}/pia-agy-sandbox.XXXXXX") || exit 2
+SBX=$(cd "$SBX" && pwd -P)   # 沙箱里按真实路径匹配，/var 与 /private/var 要对齐
+cleanup() {
+  rm -rf "$SBX" 2>/dev/null || true
+  [ -n "${LISTENER_PID:-}" ] && kill "$LISTENER_PID" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
 
-# 一次性 HOME / XDG：与真实用户目录完全分开
-export HOME="$SBX/home"
-export XDG_CONFIG_HOME="$HOME/.config"
-export XDG_DATA_HOME="$HOME/.local/share"
-export XDG_CACHE_HOME="$HOME/.cache"
-export XDG_STATE_HOME="$HOME/.local/state"
-export TMPDIR="$SBX/tmp"
-mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR"
-chmod 700 "$SBX" "$HOME" "$TMPDIR"
+# 在沙箱里执行：cwd 必须在一次性目录内，否则 getcwd 会被拒
+sandboxed() {
+  ( cd "$SBX" && /usr/bin/sandbox-exec -D SBX="$SBX" -D REAL_HOME="$HOME" -D PROXY_PORT=9 -f "$PROFILE" "$@" )
+}
 
-# 死代理：不是系统级断网，只用来观察「进程环境里的代理是否被遵守」
-export HTTPS_PROXY="http://127.0.0.1:9"
-export HTTP_PROXY="http://127.0.0.1:9"
-export ALL_PROXY="http://127.0.0.1:9"
-export NO_PROXY=""
-unset http_proxy https_proxy all_proxy no_proxy 2>/dev/null || true
+say "== 环境 =="
+say "系统：$(sw_vers -productName) $(sw_vers -productVersion) / $(uname -m)"
+say "一次性目录：$SBX"
+say "沙箱配置：$PROFILE（默认拒绝；真实 HOME 不可读写；出站只放行 localhost:9）"
 
-echo "== 1. 版本（不联网）"
-"$AGY" --version || true
+if [ "$MODE" = "self" ] || [ "$MODE" = "handshake" ]; then
+  say ""
+  say "== 1. 系统层强制自检（不启动任何官方进程）=="
 
-echo
-echo "== 2. 握手（initialize）：不登录，只看能力与登录缺口"
-node --input-type=module - "$AGY" <<'NODE'
-const { spawn } = await import("node:child_process");
-const bin = process.argv[2];
-const child = spawn(bin, ["acp"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, HOME: process.env.HOME } });
-let out = "";
-const done = new Promise((resolve) => {
-	const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} resolve(undefined); }, 8000);
-	const take = (chunk) => { out += String(chunk); if (out.includes("\n")) { clearTimeout(timer); try { child.kill("SIGKILL"); } catch {} resolve(true); } };
-	child.stdout.on("data", take);
-	child.stderr.on("data", take);
-	child.on("exit", () => { clearTimeout(timer); resolve(undefined); });
-});
-child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`);
-await done;
-const line = out.split("\n").find((l) => l.includes('"result"') || l.includes('"error"') || l.includes("auth")) || out.trim();
-if (!line) console.log("没有收到回包（可能被代理拦住）——这不能证明 fail-closed，只能说明这次没通");
-else console.log(line.slice(0, 600));
-NODE
+  # 1a 真实 HOME 不可读：里面就是凭证所在，沙箱一律拒绝，不点名具体文件
+  if sandboxed /bin/sh -c 'ls "$HOME" >/dev/null 2>&1'; then
+    fail "沙箱里仍能列真实 HOME —— 强制不成立，后面任何结论都不能用"
+    exit 1
+  else
+    say "✓ 真实 HOME 在沙箱内不可读（凭证所在目录被内核拒绝）"
+  fi
 
-echo
-echo "== 3. 目录隔离事实（本地可核对）"
-echo "HOME=$HOME"
-ls -ld "$HOME" "$TMPDIR" | sed 's/^/  /'
-echo "  沙箱内 ~/.gemini：$([ -e "$HOME/.gemini" ] && echo "已由官方程序建在沙箱里（$HOME/.gemini）" || echo 未创建)"
-echo "  真实用户 ~/.gemini：本脚本没有读写（只改了 HOME 环境变量，不改真实目录）"
-echo "  真实用户目录有没有被引用：$(find "$SBX" -type l | wc -l | tr -d ' ') 个符号链接（应为 0）"
+  # 1b 一次性目录可写（确认不是把整个文件系统都关了导致的假通过）
+  if sandboxed /bin/sh -c 'touch ok.marker && [ -f ok.marker ]'; then
+    say "✓ 一次性目录可写"
+  else
+    fail "一次性目录不可写：沙箱配置过严或路径未对齐，结果不可信"
+    exit 1
+  fi
 
-cat <<'TIPS'
+  # 1c 出站：只放行代理端口（这里是死端口 9），其余端口必须内核拒绝（EPERM）
+  say "· 端口探测（本地回环，只有 127.0.0.1，不出网）"
+  OUT=$(sandboxed node -e '
+    const net=require("net");
+    const probe=(port)=>new Promise(r=>{
+      const s=net.connect({port,host:"127.0.0.1"});
+      s.on("connect",()=>{s.destroy();r("CONNECTED")});
+      s.on("error",e=>r(e.code||"ERROR"));
+    });
+    (async()=>{
+      const proxy=await probe(9);
+      const other=await probe(47112);
+      console.log(proxy+" "+other);
+    })()' 2>&1)
+  PROXY_RES=$(printf '%s' "$OUT" | awk '{print $1}')
+  OTHER_RES=$(printf '%s' "$OUT" | awk '{print $2}')
+  if [ "$OTHER_RES" = "EPERM" ]; then
+    say "✓ 非代理端口 47112：EPERM（内核拒绝，绕不过去）"
+  else
+    fail "非代理端口得到 $OTHER_RES（期望 EPERM）：若为 ECONNREFUSED/CONNECTED 说明没有强制，结论全部作废"
+    exit 1
+  fi
+  case "$PROXY_RES" in
+    ECONNREFUSED|CONNECTED) say "✓ 代理端口 9：$PROXY_RES（放行路径通到网络栈，只是没人监听=死代理）" ;;
+    EPERM) fail "代理端口也被拒：检查配置里的 PROXY_PORT；这会让「只走代理」无法区分" ;;
+    *) say "? 代理端口：$PROXY_RES（记录即可，不作为通过条件）" ;;
+  esac
 
-== 4. 需要 sudo 的系统级证据（本脚本不执行，复制后自己跑）
-  # a) 二进制会不会去碰系统凭证库（钥匙串）：真实运行时抓文件访问
-  sudo fs_usage -w -f pathname "$(pgrep -f 'agy acp' | head -1)" | grep -i keychain
-  # b) 出口有没有绕过代理：观察它实际连了谁
-  sudo lsof -nP -p "$(pgrep -f 'agy acp' | head -1)" -i | grep -v 127.0.0.1
-  # c) 统一的系统日志（登录 / 凭证相关）
-  sudo log stream --predicate 'process == "agy"' --level debug
+  say ""
+  say "== 2. 平台差异与未覆盖 =="
+  say "· macOS：沙箱可拦网络与文件；但沙箱外由窗口服务器/系统守护进程代办的路径不受本配置约束，需用 fs_usage/log 观察补齐"
+  say "· Linux：network namespace + seccomp/LSM 才能等价；Windows：AppContainer/防火墙规则另算"
+  say "· 沙箱只约束本进程树，不拦用户已启动的其他 agy 会话（所以采样绝不能用 pgrep）"
+fi
 
-== 5. 平台差异（同一份 HOME 隔离挡不住的）
-  - macOS：系统钥匙串是用户级共享；隔离 HOME 不等于不碰真实钥匙串，必须用 a) 证明。
-  - Linux：Secret Service（gnome-keyring / libsecret）走 D-Bus 会话，跨进程共享，HOME 隔离拦不住。
-  - Windows：Credential Manager 是用户级，HOME 隔离同样拦不住。
-  哪个平台拿不到，就记「该平台未验证」。
+if [ "$MODE" = "handshake" ]; then
+  say ""
+  say "== 3. 无登录握手（受沙箱约束，需人工明确同意）=="
+  if [ "${PIA_ALLOW_START_AGY:-}" != "1" ]; then
+    fail "未设置 PIA_ALLOW_START_AGY=1：默认不启动官方进程（隔离未证实前不要跑）"
+    exit 2
+  fi
+  [ -n "$AGY" ] || { fail "需要 --agy <可执行文件路径>，不接受从 PATH 猜"; exit 2; }
+  [ -x "$AGY" ] || { fail "不可执行：$AGY"; exit 2; }
+  say "· 版本（沙箱内、不联网）："
+  sandboxed "$AGY" --version 2>&1 | sed 's/^/    /'
+  say "· initialize 握手（沙箱内；网络被限制时，若它仍能握手说明该阶段不需要网络）："
+  OUT=$(sandboxed node "$HERE/agy-acp-handshake.mjs" --agy "$AGY" 2>&1)
+  printf '%s\n' "$OUT" | sed 's/^/    /'
+  say "· 判定：握手成功且不产生会话文件 → 该阶段无网络依赖；握手报网络类错误 → 记录为「沙箱强制生效」的证据，不是产品缺陷"
+fi
 
-== 6. 官方登录入口（只看，不登）
-  "$AGY" acp --help   # 确认官方自己提供登录 / 认证参数，Pi 不实现 OAuth
-  真正的登录需要账号本人授权，脚本不执行。
+if [ "$MODE" = "sample" ]; then
+  say ""
+  say "== 3. 时点观察（可选，仅观察，不作证明）=="
+  if [ -z "$PID" ] || ! kill -0 "$PID" 2>/dev/null; then
+    fail "需要明确、活着的 PID（--pid N）；不接受 pgrep 猜，避免选中用户自己的登录进程"
+    exit 2
+  fi
+  CMD=$(ps -o command= -p "$PID" 2>/dev/null)
+  say "PID $PID 命令：$CMD"
+  case "$CMD" in
+    *acp*) : ;;
+    *) fail "这个 PID 看起来不是 acp 进程，拒绝采样"; exit 2 ;;
+  esac
+  say "下面两条只能说明「这一刻没看到」，不能说明「全程没发生」："
+  say "  lsof -nP -p $PID -i | grep -v 127.0.0.1"
+  say "  sudo fs_usage -w -f filesys | grep \"pid $PID\"   # 需人工执行，本脚本不提权"
+  say "要拿「无旁路」结论，只能用上面第 1 节的系统层强制，不能靠这两行。"
+fi
 
-== 7. 真实双账号（人工前置，脚本不执行）
-  - 前置：两个 Google 账号都已在各自隔离 app-data 目录里由官方程序完成登录（登录动作由账号本人完成）。
-  - 验收记录：每次切号记录「会话 ID 是否变化 / 新账号会话里是否出现旧账号标记 / 旧账号迟到事件是否被丢弃 / 代理出口抓包结果」。
-TIPS
+say ""
+say "结论口径：默认拒绝 + 非代理端口 EPERM 才算「系统层强制」；单次 lsof/fs_usage 只标「观察」；"
+say "真实账号登录、真实双账号切换、系统钥匙串访问面一律记为「未验证」，需账号本人的书面同意与一次性环境。"
