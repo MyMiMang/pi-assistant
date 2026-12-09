@@ -267,6 +267,7 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 		const section = page.getByTestId("agy-accounts-section");
 		const row = (email: string) => section.getByRole("listitem").filter({ hasText: email });
 		await section.getByText(`当前账号：${ACC_A.email}`, { exact: true }).waitFor();
+		await page.waitForFunction(() => document.querySelector('[data-testid="antigravity-card"]')?.getAttribute("data-installed") === "true");
 		const initialModelHits = reqLog.filter((r) => r === "GET /api/models/antigravity").length;
 		assert.equal(initialModelHits, 1, "首次挂载只拉 1 次模型状态，不应因 initial settingsVersion 多余请求");
 
@@ -297,6 +298,7 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 		await page.setViewportSize({ width: 1280, height: 800 });
 
 		// 验证后台异步请求确实都非阻塞发出了
+		for (let i = 0; i < 30 && (heldReleases.length < 2 || heldStatusQueue.length < 1); i++) await page.waitForTimeout(10);
 		assert.ok(heldReleases.length >= 2 && heldStatusQueue.length >= 1, "后台 refresh / quota.reload / refreshEgress / silent check 应已并行发出");
 		holdBackgroundReads = false;
 		while (heldStatusQueue.length > 0) heldStatusQueue.shift()?.();
@@ -308,13 +310,14 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 		const modelsBeforeWs = reqLog.filter((r) => r === "GET /api/models/antigravity").length;
 		holdBackgroundReads = true;
 		registered = true;
+		const wsModelRes = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/models/antigravity" && r.request().method() === "GET");
 		await page.evaluate(() => (window as any).__emitModelsChanged());
 		await page.waitForFunction(() => !document.querySelector('[data-testid="agy-bg-refreshing"]'));
 		assert.equal(await page.getByTestId("antigravity-recheck").isDisabled(), false, "settingsVersion 触发的静默同步不应置灰卡片");
 		holdBackgroundReads = false;
 		while (heldStatusQueue.length > 0) heldStatusQueue.shift()?.();
 		releaseHeld();
-		await page.waitForTimeout(40);
+		await wsModelRes;
 		const modelsAfterWs = reqLog.filter((r) => r === "GET /api/models/antigravity").length;
 		assert.equal(modelsAfterWs, modelsBeforeWs + 1, "settingsVersion 递增后 antigravity 卡片应静默同步一次");
 		assert.equal(await page.getByTestId("antigravity-card").getAttribute("data-registered"), "true");
@@ -377,19 +380,23 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 
 		// 4b. rt:legacy 占位标识切号时服务端校验后升级为真实 subject 与邮箱：后台 refresh 返回新 subject 时不误报错误
 		switchMode = "ok_instant";
+		const refreshAfterLegacy = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/agy-rt-import" && r.request().method() === "GET");
 		await row(ACC_LEGACY.email).getByRole("button", { name: "切换到此账号" }).click();
 		await section.getByText(`当前账号：${ACC_UPGRADED.email}`, { exact: true }).waitFor();
+		await refreshAfterLegacy;
 		await row(ACC_UPGRADED.email).getByText("当前使用", { exact: true }).waitFor();
-		await page.waitForTimeout(50);
 		assert.equal(await section.getByRole("alert").count(), 0, "rt:legacy 升级为真实 subject 后 refresh() 不得误报切换失败");
 		assert.equal(await row(ACC_UPGRADED.email).getByRole("button", { name: "移除" }).isDisabled(), true);
 
 		// 5. 失败路径：400 与 409 均保留原账号（当前为 Google 登录），显示固定安全错误文案（不泄密），且触发 refresh()
+		const refreshAfterBackToA = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/agy-rt-import" && r.request().method() === "GET");
 		await row(ACC_A.email).getByRole("button", { name: "切换到此账号" }).click();
 		await section.getByText(`当前账号：${ACC_A.email}`, { exact: true }).waitFor();
+		await refreshAfterBackToA;
 
 		const getsBefore400 = reqLog.filter((r) => r === "GET /api/agy-rt-import").length;
 		switchMode = "err_400";
+		const refreshAfter400 = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/agy-rt-import" && r.request().method() === "GET");
 		await row(ACC_B.email).getByRole("button", { name: "切换到此账号" }).click();
 		const alert400 = section.getByRole("alert");
 		await alert400.waitFor();
@@ -397,19 +404,20 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 		assert.equal(alertText400, "未能确认账号已切换，请核对当前账号。");
 		assert.ok(!alertText400.includes("cli_unverified_sensitive_token_should_not_leak"), "不得回显服务端原始错误");
 		await section.getByText(`当前账号：${ACC_A.email}`, { exact: true }).waitFor();
-		await page.waitForTimeout(40);
+		await refreshAfter400;
 		assert.ok(reqLog.filter((r) => r === "GET /api/agy-rt-import").length > getsBefore400, "400 失败后应触发 refresh()");
 		assert.equal(await row(ACC_B.email).getByRole("button", { name: "切换到此账号" }).isDisabled(), false);
 
 		const getsBefore409 = reqLog.filter((r) => r === "GET /api/agy-rt-import").length;
 		switchMode = "err_409";
+		const refreshAfter409 = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/agy-rt-import" && r.request().method() === "GET");
 		await row(ACC_B.email).getByRole("button", { name: "切换到此账号" }).click();
 		await alert400.waitFor();
 		const alertText409 = await alert400.innerText();
 		assert.equal(alertText409, "账号正在使用或处理，请稍后再试。");
 		assert.ok(!alertText409.includes("occupied_internal_stack_should_not_leak"), "不得回显 409 原始错误");
 		await section.getByText(`当前账号：${ACC_A.email}`, { exact: true }).waitFor();
-		await page.waitForTimeout(40);
+		await refreshAfter409;
 		assert.ok(reqLog.filter((r) => r === "GET /api/agy-rt-import").length > getsBefore409, "409 失败后应触发 refresh()");
 
 		// 6. 卸载清理 15s timer 验证
@@ -423,10 +431,15 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 		assert.equal(statsAfterUnmount.cleared, statsBeforeUnmount.cleared + 1, "卸载时必须清理未到期的 15s 兜底 timer");
 
 		// 7. 验证非 antigravity 卡片（codex）不因 settingsVersion 变化多余刷新
-		await page.evaluate(() => (window as any).__setCardKind("codex"));
-		await page.evaluate(() => (window as any).__setCardMounted(true));
-		await page.getByTestId("codex-card").waitFor();
+		const codexInitRes = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/models/codex" && r.request().method() === "GET");
+		await page.evaluate(() => {
+			(window as any).__setCardKind("codex");
+			(window as any).__setCardMounted(true);
+		});
+		await codexInitRes;
+		await page.waitForFunction(() => document.querySelector('[data-testid="codex-card"]')?.getAttribute("data-installed") === "true");
 		const codexHitsBefore = reqLog.filter((r) => r === "GET /api/models/codex").length;
+		assert.equal(codexHitsBefore, 1, "codex 初次挂载检测应已落地");
 		await page.evaluate(() => (window as any).__emitModelsChanged());
 		await page.waitForTimeout(50);
 		const codexHitsAfter = reqLog.filter((r) => r === "GET /api/models/codex").length;
