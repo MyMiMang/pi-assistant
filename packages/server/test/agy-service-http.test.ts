@@ -7,7 +7,7 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -98,6 +98,40 @@ test("渠道未注册时新建和修改都保留本机模型选择，API 模型�
 	assert.deepEqual(updated.model, changed);
 	const bad = await api(`/api/agents/${a.id}`, { method: "PATCH", body: JSON.stringify({ model: { provider: "unknown-api", id: "missing" } }) });
 	assert.equal(bad.error, "模型不存在");
+});
+
+test("一次重新检测最多 1 次 agy models，随后状态查询与再检测命中缓存 0 次再探", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pia-agy-count-"));
+	const countFile = join(dir, "models.calls");
+	const real = join(dir, "fake-agy.mjs");
+	copyFileSync(FAKE, real);
+	const cmd = join(dir, "agy");
+	// 计数包装：每次 `agy models` 先记一行，再原样交给假 agy（环境白名单会挡掉自定义变量，所以路径写死在脚本里）
+	writeFileSync(cmd, `#!/bin/sh\nif [ "$1" = "models" ]; then echo models >> ${countFile}; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(real)} "$@"\n`);
+	chmodSync(cmd, 0o755);
+	const calls = () => { try { return readFileSync(countFile, "utf8").split("\n").filter(Boolean).length; } catch { return 0; } };
+	const { api } = await start({ PIA_AGY_COMMAND: cmd });
+	const info = await api("/api/models/antigravity");
+	assert.equal(info.registered, true);
+	const startup = calls();
+	// 启动时注册探测与首次状态查询可能各跑一次（同一时刻的并发探测），这里只兜住「不超过 3 次」的上界。
+	assert.ok(startup >= 1 && startup <= 3, `启动阶段 agy models 次数异常：${startup}`);
+
+	// 一次 check(models, true)：注册 + 刷新共用同一份 families，合计最多 1 次
+	const before = calls();
+	const rechecked = await api("/api/models/antigravity/recheck", { method: "POST" });
+	assert.equal(rechecked.registered, true);
+	const once = calls() - before;
+	assert.ok(once <= 1, `一次重新检测最多 1 次 agy models，实际 ${once}`);
+
+	// 30s 状态缓存内连续状态查询：0 次再探
+	const afterCheck = calls();
+	for (let i = 0; i < 3; i++) assert.equal((await api("/api/models/antigravity")).registered, true);
+	assert.equal(calls() - afterCheck, 0);
+	// 再次手动重新检测（会主动清掉 15s families 缓存）：仍只允许 1 次
+	const beforeSecond = calls();
+	await api("/api/models/antigravity/recheck", { method: "POST" });
+	assert.ok(calls() - beforeSecond <= 1);
 });
 
 test("启动时 agy 已装好且已登录就直接注册", async () => {

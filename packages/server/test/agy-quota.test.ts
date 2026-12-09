@@ -231,6 +231,8 @@ test("备用账号的显式刷新只写自己的目录；GET 不探测，移除�
 	put(main, "default");
 	writeAgySeedTokenFile(b, "synthetic-rt-for-b");
 	const stable = [readAgyTokenFile(main)?.raw, readAgyTokenFile(a)?.raw, activeAgyRtAccount()];
+	// 秒切路径的后台兜底校验是异步的，这里等它跑完再统计，避免把它的探测算进「显式刷新」。
+	await new Promise(r => setTimeout(r, 120));
 	const before = probes;
 	assert.deepEqual(Object.keys((await service.get()).quotas), ["a"]);
 	assert.equal(probes, before);

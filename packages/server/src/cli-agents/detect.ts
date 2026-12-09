@@ -56,6 +56,8 @@ export interface DetectOptions {
 	homeOverride?: string;
 	signal?: AbortSignal;
 	timeoutMs?: number;
+	/** 仅 agy：`agy models` 成功时把模型家族交给调用方复用，避免紧随其后的注册/刷新再跑一次探测。 */
+	onAgyModels?: (families: AgyFamily[]) => void;
 }
 
 /** 检测是否安装、版本、是否已登录。永不抛错。 */
@@ -140,7 +142,9 @@ export async function detectAgy(opts: DetectOptions = {}): Promise<AgyStatus> {
 	if (ver.failed) return { installed: false, command, loggedIn: false, error: `运行 agy 失败：${ver.failed}` };
 	const version = /\d+\.\d+\.\d+\S*/.exec(ver.stdout)?.[0];
 	try {
-		await listAgyModels(command, opts);
+		const families = await listAgyModels(command, opts);
+		// 对外字段保持不变（不把大数组塞进 AgyStatus），只把家族交给装配层缓存复用。
+		try { opts.onAgyModels?.(families); } catch { /* 复用失败不影响检测结果 */ }
 		return { installed: true, command, version, loggedIn: true };
 	} catch (e) {
 		return { installed: true, command, version, loggedIn: false, error: e instanceof Error ? e.message : String(e) };

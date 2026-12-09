@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { getSetting, setSetting } from "../db.ts";
+import { bus } from "../bus.ts";
+import type { AgyFamily } from "./agy-models.ts";
 import { EncryptedCredentialStore } from "../secrets.ts";
 import { agyAccountGate } from "./agy-account-gate.ts";
 import { activeAgyRtAccount, agyRtHomeDir, setActiveAgyRtAccount } from "./agy-account-journal.ts";
@@ -40,7 +42,9 @@ export interface AgyAccountVaultOptions {
 	dataDir: () => string;
 	command: () => string | null;
 	commandArgs?: () => string[];
-	onAccountChanged?: () => Promise<unknown>;
+	onAccountChanged?: (families?: AgyFamily[]) => Promise<unknown>;
+	/** 秒切后的模型刷新：装配层单飞后台执行，绝不阻塞切号响应。 */
+	refreshInBackground?: () => void;
 	environment?: Partial<Pick<NodeJS.ProcessEnv, "PIA_AGY_OAUTH_CLIENT_ID" | "PIA_AGY_OAUTH_CLIENT_SECRET">>;
 	transport?: typeof fetch;
 	onQuotaTargetChanged?: (key: string) => void;
@@ -67,6 +71,7 @@ export function createAgyAccountVault({
 	command,
 	commandArgs,
 	onAccountChanged,
+	refreshInBackground,
 	environment = {},
 	transport = fetch,
 	egress,
@@ -103,14 +108,15 @@ export function createAgyAccountVault({
 		return command();
 	}
 
-	async function verifyStageCli(stageDir: string, signal: AbortSignal, ctx: EgressContext) {
+	async function verifyStageCli(stageDir: string, signal: AbortSignal, ctx: EgressContext): Promise<AgyFamily[] | undefined> {
 		try {
 			if (probeCli) {
 				await probeCli(stageDir, signal);
+				return undefined;
 			} else {
 				const cmd = resolveCliCommand();
 				if (!cmd) throw new AgyRtError("import_unavailable");
-				await listAgyModels(cmd, { dataDir: dataDir(), commandArgs: commandArgs?.(), homeOverride: stageDir, signal, timeoutMs: 35_000, baseEnv: ctx.env });
+				return await listAgyModels(cmd, { dataDir: dataDir(), commandArgs: commandArgs?.(), homeOverride: stageDir, signal, timeoutMs: 35_000, baseEnv: ctx.env });
 			}
 		} catch (err) {
 			if (signal.aborted) throw new AgyRtError("cancelled");
@@ -147,7 +153,7 @@ export function createAgyAccountVault({
 		return mkdtemp(join(root, prefix));
 	}
 
-	async function probeInStage(refreshToken: string, existingHome: string | null, signal: AbortSignal, ctx: EgressContext, source: AgyAccountSource = "rt") {
+	async function probeInStage(refreshToken: string, existingHome: string | null, signal: AbortSignal, ctx: EgressContext, source: AgyAccountSource = "rt", known?: AgyAccount) {
 		const stageDir = await makeStage("stage-");
 		try {
 			const existing = existingHome ? readAgyTokenFile(existingHome) : null;
@@ -159,7 +165,7 @@ export function createAgyAccountVault({
 			else writeAgySeedTokenFile(stageDir, refreshToken);
 
 			signal.throwIfAborted();
-			await verifyStageCli(stageDir as string, signal, ctx);
+			const families = await verifyStageCli(stageDir as string, signal, ctx);
 			signal.throwIfAborted();
 
 			const after = readAgyTokenFile(stageDir);
@@ -168,8 +174,10 @@ export function createAgyAccountVault({
 				token: { access_token: AGY_SEED_ACCESS_MARKER, token_type: "Bearer", refresh_token: latestRefreshToken, expiry: "2020-01-01T00:00:00.000000Z" },
 				auth_method: "consumer",
 			});
-			const account = await resolveIdentity(after, latestRefreshToken, source, signal, ctx);
-			return { account, latestRefreshToken, rawContent };
+			// 已识别过身份的账号（邮件地址 + 非 rt: 临时 id）在切号时跳过 userinfo 同步请求，少一次外网往返。
+			const account = known && !known.subject.startsWith("rt:") && known.email.includes("@")
+				? known : await resolveIdentity(after, latestRefreshToken, source, signal, ctx);
+			return { account, latestRefreshToken, rawContent, families };
 		} finally {
 			await rm(stageDir, { recursive: true, force: true }).catch(() => {});
 		}
@@ -185,6 +193,27 @@ export function createAgyAccountVault({
 		return value?.accessToken && value.accessToken !== AGY_SEED_ACCESS_MARKER && value.accessToken !== "expired"
 			&& Date.parse(value.expiry ?? "") > Date.now() + 60_000 ? value.accessToken : null;
 	};
+	/** 秒切后的后台轻量校验：只有远端明确认证失效才标 invalid；用户已切走则不动新账号状态。 */
+	let backgroundVerify: Promise<void> | undefined;
+	function verifyInBackground(key: string, material: string, home: string, source: AgyAccountSource) {
+		if (backgroundVerify) return;
+		const controller = new AbortController();
+		// 放到下一个宏任务：切号响应先返回，校验结果只用于钩正失效账号。
+		setTimeout(() => {
+			backgroundVerify = (async () => {
+				try {
+					await withEgress({ purpose: "cli", subject: key, signal: controller.signal }, ctx => probeInStage(material, home, controller.signal, ctx, source));
+				} catch (err) {
+					if (!(err instanceof AgyRtError && err.code === "invalid_account")) return;
+					const s = vault();
+					if (!s || activeAgyRtAccount()?.subject !== key) return;
+					save(s, load(s).map(x => x.account.subject === key ? { ...x, state: "invalid" } : x));
+					onQuotaTargetChanged?.(key);
+					bus.emit({ type: "settings.changed" });
+				}
+			})().catch(() => {}).finally(() => { backgroundVerify = undefined; });
+		}, 0);
+	}
 	return {
 		async quotaTargets() {
 			const s = vault();
@@ -332,6 +361,7 @@ export function createAgyAccountVault({
 			if (googleLogin?.state !== "running") googleLogin = null;
 			let release: (() => void) | undefined;
 			let notifyChanged = false;
+			let verifiedFamilies: AgyFamily[] | undefined;
 			try {
 				const { subject, refreshToken } = (input ?? {}) as Record<string, unknown>;
 				signal.throwIfAborted();
@@ -354,9 +384,10 @@ export function createAgyAccountVault({
 					if (!release) throw new AgyRtError("occupied");
 					setActiveAgyRtAccount(null);
 					onQuotaTargetChanged?.(AGY_QUOTA_DEFAULT);
-					notifyChanged = true;
+					// 停旧常驻进程 / 旧隔离窗口必须同步，模型刷新放后台，立即返回。
 					await onActiveAccountChanged?.();
-					return { ok: true };
+					refreshInBackground?.();
+					return { ok: true, refreshing: true };
 				}
 
 				if (!probeCli && !resolveCliCommand()) throw new AgyRtError("import_unavailable");
@@ -385,9 +416,23 @@ export function createAgyAccountVault({
 				if (!target) throw new AgyRtError("invalid_account");
 
 				const targetHome = agyRtHomeDir(dataDir(), target.account.subject);
+				const existingToken = readAgyTokenFile(targetHome);
+				// 快速路径：账号就绪且本地 token 可用、refresh token 对得上——只过代理门禁，就地切号，不等任何外网校验。
+				if (target.state === "ready" && existingToken && freshAccess(existingToken) && existingToken.parsed.refreshToken === target.material) {
+					await withEgress({ purpose: "cli", subject, signal }, async () => {
+						setActiveAgyRtAccount(target.account);
+						onQuotaTargetChanged?.(target.account.subject);
+					});
+					// 旧常驻 agy 仍带上一账号的登录态，必须立即停掉，绝不串号。
+					await onActiveAccountChanged?.();
+					verifyInBackground(target.account.subject, target.material, targetHome, target.source ?? "rt");
+					refreshInBackground?.();
+					return { email: target.account.email, subject: target.account.subject, refreshing: true };
+				}
 				let verified: Awaited<ReturnType<typeof probeInStage>>;
 				try {
-					verified = await withEgress({ purpose: "login", subject: subject, signal }, ctx => probeInStage(target.material, targetHome, signal, ctx, target.source ?? "rt"));
+					// 切号走 cli 体检：成功结果缓存 2 分钟，不重复体检；失败/越区一律抛错熔断。
+					verified = await withEgress({ purpose: "cli", subject, signal }, ctx => probeInStage(target.material, targetHome, signal, ctx, target.source ?? "rt", target.account));
 				} catch (err) {
 					if (err instanceof AgyRtError && err.code === "invalid_account") {
 						save(s, rows.map(x => x.account.subject === subject ? { ...x, state: "invalid" } : x));
@@ -401,10 +446,11 @@ export function createAgyAccountVault({
 				save(s, rows.map(x => x.account.subject === subject ? { account: committed, material: verified.latestRefreshToken, state: "ready", source: x.source ?? "rt" } : x));
 				setActiveAgyRtAccount(committed);
 				onQuotaTargetChanged?.(committed.subject);
+				verifiedFamilies = verified.families;
 				notifyChanged = true;
 				// 切号后旧常驻 agy 仍带上一账号的代理与登录态，必须立即停掉，等下次启动按新号重建。
 				await onActiveAccountChanged?.();
-				return { email: committed.email, subject: committed.subject };
+				return { email: committed.email, subject: committed.subject, refreshing: false };
 			} catch (err) {
 				if (err instanceof AgyRtError) throw err;
 				if (signal.aborted) throw new AgyRtError("cancelled");
@@ -413,7 +459,7 @@ export function createAgyAccountVault({
 				release?.();
 				busy = false;
 				if (notifyChanged && onAccountChanged) {
-					await onAccountChanged().catch(() => {});
+					await onAccountChanged(verifiedFamilies).catch(() => {});
 				}
 			}
 		},

@@ -52,7 +52,8 @@ export function invalidateEgress(reason = "专属代理配置已变更") {
 
 export async function probeProxy(node: ProxyNode, endpoints?: Partial<ProbeEndpoints>, force = true): Promise<PoolProbeResult> {
 	const cached = probes.get(node.id);
-	if (!force && cached && (cached.ok ? Date.now() - cached.at < 60_000 : Date.now() - cached.at < 5_000)) return cached.result;
+	// 成功的体检结果缓存 2 分钟：切号 / 身份探测会反复过门禁，不能让每次切换都重新体检（失败仍 5s，closeBridge 立即清空）。
+	if (!force && cached && (cached.ok ? Date.now() - cached.at < 120_000 : Date.now() - cached.at < 5_000)) return cached.result;
 	const url = await bridgeUrlFor(node);
 	const result = await runPoolProbe(url, { endpoints, forceIpv4: node.forceIpv4, lock: {
 		enabled: !!node.lockedIp,

@@ -146,7 +146,12 @@ const agyVault = createAgyAccountVault({
 	dataDir: () => config.dataDir,
 	command: agyRt.command,
 	commandArgs: agyRt.commandArgs,
-	onAccountChanged: agyRt.refresh,
+	onAccountChanged: async families => {
+		if (families?.length) agyRt.applyModels(families);
+		else agyRt.refreshInBackground();
+	},
+	/** 秒切后的模型刷新只在后台跑，不占用切号响应。 */
+	refreshInBackground: () => agyRt.refreshInBackground(),
 	onQuotaTargetChanged: key => agyQuota.invalidate(key),
 	egress: input => prepareAntigravityEgress(input),
 	onProxyBound: (subject, proxyId) => bindAccountProxy(subject, proxyId),

@@ -112,11 +112,22 @@ export function markReceiptStarted(id: string) {
 	changed(id);
 }
 
+/** 活跃度写库节流：流式增量很密（text_delta / thinking_delta），5 秒内不重复写 SQLite。 */
+const TOUCH_THROTTLE_MS = 5_000;
+const touchedAt = new Map<string, number>();
+/** 单测重置：避免上一个用例的节流时间戳污染下一个用例。 */
+export function resetDelegationTouchThrottle() { touchedAt.clear(); }
+
 /** 目标对话有工具调用、流式文本或用户回复：刷新活跃时间；stalled/waiting_user 平滑回 running。 */
-export function touchDelegationActivity(targetConvId: string) {
+export function touchDelegationActivity(targetConvId: string, at = now()) {
 	const rows = db.prepare("SELECT * FROM agent_receipts WHERE target_conversation_id=? AND status='pending' AND phase IN ('queued','running','waiting_user','stalled')").all(targetConvId) as unknown as AgentReceipt[];
+	if (!rows.length) return;
+	// 只有全是「正常进行中」且 5 秒内刚刷新过才跳过写库；queued/stalled/waiting_user 一律立即处理。
+	const needMove = rows.some(r => r.phase !== "running");
+	if (!needMove && at - (touchedAt.get(targetConvId) ?? 0) < TOUCH_THROTTLE_MS) return;
+	touchedAt.set(targetConvId, at);
 	for (const r of rows) {
-		db.prepare("UPDATE agent_receipts SET last_activity_at=?,updated_at=? WHERE id=?").run(now(), now(), r.id);
+		db.prepare("UPDATE agent_receipts SET last_activity_at=?,updated_at=? WHERE id=?").run(at, at, r.id);
 		if (r.phase === "waiting_user" || r.phase === "stalled") movePhase(r.id, "running", { waiting_reason: null });
 		else changed(r.id);
 	}

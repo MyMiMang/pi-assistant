@@ -176,6 +176,29 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 		return p;
 	}
 
+	/**
+	 * 已核对结果的就地更新：切号同步校验已经拿到真实状态（如 agy 的 families），不再重新探测，
+	 * 直接写 30s 状态缓存、按需注册 / 刷新模型列表并通知界面。
+	 */
+	function applyVerified(models: PiModels, status: { installed: boolean; loggedIn: boolean }): Promise<boolean> {
+		revision++; cache = undefined; checking = new WeakMap();
+		return ensure(models, status as S).then(async (ok) => {
+			if (!ok) return false;
+			// 已注册在同一模型目录上时 refresh 会复用刚记住的探测结果，不会再多跑一次命令行。
+			if (channel && registeredOn === models && a.refresh) await a.refresh(models, channel).catch(() => {});
+			remember(models, command(), status as S);
+			bus.emit({ type: "models.changed", provider: a.id });
+			return true;
+		}).catch((e) => { lastError = modelErrorMessage(e); return false; });
+	}
+
+	/** 单飞后台刷新：秒切 / 切回 Google 账号时不阻塞 HTTP 响应；同一时间只跑一次。 */
+	let background: Promise<void> | undefined;
+	function refreshInBackground(models: PiModels): void {
+		if (background) return;
+		background = check(models, true).then(() => {}, () => {}).finally(() => { background = undefined; });
+	}
+
 	return {
 		id: a.id,
 		label: a.label,
@@ -188,6 +211,8 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 		registering: (): Promise<boolean> | undefined => pending?.p,
 		ensure: (models: PiModels) => ensure(models),
 		check,
+		applyVerified,
+		refreshInBackground,
 		/** 服务关闭：结束还在跑的进程 */
 		dispose: () => { stopped = true; generation++; revision++; cache = undefined; checking = new WeakMap(); cancelRetry(); channel?.disposeAll(); channel = undefined; registeredOn = undefined; },
 	};

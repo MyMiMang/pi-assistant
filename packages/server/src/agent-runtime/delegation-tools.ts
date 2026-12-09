@@ -50,11 +50,24 @@ function brief(r: AgentReceipt) {
 	};
 }
 
+/** 工具消息正文是空串，用 meta 里的工具名/结果摘要给出可读描述，避免现场全是空白。 */
+function readable(m: { role: string; content: string; meta: string | null }) {
+	const body = (m.content ?? "").trim();
+	if (body) return body.slice(0, 300);
+	let meta: Record<string, unknown> = {};
+	try { meta = JSON.parse(m.meta ?? "{}") as Record<string, unknown>; } catch { meta = {}; }
+	const name = typeof meta.toolName === "string" ? meta.toolName : "";
+	const summary = typeof meta.summary === "string" ? meta.summary.trim() : "";
+	const status = typeof meta.result === "string" ? meta.result.trim().slice(0, 120) : "";
+	const label = name ? `[工具] ${name}` : `[${m.role}]`;
+	return [label, summary, status].filter(Boolean).join(" ").slice(0, 300);
+}
+
 /** 目标对话自触发消息之后的最近 3 条精简现场。 */
 function scene(r: AgentReceipt) {
-	return (db.prepare("SELECT role,content FROM messages WHERE conversation_id=? AND rowid>(SELECT rowid FROM messages WHERE id=?) AND task_id IS NULL AND subagent_id IS NULL ORDER BY rowid DESC LIMIT 3")
-		.all(r.target_conversation_id, r.source_message_id) as unknown as { role: string; content: string }[])
-		.map(m => ({ role: m.role, text: (m.content ?? "").slice(0, 300) }));
+	return (db.prepare("SELECT role,content,meta FROM messages WHERE conversation_id=? AND rowid>(SELECT rowid FROM messages WHERE id=?) AND task_id IS NULL AND subagent_id IS NULL ORDER BY rowid DESC LIMIT 3")
+		.all(r.target_conversation_id, r.source_message_id) as unknown as { role: string; content: string; meta: string | null }[])
+		.map(m => ({ role: m.role, text: readable(m) }));
 }
 
 export function delegationTools(agentId: string, conversationId: string | null) {

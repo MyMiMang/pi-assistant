@@ -75,6 +75,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			case "assistant_start": {
 				// 先写库再显示：先插入空的“流式中”消息
+				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
 				nativeMode = false;
 				startFragment();
 				break;
@@ -91,6 +92,8 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				}
 				break;
 			case "thinking_delta":
+				// 只有思考、不吐正文也是真在干活：照常记活跃，避免误报「疑似卡住」。
+				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
 				// 原生思考：App 里实时显示在可折叠的「思考」里（不进正文、不发到外部渠道）
 				if (nativeMode && (!cur || cur.sealed)) startFragment();
 				if (!cur) break;
@@ -120,6 +123,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			}
 			case "assistant_end": {
+				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
 				// 服务可能直接结束而没有start；正文、失败或空最终结果也必须照常落库。
 				if (!cur) {
 					const m = insert({ agentId, conversationId, taskId, role: "assistant", content: "", status: "streaming" });
@@ -161,6 +165,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				mapEntry(e);
 				break;
 			case "tool_start": {
+				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
 				// Model-only capability activation belongs to Pi history, not the chat timeline.
 				if (e.name === "activate_tools") break;
 				runVisible = true;
@@ -169,6 +174,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			}
 			case "tool_end": {
+				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
 				const mid = tools.get(e.id);
 				if (mid) updateMessage(mid, { status: e.isError ? "error" : "done", meta: { result: e.resultText.slice(0, 4000) } });
 				// 不从 tools 里删：toolResult 的 entry id 在 message_end 之后才到，那时还要用它落 meta.piEntryId（落完再删）

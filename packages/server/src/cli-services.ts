@@ -13,6 +13,7 @@ import { nativeInstaller, managedArgs } from "./cli-agents/managed-install.ts";
 export { nativeInstaller } from "./cli-agents/managed-install.ts";
 import { createCliChannelService, type CliChannelService } from "./cli-channel-service.ts";
 import { detectAgy, detectClaude, detectCodex, detectOpencode, listAgyModels, listOpencodeModels } from "./cli-agents/detect.ts";
+import type { AgyFamily } from "./cli-agents/agy-models.ts";
 import { agyAccountGate } from "./cli-agents/agy-account-gate.ts";
 import { accountScope, activeAgyRtAccount } from "./cli-agents/agy-account-journal.ts";
 import { disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
@@ -108,6 +109,23 @@ async function probeManagedAgy<T>(probe: () => Promise<T>): Promise<T> {
 	try { return await probe(); } finally { release(); }
 }
 const agyOptions = () => ({ dataDir: config.dataDir, commandArgs: managedArgs("antigravity", "AGY_COMMAND") });
+/**
+ * 一次检测 / 切号里拿到的 `agy models` 结果：15s 内同一个账号作用域复用，切号或失效（invalidate）立即清空，
+ * 绝不跨账号串用。这样一次 `antigravity.check(models, true)` 最多只跑 1 次 `agy models`。
+ */
+let agyFamilyCache: { scope: string; families: AgyFamily[]; at: number } | undefined;
+const AGY_FAMILIES_TTL_MS = 15_000;
+const rememberAgyFamilies = (families: AgyFamily[]) => {
+	if (!families.length) return;
+	agyFamilyCache = { scope: accountScope() ?? "", families, at: Date.now() };
+};
+const cachedAgyFamilies = (): AgyFamily[] | undefined => {
+	const scope = accountScope() ?? "";
+	if (!agyFamilyCache || agyFamilyCache.scope !== scope) return undefined;
+	return Date.now() - agyFamilyCache.at <= AGY_FAMILIES_TTL_MS ? agyFamilyCache.families : undefined;
+};
+const agyFamilies = async (command: () => string | null): Promise<AgyFamily[]> => cachedAgyFamilies()
+	?? probeManagedAgy(async () => listAgyModels(agyCommand(command), { ...agyOptions(), baseEnv: await agyEnv() }));
 /** 反重力受管出网（检测 / 列模型）也要走专属代理；未启用时完全直通。 */
 const agyEnv = async () => {
 	const prepared = await prepareAntigravityEgress({ purpose: "identity", subject: activeAgyRtAccount()?.subject });
@@ -131,17 +149,30 @@ const antigravity = createCliChannelService({
 	},
 	detect: (command) => probeManagedAgy(async () => {
 		const revision = agyAccountGate.readRevision();
-		const status = await detectAgy({ command, ...agyOptions(), baseEnv: await agyEnv() });
+		const status = await detectAgy({ command, ...agyOptions(), baseEnv: await agyEnv(), onAgyModels: rememberAgyFamilies });
 		if (revision !== null) lastAgyLogin = !status.error || (status.installed && /authentication required|not (?:logged|signed) in|login required/i.test(status.error))
 			? { revision, loggedIn: status.loggedIn } : undefined;
 		return status;
 	}),
-	register: async (models, command) => registerAntigravityProvider(models, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: () => agyOptions().commandArgs, families: await probeManagedAgy(async () => listAgyModels(agyCommand(command), { ...agyOptions(), baseEnv: await agyEnv() })) }),
-	refresh: async (models, channel) => void (await registerAntigravityModels(models, channel, await probeManagedAgy(async () => listAgyModels(agyCommand(antigravity.command), { ...agyOptions(), baseEnv: await agyEnv() })))),
+	register: async (models, command) => registerAntigravityProvider(models, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: () => agyOptions().commandArgs, families: await agyFamilies(command) }),
+	refresh: async (models, channel) => void (await registerAntigravityModels(models, channel, await agyFamilies(() => antigravity.command()))),
+	/** 切号 / 登出时探测结果可能已过期，先清掉按账号缓存的 families。 */
+	invalidate: () => { agyFamilyCache = undefined; },
 	requireLogin: true, // `agy models` 成功才有模型可选
 });
 // 改代理 / 删节点 / 切账号绑定后立刻停掉旧的长驻 agy 进程，避免继续走旧出口。
 onEgressInvalidated(disposeAntigravityProcesses);
+
+/** 切号同步校验已经拿到 families：就地刷新注册与状态缓存，不再跑 `agy models`。 */
+const applyAgyModels = async (families: AgyFamily[]) => {
+	rememberAgyFamilies(families);
+	const { models } = await import("./models.ts");
+	await antigravity.applyVerified(models, { installed: true, loggedIn: true });
+};
+/** 后台单飞刷新（秒切 / 切回 Google 账号）：不阻塞 HTTP 响应，同一时间只跑一次。 */
+const refreshAgyInBackground = () => {
+	void import("./models.ts").then(({ models }) => antigravity.refreshInBackground(models)).catch(() => {});
+};
 
 /** 要用的 opencode 命令（注册 / 刷新时问 `opencode models --verbose`） */
 const opencodeCommand = (command: () => string | null): string => {
@@ -174,6 +205,10 @@ export const antigravityRtRuntime = () => ({
 	command: () => antigravity.command(),
 	commandArgs: () => managedArgs("antigravity", "AGY_COMMAND"),
 	refresh: () => refreshManaged(antigravity),
+	/** 切号同步校验已拿到 families：就地更新模型列表与状态缓存，不再跑 `agy models`。 */
+	applyModels: (families: AgyFamily[]) => applyAgyModels(families),
+	/** 秒切 / 切回 Google 账号：后台单飞刷新，绝不阻塞 HTTP 响应。 */
+	refreshInBackground: () => refreshAgyInBackground(),
 });
 
 export const cliServices: CliChannelService[] = [claudeCode, codex, antigravity, opencode, ...NATIVE_ACP_AGENTS.map(a => nativeService(a.id))];

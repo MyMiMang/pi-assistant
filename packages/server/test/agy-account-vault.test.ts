@@ -29,11 +29,12 @@ async function worker(dir: string, phase: string) {
 	const { createAgyAccountVault } = await import("../src/cli-agents/agy-account-vault.ts");
 	const { activeAgyRtAccount, agyRtHomeDir } = await import("../src/cli-agents/agy-account-journal.ts");
 	const { buildAgyEnv } = await import("../src/cli-agents/agy-launch.ts");
-	const { agyTokenFilePath, readAgyTokenFile, writeAgyTokenFileAtomic } = await import("../src/cli-agents/agy-oauth-identity.ts");
+	const { agyTokenFilePath, readAgyTokenFile, writeAgySeedTokenFile, writeAgyTokenFileAtomic } = await import("../src/cli-agents/agy-oauth-identity.ts");
 	const { mountAgyRtImport } = await import("../src/routes/agy-rt-import.ts");
 
 	const storage = new EncryptedCredentialStore();
 	let refreshedCount = 0;
+	let backgroundRefresh = 0;
 	let failB = false;
 	let loginMode: "cancel" | "C" | "D" | "empty" = "C";
 	let loginStarted: (() => void) | null = null;
@@ -96,6 +97,7 @@ async function worker(dir: string, phase: string) {
 		dataDir: () => dir,
 		command: () => "/usr/bin/true",
 		onAccountChanged: async () => { refreshedCount++; },
+		refreshInBackground: () => { backgroundRefresh++; },
 		transport,
 		probeCli,
 		loginCli,
@@ -123,6 +125,8 @@ async function worker(dir: string, phase: string) {
 
 	try {
 		if (phase === "add-and-switch") {
+			const trace = (m: string) => { if (process.env.PIA_TRACE) console.error(`[trace] `); };
+			trace("start");
 			const s0 = await status();
 			assert.equal(s0.available, true);
 			assert.equal(s0.canAdd, true);
@@ -137,6 +141,7 @@ async function worker(dir: string, phase: string) {
 				assert.equal(addA.headers.get("cache-control"), "no-store");
 				assert.deepEqual(await addA.json(), { email: profileA.email, subject: profileA.subject });
 			}
+			trace("addA done");
 			const addB = await post("", { refreshToken: rtB });
 			assert.equal(addB.status, 200);
 			assert.deepEqual(await addB.json(), { email: profileB.email, subject: profileB.subject });
@@ -145,10 +150,13 @@ async function worker(dir: string, phase: string) {
 			assert.equal((await status()).accounts.length, 2);
 
 			// Switch to A -> verified and isolated HOME without macOS Keychain symlink
+			trace("addB done");
 			const swA = await post("/switch", { subject: profileA.subject });
 			assert.equal(swA.status, 200);
 			assert.deepEqual((await status()).current, profileA);
-			assert.equal(refreshedCount, 1);
+			// 秒切：不再同步跑 agy models，模型刷新走后台。
+			assert.equal(refreshedCount, 0);
+			assert.equal(backgroundRefresh, 1);
 
 			// Google login add: cancel preserves active A and does not hold agyAccountGate
 			const activeCliLease = agyAccountGate.start();
@@ -205,6 +213,9 @@ async function worker(dir: string, phase: string) {
 			assert.equal(existsSync(join(homeA, "Library", "Keychains")), false, "RT home must not symlink host Keychains");
 			assert.equal(existsSync(agyTokenFilePath(homeA)), true);
 
+			// 让 B 的本地 token 过期，逼回同步校验路径
+			writeAgySeedTokenFile(agyRtHomeDir(dir, profileB.subject), rtB);
+
 			// Failed switch to B preserves active account A and marks B invalid
 			failB = true;
 			const swFail = await post("/switch", { subject: profileB.subject });
@@ -216,6 +227,7 @@ async function worker(dir: string, phase: string) {
 			// Switch to B succeeds
 			const swB = await post("/switch", { subject: profileB.subject });
 			assert.equal(swB.status, 200);
+			assert.equal(refreshedCount, 1, "同步校验成功后应就地刷新模型");
 			assert.deepEqual((await status()).current, profileB);
 			assert.equal(buildAgyEnv({ dataDir: dir }).HOME, agyRtHomeDir(dir, profileB.subject));
 
@@ -267,6 +279,214 @@ if (process.argv[2] === "--vault-worker") {
 			}
 		} finally {
 			await rm(dir, { recursive: true, force: true });
+		}
+	});
+}
+
+type FastMode = "fast" | "fast-invalid" | "sync-fail" | "proxy-cut" | "skip-userinfo" | "switch-google";
+type FastResult = Record<string, unknown>;
+
+async function fastWorker(dir: string, mode: FastMode) {
+	assert.equal(process.env.PIA_DATA_DIR, dir);
+	const { getSetting } = await import("../src/db.ts");
+	const { bus } = await import("../src/bus.ts");
+	const { EncryptedCredentialStore } = await import("../src/secrets.ts");
+	const { createAgyAccountVault } = await import("../src/cli-agents/agy-account-vault.ts");
+	const { activeAgyRtAccount, agyRtHomeDir } = await import("../src/cli-agents/agy-account-journal.ts");
+	const { agyTokenFilePath, readAgyTokenFile, writeAgySeedTokenFile, writeAgyTokenFileAtomic } = await import("../src/cli-agents/agy-oauth-identity.ts");
+
+	const storage = new EncryptedCredentialStore();
+	type Row = { account: { subject: string; email: string }; state?: string };
+	const counts = { probe: 0, userinfo: 0, stopOld: 0, refresh: 0, changed: 0, egress: 0, settingsChanged: 0 };
+	let probeFails = false;
+	let holdProbe = false;
+	const probeGate: { open?: () => void } = {};
+	let rejectEgress = false;
+	const accesses: Record<string, string> = { [rtA]: "fresh-access-A", [rtB]: "fresh-access-B" };
+	const identities: Record<string, { subject: string; email: string }> = { "fresh-access-A": profileA, "fresh-access-B": profileB };
+	const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+	const probeCli = async (stageHome: string) => {
+		counts.probe++;
+		if (holdProbe) await new Promise<void>(r => { probeGate.open = r; });
+		const tokenData = readAgyTokenFile(stageHome);
+		assert.ok(tokenData, "staging token file must exist");
+		const rt = tokenData.parsed.refreshToken;
+		const access = rt ? accesses[rt] : undefined;
+		if (access && !probeFails) {
+			writeAgyTokenFileAtomic(agyTokenFilePath(stageHome), JSON.stringify({
+				token: { access_token: access, token_type: "Bearer", refresh_token: rt, expiry: "2099-01-01T00:00:00.000000Z" },
+				auth_method: "consumer",
+			}));
+			return;
+		}
+		throw new Error("Please sign in to view available models.");
+	};
+
+	const transport: typeof fetch = async (url, init) => {
+		assert.equal(url, "https://openidconnect.googleapis.com/v1/userinfo");
+		counts.userinfo++;
+		const auth = new Headers(init?.headers).get("authorization") ?? "";
+		const identity = identities[auth.replace("Bearer ", "")];
+		if (identity) return Response.json({ sub: identity.subject, email: identity.email, email_verified: true });
+		return Response.json({ error: "unauthorized" }, { status: 401 });
+	};
+
+	const subscribe = (event: { type?: string }) => { if (event.type === "settings.changed") counts.settingsChanged++; };
+	const unsubscribe = bus.on(subscribe);
+	const vault = createAgyAccountVault({
+		storage: () => storage,
+		dataDir: () => dir,
+		command: () => "/usr/bin/true",
+		onAccountChanged: async () => { counts.changed++; },
+		refreshInBackground: () => { counts.refresh++; },
+		onActiveAccountChanged: async () => { counts.stopOld++; },
+		egress: async () => { counts.egress++; if (rejectEgress) throw new Error("egress region mismatch"); return { enabled: false }; },
+		transport,
+		probeCli,
+	});
+	const controller = new AbortController();
+	const signal = controller.signal;
+	const rows = () => {
+		const sealed = getSetting<string | null>("agyPrivateAccountsV1", null);
+		return sealed ? storage.openPrivateJson<Row[]>(sealed) : [];
+	};
+	const add = (rt: string) => vault.mutate("add", { refreshToken: rt }, signal);
+	const sw = (subject: string) => vault.mutate("switch", { subject }, signal);
+	const snapshot = () => ({ ...counts });
+	const waitState = async (subject: string, state: string) => {
+		for (let i = 0; i < 80; i++) {
+			if (rows().find(x => x.account.subject === subject)?.state === state) return true;
+			await delay(25);
+		}
+		return false;
+	};
+
+	let out: FastResult;
+	try {
+		await add(rtA);
+		await add(rtB);
+		if (mode === "fast") {
+			const before = snapshot();
+			holdProbe = true; // 若切号仍在等 agy models，这里会挂住直到超时
+			const started = Date.now();
+			const res = await sw(profileA.subject) as FastResult;
+			out = {
+				res, ms: Date.now() - started, active: activeAgyRtAccount()?.subject ?? null,
+				probeDelta: counts.probe - before.probe, stopDelta: counts.stopOld - before.stopOld,
+				refreshDelta: counts.refresh - before.refresh, changedDelta: counts.changed - before.changed,
+				egressDelta: counts.egress - before.egress,
+			};
+			holdProbe = false;
+			probeGate.open?.();
+			probeGate.open = undefined;
+			await delay(80);
+			out.backgroundProbeDelta = counts.probe - before.probe;
+		} else if (mode === "fast-invalid") {
+			probeFails = true; // 快速路径不同步探测；后台校验拿到明确登录失效
+			const before = snapshot();
+			const res = await sw(profileA.subject) as FastResult;
+			const invalid = await waitState(profileA.subject, "invalid");
+			out = { res, invalid, active: activeAgyRtAccount()?.subject ?? null, backgroundProbeDelta: counts.probe - before.probe, settingsChanged: counts.settingsChanged };
+		} else if (mode === "sync-fail") {
+			await sw(profileB.subject);
+			await delay(80);
+			writeAgySeedTokenFile(agyRtHomeDir(dir, profileA.subject), rtA);
+			probeFails = true;
+			const before = snapshot();
+			let code = "";
+			try { await sw(profileA.subject); } catch (err) { code = (err as { code?: string }).code ?? "unknown"; }
+			out = { code, active: activeAgyRtAccount()?.subject ?? null, probeDelta: counts.probe - before.probe, stateA: rows().find(x => x.account.subject === profileA.subject)?.state ?? null };
+		} else if (mode === "proxy-cut") {
+			await sw(profileB.subject);
+			await delay(80);
+			rejectEgress = true;
+			const before = snapshot();
+			let code = "";
+			try { await sw(profileA.subject); } catch (err) { code = (err as { code?: string }).code ?? "unknown"; }
+			out = { code, active: activeAgyRtAccount()?.subject ?? null, probeDelta: counts.probe - before.probe, egressDelta: counts.egress - before.egress };
+		} else if (mode === "skip-userinfo") {
+			await sw(profileB.subject);
+			await delay(80);
+			writeAgySeedTokenFile(agyRtHomeDir(dir, profileA.subject), rtA);
+			const before = snapshot();
+			const res = await sw(profileA.subject) as FastResult;
+			out = { res, userinfoDelta: counts.userinfo - before.userinfo, probeDelta: counts.probe - before.probe, changedDelta: counts.changed - before.changed, active: activeAgyRtAccount()?.subject ?? null };
+		} else {
+			await sw(profileB.subject);
+			await delay(80);
+			const before = snapshot();
+			const res = await vault.mutate("switch-google", {}, signal) as FastResult;
+			out = { res, active: activeAgyRtAccount()?.subject ?? null, probeDelta: counts.probe - before.probe, stopDelta: counts.stopOld - before.stopOld, refreshDelta: counts.refresh - before.refresh };
+		}
+	} finally {
+		unsubscribe?.();
+	}
+	await writeFile(join(dir, "fast-result.json"), JSON.stringify(out), "utf8");
+	process.exit(0);
+}
+
+if (process.argv[2] === "--fast-worker") {
+	await fastWorker(process.argv[3], process.argv[4] as FastMode);
+} else if (process.argv[2] !== "--vault-worker") {
+	test("fast switch: 秒切不等 probe、停旧进程、后台兜底补 invalid、同步校验单次、代理熔断、跳过 userinfo、switch-google 非阻塞", async () => {
+		const cases: Array<{ mode: FastMode; check: (r: FastResult) => void }> = [
+			{ mode: "fast", check: r => {
+				assert.deepEqual(r.res, { email: profileA.email, subject: profileA.subject, refreshing: true });
+				assert.equal(r.active, profileA.subject);
+				assert.equal(r.probeDelta, 0, "秒切不得等 agy models");
+				assert.equal(r.stopDelta, 1, "必须同步停掉旧常驻进程");
+				assert.equal(r.refreshDelta, 1);
+				assert.equal(r.changedDelta, 0);
+				assert.equal(r.egressDelta, 1, "秒切也要过代理门禁");
+				assert.equal(r.backgroundProbeDelta, 1, "后台仍需一次轻量校验");
+				assert.ok((r.ms as number) < 2000);
+			} },
+			{ mode: "fast-invalid", check: r => {
+				assert.deepEqual(r.res, { email: profileA.email, subject: profileA.subject, refreshing: true });
+				assert.equal(r.invalid, true, "后台认证失效要标 invalid");
+				assert.equal(r.backgroundProbeDelta, 1);
+				assert.ok((r.settingsChanged as number) >= 1, "要通知设置页刷新");
+			} },
+			{ mode: "sync-fail", check: r => {
+				assert.equal(r.code, "invalid_account");
+				assert.equal(r.active, profileB.subject, "失败必须保留原账号");
+				assert.equal(r.probeDelta, 1);
+				assert.equal(r.stateA, "invalid");
+			} },
+			{ mode: "proxy-cut", check: r => {
+				assert.equal(r.active, profileB.subject, "代理熔断不得切号");
+				assert.equal(r.egressDelta, 1);
+				assert.equal(r.probeDelta, 0, "门禁失败不得到本机网络探测");
+			} },
+			{ mode: "skip-userinfo", check: r => {
+				assert.deepEqual(r.res, { email: profileA.email, subject: profileA.subject, refreshing: false });
+				assert.equal(r.userinfoDelta, 0, "已识别账号同步校验不重复查 userinfo");
+				assert.equal(r.probeDelta, 1);
+				assert.equal(r.changedDelta, 1, "同步校验成功后就地刷新模型");
+				assert.equal(r.active, profileA.subject);
+			} },
+			{ mode: "switch-google", check: r => {
+				assert.deepEqual(r.res, { ok: true, refreshing: true });
+				assert.equal(r.active, null);
+				assert.equal(r.stopDelta, 1);
+				assert.equal(r.refreshDelta, 1);
+				assert.equal(r.probeDelta, 0);
+			} },
+		];
+		for (const { mode, check } of cases) {
+			const dir = await mkdtemp(join(tmpdir(), `pia-fast-${mode}-`));
+			try {
+				await promisify(execFile)(process.execPath, ["--import", "tsx", import.meta.filename, "--fast-worker", dir, mode], {
+					env: { PATH: process.env.PATH, HOME: dir, PIA_DATA_DIR: dir, PIA_SECRETS: "file", PIA_OFFLINE: "1" },
+					timeout: 20_000,
+				});
+				const raw = await readFile(join(dir, "fast-result.json"), "utf8");
+				assert.ok(!raw.includes(rtA) && !raw.includes(rtB), "结果不得泄露 RT");
+				check(JSON.parse(raw) as FastResult);
+			} finally {
+				await rm(dir, { recursive: true, force: true });
+			}
 		}
 	});
 }

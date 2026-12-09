@@ -287,3 +287,45 @@ test("回执摘要：跳过前置归档记录，保留末尾真正结论", () =>
 	assert.ok(!summary.includes("调用参数原文"), "摘要不得包含调用参数索引行");
 	assert.ok(summary.length <= 2000);
 });
+
+test("活动心跳：5 秒内只写一次库，stalled 即使刚刷新过也立刻回进行中", () => {
+	const a = agent(), b = agent();
+	const r = pending(a, b);
+	R.markReceiptStarted(r.id);
+	R.resetDelegationTouchThrottle();
+	const t0 = now();
+	R.touchDelegationActivity(b.cid, t0);
+	assert.equal(R.getAgentReceipt(r.id)!.last_activity_at, t0);
+	R.touchDelegationActivity(b.cid, t0 + 2_000);
+	assert.equal(R.getAgentReceipt(r.id)!.last_activity_at, t0, "5 秒内不重复写库");
+	R.touchDelegationActivity(b.cid, t0 + 6_000);
+	assert.equal(R.getAgentReceipt(r.id)!.last_activity_at, t0 + 6_000, "超过 5 秒正常刷新");
+
+	// 被判 stalled 后，即使距离上次刷新不到 5 秒，也要立即恢复进行中
+	db.prepare("UPDATE agent_receipts SET phase='stalled' WHERE id=?").run(r.id);
+	R.touchDelegationActivity(b.cid, t0 + 7_000);
+	assert.equal(phase(r.id), "running");
+	assert.equal(R.getAgentReceipt(r.id)!.last_activity_at, t0 + 7_000);
+
+	// waiting_user 同理：不是「进行中」，不参与节流
+	R.markDelegationWaitingUser(b.cid, "等待确认");
+	assert.equal(phase(r.id), "waiting_user");
+	R.touchDelegationActivity(b.cid, t0 + 7_500);
+	assert.equal(phase(r.id), "running");
+	R.resetDelegationTouchThrottle();
+});
+
+test("现场摘要：工具消息正文为空时用 meta 给出可读描述", async () => {
+	const caller = agent(), target = agent("目标助理");
+	const tools = fakePi(caller);
+	const r = pending(caller, target);
+	insertMessage({ agentId: target.id, conversationId: target.cid, role: "assistant", content: "我先跑测试" });
+	insertMessage({ agentId: target.id, conversationId: target.cid, role: "tool", content: "", meta: { toolName: "bash", summary: "跑定向测试", result: "全部通过" } });
+	const out = await tools.get("agent_delegation_status")!.execute("s1", { delegationId: r.id });
+	const text = String(out.content[0]?.text ?? "");
+	assert.ok(text.includes("[工具] bash"), "工具消息不能是空白");
+	assert.ok(text.includes("跑定向测试") && text.includes("全部通过"), "带出工具名与结果摘要");
+	const parsed = JSON.parse(text) as { scene: { role: string; text: string }[] };
+	assert.equal(parsed.scene.length, 2);
+	assert.ok(parsed.scene.some(s => s.text === "我先跑测试"), "普通正文原样保留");
+});
