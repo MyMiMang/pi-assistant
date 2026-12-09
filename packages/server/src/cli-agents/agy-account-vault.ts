@@ -51,7 +51,8 @@ export interface AgyAccountVaultOptions {
 	/** 激活账号切换后由装配层停掉旧长驻进程、关闭旧隔离窗口；底层不反向依赖 pi-adapter。 */
 	onActiveAccountChanged?: () => void | Promise<void>;
 	/** 测试可注入假 CLI 探测，生产默认调用受管 `agy models` */
-	probeCli?: (home: string, signal: AbortSignal) => Promise<void>;
+	/** 测试注入的「跑一次 agy models」替身；返回 families 时等同于真实目录结果。 */
+	probeCli?: (home: string, signal: AbortSignal) => Promise<AgyFamily[] | void>;
 	/** 测试可注入假 Google 终端登录，生产默认在隔离目录运行受管 `agy acp --login` */
 	loginCli?: (home: string, signal: AbortSignal) => Promise<void>;
 	/** 专属代理钩子：返回本次出网要用的 env / transport；未启用代理时返回 { enabled: false } */
@@ -111,8 +112,8 @@ export function createAgyAccountVault({
 	async function verifyStageCli(stageDir: string, signal: AbortSignal, ctx: EgressContext): Promise<AgyFamily[] | undefined> {
 		try {
 			if (probeCli) {
-				await probeCli(stageDir, signal);
-				return undefined;
+				const families = await probeCli(stageDir, signal);
+				return families?.length ? families : undefined;
 			} else {
 				const cmd = resolveCliCommand();
 				if (!cmd) throw new AgyRtError("import_unavailable");
@@ -193,17 +194,31 @@ export function createAgyAccountVault({
 		return value?.accessToken && value.accessToken !== AGY_SEED_ACCESS_MARKER && value.accessToken !== "expired"
 			&& Date.parse(value.expiry ?? "") > Date.now() + 60_000 ? value.accessToken : null;
 	};
-	/** 秒切后的后台轻量校验：只有远端明确认证失效才标 invalid；用户已切走则不动新账号状态。 */
-	let backgroundVerify: Promise<void> | undefined;
-	function verifyInBackground(key: string, material: string, home: string, source: AgyAccountSource) {
-		if (backgroundVerify) return;
+	/**
+	 * 秒切后的后台轻量校验：一次 probe 同时完成身份确认与模型刷新——拿到 families 就地更新，不再多跑一次；
+	 * 连切账号时先中止上一次的后台校验，保证最新账号一定被校验、旧结果不污染新状态。
+	 */
+	let verifyController: AbortController | null = null;
+	function abortBackgroundVerify() {
+		verifyController?.abort();
+		verifyController = null;
+	}
+	function verifyInBackground(key: string, material: string, home: string, source: AgyAccountSource, known: AgyAccount) {
+		abortBackgroundVerify();
 		const controller = new AbortController();
-		// 放到下一个宏任务：切号响应先返回，校验结果只用于钩正失效账号。
+		verifyController = controller;
+		// 放到下一个宏任务：切号响应先返回，校验结果只用于钩正失效账号 / 刷新模型列表。
 		setTimeout(() => {
-			backgroundVerify = (async () => {
+			void (async () => {
+				// 连切时可能在进宏任务前就被取消：直接放弃，不必再走代理门禁与探测。
+				if (controller.signal.aborted) return;
 				try {
-					await withEgress({ purpose: "cli", subject: key, signal: controller.signal }, ctx => probeInStage(material, home, controller.signal, ctx, source));
+					const verified = await withEgress({ purpose: "cli", subject: key, signal: controller.signal }, ctx => probeInStage(material, home, controller.signal, ctx, source, known));
+					if (controller.signal.aborted || activeAgyRtAccount()?.subject !== key) return;
+					if (verified.families?.length) await onAccountChanged?.(verified.families).catch(() => {});
+					else refreshInBackground?.();
 				} catch (err) {
+					if (controller.signal.aborted) return;
 					if (!(err instanceof AgyRtError && err.code === "invalid_account")) return;
 					const s = vault();
 					if (!s || activeAgyRtAccount()?.subject !== key) return;
@@ -211,7 +226,9 @@ export function createAgyAccountVault({
 					onQuotaTargetChanged?.(key);
 					bus.emit({ type: "settings.changed" });
 				}
-			})().catch(() => {}).finally(() => { backgroundVerify = undefined; });
+			})().catch(() => {}).finally(() => {
+				if (verifyController === controller) verifyController = null;
+			});
 		}, 0);
 	}
 	return {
@@ -362,9 +379,14 @@ export function createAgyAccountVault({
 			let release: (() => void) | undefined;
 			let notifyChanged = false;
 			let verifiedFamilies: AgyFamily[] | undefined;
+			// 后台任务一律记下来，等 finally 释放租约后再触发，避免与 agyAccountGate 抢租约。
+			let pendingVerify: { key: string; material: string; home: string; source: AgyAccountSource; account: AgyAccount } | undefined;
+			let refreshAfterRelease = false;
 			try {
 				const { subject, refreshToken } = (input ?? {}) as Record<string, unknown>;
 				signal.throwIfAborted();
+				// 新的一次切号 / 移除：旧账号的后台校验立刻作废，绝不吞掉这一次的校验。
+				abortBackgroundVerify();
 
 				if (op === "remove") {
 					if (typeof subject !== "string" || !subject || subject.length > 256) throw new AgyRtError("invalid_input");
@@ -386,7 +408,7 @@ export function createAgyAccountVault({
 					onQuotaTargetChanged?.(AGY_QUOTA_DEFAULT);
 					// 停旧常驻进程 / 旧隔离窗口必须同步，模型刷新放后台，立即返回。
 					await onActiveAccountChanged?.();
-					refreshInBackground?.();
+					refreshAfterRelease = true;
 					return { ok: true, refreshing: true };
 				}
 
@@ -425,8 +447,7 @@ export function createAgyAccountVault({
 					});
 					// 旧常驻 agy 仍带上一账号的登录态，必须立即停掉，绝不串号。
 					await onActiveAccountChanged?.();
-					verifyInBackground(target.account.subject, target.material, targetHome, target.source ?? "rt");
-					refreshInBackground?.();
+					pendingVerify = { key: target.account.subject, material: target.material, home: targetHome, source: target.source ?? "rt", account: target.account };
 					return { email: target.account.email, subject: target.account.subject, refreshing: true };
 				}
 				let verified: Awaited<ReturnType<typeof probeInStage>>;
@@ -458,6 +479,8 @@ export function createAgyAccountVault({
 			} finally {
 				release?.();
 				busy = false;
+				if (pendingVerify) verifyInBackground(pendingVerify.key, pendingVerify.material, pendingVerify.home, pendingVerify.source, pendingVerify.account);
+				if (refreshAfterRelease) refreshInBackground?.();
 				if (notifyChanged && onAccountChanged) {
 					await onAccountChanged(verifiedFamilies).catch(() => {});
 				}

@@ -156,6 +156,8 @@ async function worker(dir: string, phase: string) {
 			assert.deepEqual((await status()).current, profileA);
 			// 秒切：不再同步跑 agy models，模型刷新走后台。
 			assert.equal(refreshedCount, 0);
+			// 后台校验跑完才回退到模型刷新，等它落地。
+			for (let i = 0; i < 40 && backgroundRefresh === 0; i++) await new Promise(r => setTimeout(r, 25));
 			assert.equal(backgroundRefresh, 1);
 
 			// Google login add: cancel preserves active A and does not hold agyAccountGate
@@ -283,7 +285,7 @@ if (process.argv[2] === "--vault-worker") {
 	});
 }
 
-type FastMode = "fast" | "fast-invalid" | "sync-fail" | "proxy-cut" | "skip-userinfo" | "switch-google";
+type FastMode = "fast" | "fast-invalid" | "sync-fail" | "proxy-cut" | "skip-userinfo" | "switch-google" | "chain";
 type FastResult = Record<string, unknown>;
 
 async function fastWorker(dir: string, mode: FastMode) {
@@ -300,15 +302,20 @@ async function fastWorker(dir: string, mode: FastMode) {
 	const counts = { probe: 0, userinfo: 0, stopOld: 0, refresh: 0, changed: 0, egress: 0, settingsChanged: 0 };
 	let probeFails = false;
 	let holdProbe = false;
+	let probeFamilies: Array<{ id: string; name: string; variants: Record<string, string> }> | undefined;
+	let lastFamilies: string[] | null = null;
 	const probeGate: { open?: () => void } = {};
 	let rejectEgress = false;
 	const accesses: Record<string, string> = { [rtA]: "fresh-access-A", [rtB]: "fresh-access-B" };
 	const identities: Record<string, { subject: string; email: string }> = { "fresh-access-A": profileA, "fresh-access-B": profileB };
 	const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
-	const probeCli = async (stageHome: string) => {
+	const probeCli = async (stageHome: string, signal: AbortSignal) => {
 		counts.probe++;
-		if (holdProbe) await new Promise<void>(r => { probeGate.open = r; });
+		if (holdProbe) await new Promise<void>((resolve, reject) => {
+			probeGate.open = resolve;
+			signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+		});
 		const tokenData = readAgyTokenFile(stageHome);
 		assert.ok(tokenData, "staging token file must exist");
 		const rt = tokenData.parsed.refreshToken;
@@ -318,7 +325,7 @@ async function fastWorker(dir: string, mode: FastMode) {
 				token: { access_token: access, token_type: "Bearer", refresh_token: rt, expiry: "2099-01-01T00:00:00.000000Z" },
 				auth_method: "consumer",
 			}));
-			return;
+			return probeFamilies;
 		}
 		throw new Error("Please sign in to view available models.");
 	};
@@ -338,7 +345,7 @@ async function fastWorker(dir: string, mode: FastMode) {
 		storage: () => storage,
 		dataDir: () => dir,
 		command: () => "/usr/bin/true",
-		onAccountChanged: async () => { counts.changed++; },
+		onAccountChanged: async (families?: Array<{ id: string }>) => { counts.changed++; lastFamilies = families?.map(f => f.id) ?? null; },
 		refreshInBackground: () => { counts.refresh++; },
 		onActiveAccountChanged: async () => { counts.stopOld++; },
 		egress: async () => { counts.egress++; if (rejectEgress) throw new Error("egress region mismatch"); return { enabled: false }; },
@@ -374,14 +381,16 @@ async function fastWorker(dir: string, mode: FastMode) {
 			out = {
 				res, ms: Date.now() - started, active: activeAgyRtAccount()?.subject ?? null,
 				probeDelta: counts.probe - before.probe, stopDelta: counts.stopOld - before.stopOld,
-				refreshDelta: counts.refresh - before.refresh, changedDelta: counts.changed - before.changed,
+				changedDelta: counts.changed - before.changed,
 				egressDelta: counts.egress - before.egress,
 			};
 			holdProbe = false;
 			probeGate.open?.();
 			probeGate.open = undefined;
-			await delay(80);
+			await delay(120);
 			out.backgroundProbeDelta = counts.probe - before.probe;
+			// 后台校验没有 families（夹具只写 token）时才回退到模型刷新。
+			out.refreshDelta = counts.refresh - before.refresh;
 		} else if (mode === "fast-invalid") {
 			probeFails = true; // 快速路径不同步探测；后台校验拿到明确登录失效
 			const before = snapshot();
@@ -412,6 +421,26 @@ async function fastWorker(dir: string, mode: FastMode) {
 			const before = snapshot();
 			const res = await sw(profileA.subject) as FastResult;
 			out = { res, userinfoDelta: counts.userinfo - before.userinfo, probeDelta: counts.probe - before.probe, changedDelta: counts.changed - before.changed, active: activeAgyRtAccount()?.subject ?? null };
+		} else if (mode === "chain") {
+			// 秒切后台校验能拿回目录时：连切 A → B 不得吞掉 B 的校验，也不得重复跑第二次 agy models。
+			probeFamilies = [{ id: "gemini-3-pro", name: "Gemini 3 Pro", variants: { high: "gemini-3-pro-high" } }];
+			counts.changed = 0;
+			counts.refresh = 0;
+			holdProbe = true;
+			const before = snapshot();
+			const resA = await sw(profileA.subject) as FastResult;
+			const resB = await sw(profileB.subject) as FastResult;
+			holdProbe = false;
+			probeGate.open?.();
+			probeGate.open = undefined;
+			await delay(250);
+			out = {
+				resA, resB, active: activeAgyRtAccount()?.subject ?? null,
+				probeDelta: counts.probe - before.probe, changedDelta: counts.changed - before.changed,
+				refreshDelta: counts.refresh - before.refresh, families: lastFamilies,
+				stateA: rows().find(x => x.account.subject === profileA.subject)?.state ?? null,
+				stateB: rows().find(x => x.account.subject === profileB.subject)?.state ?? null,
+			};
 		} else {
 			await sw(profileB.subject);
 			await delay(80);
@@ -472,6 +501,17 @@ if (process.argv[2] === "--fast-worker") {
 				assert.equal(r.stopDelta, 1);
 				assert.equal(r.refreshDelta, 1);
 				assert.equal(r.probeDelta, 0);
+			} },
+			{ mode: "chain", check: r => {
+				assert.equal((r.resA as FastResult).refreshing, true);
+				assert.equal((r.resB as FastResult).refreshing, true);
+				assert.equal(r.active, profileB.subject, "连切后应停在最新账号");
+				assert.equal(r.changedDelta, 1, "B 的后台校验不得被吞掉");
+				assert.deepEqual(r.families, ["gemini-3-pro"], "后台拿到 families 就地刷新模型");
+				assert.equal(r.refreshDelta, 0, "已有 families 时不得再多跑一次 agy models");
+				assert.equal(r.probeDelta, 1, "旧账号的后台校验被取消，只有最新账号探 1 次");
+				assert.equal(r.stateA, "ready", "取消旧后台校验不得把旧账号标 invalid");
+				assert.equal(r.stateB, "ready");
 			} },
 		];
 		for (const { mode, check } of cases) {

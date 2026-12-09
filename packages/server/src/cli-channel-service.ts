@@ -192,11 +192,18 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 		}).catch((e) => { lastError = modelErrorMessage(e); return false; });
 	}
 
-	/** 单飞后台刷新：秒切 / 切回 Google 账号时不阻塞 HTTP 响应；同一时间只跑一次。 */
+	/** 单飞后台刷新：秒切 / 切回 Google 账号时不阻塞 HTTP 响应；同一时间只跑一次，但在途期间的请求排队再跑一次。 */
 	let background: Promise<void> | undefined;
+	let backgroundQueued = false;
 	function refreshInBackground(models: PiModels): void {
-		if (background) return;
-		background = check(models, true).then(() => {}, () => {}).finally(() => { background = undefined; });
+		// 上次刷新还没结束时用户又切了账号：记为待跑，绝不丢弃最新一次切号。
+		if (background) { backgroundQueued = true; return; }
+		background = (async () => {
+			do {
+				backgroundQueued = false;
+				await check(models, true).then(() => {}, () => {});
+			} while (backgroundQueued && !stopped);
+		})().finally(() => { background = undefined; });
 	}
 
 	return {

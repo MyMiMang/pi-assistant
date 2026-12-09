@@ -147,7 +147,8 @@ const agyVault = createAgyAccountVault({
 	command: agyRt.command,
 	commandArgs: agyRt.commandArgs,
 	onAccountChanged: async families => {
-		if (families?.length) agyRt.applyModels(families);
+		// 就地写状态缓存是纯内存操作，这里必须 await：HTTP 响应返回后紧跟的状态查询要能命中缓存。
+		if (families?.length) await agyRt.applyModels(families);
 		else agyRt.refreshInBackground();
 	},
 	/** 秒切后的模型刷新只在后台跑，不占用切号响应。 */
