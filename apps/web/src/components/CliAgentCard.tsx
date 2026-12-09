@@ -96,18 +96,29 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	const previous = useRef<CliInfo | null>(null);
 	changed.current = onChanged;
 	useEffect(() => { if (info) onStatus?.(kind, info); }, [info, kind, onStatus]);
-	const check = useCallback(async (recheck: boolean) => {
-		setBusy(true);
+	const checkRequest = useRef(0);
+	const nonSilentChecks = useRef(0);
+	const check = useCallback(async (recheck: boolean, opts?: { silent?: boolean }) => {
+		const silent = opts?.silent === true;
+		const req = ++checkRequest.current;
+		if (!silent) {
+			nonSilentChecks.current++;
+			setBusy(true);
+		}
 		try {
 			const r = await api<CliInfo>(`/api/models/${kind}` + (recheck ? "/recheck" : ""), recheck ? { method: "POST" } : {});
+			if (req !== checkRequest.current) return;
 			setErr("");
 			if (r.registered && !previous.current?.registered) changed.current?.();
 			previous.current = r;
 			setInfo(r);
 		} catch (e) {
-			setErr(e instanceof Error ? e.message : String(e));
+			if (req === checkRequest.current && !silent) setErr(e instanceof Error ? e.message : String(e));
 		} finally {
-			setBusy(false);
+			if (!silent) {
+				nonSilentChecks.current = Math.max(0, nonSilentChecks.current - 1);
+				if (nonSilentChecks.current === 0) setBusy(false);
+			}
 		}
 	}, [kind]);
 	useEffect(() => {
@@ -117,8 +128,10 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	const initialCodexVerRef = useRef(codexAccountsVersion);
 	const claudeEgressVersion = useStore((s) => s.claudeEgressVersion);
 	const egressVersion = useStore((s) => s.egressVersion);
+	const settingsVersion = useStore((s) => s.settingsVersion);
 	const initialClaudeEgressVerRef = useRef(claudeEgressVersion);
 	const initialEgressVerRef = useRef(egressVersion);
+	const initialSettingsVerRef = useRef(settingsVersion);
 	useEffect(() => {
 		if (kind !== "codex" || codexAccountsVersion === initialCodexVerRef.current) return;
 		initialCodexVerRef.current = codexAccountsVersion;
@@ -136,6 +149,11 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 		initialEgressVerRef.current = egressVersion;
 		void check(false);
 	}, [kind, egressVersion, check]);
+	useEffect(() => {
+		if (kind !== "antigravity" || settingsVersion === initialSettingsVerRef.current) return;
+		initialSettingsVerRef.current = settingsVersion;
+		void check(false, { silent: true });
+	}, [kind, settingsVersion, check]);
 	useEffect(() => {
 		if (!info?.operation) return;
 		const timer = window.setInterval(() => void check(false), 1000);
@@ -214,7 +232,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 			</div>
 			{kind === "antigravity" && <AgyEgressSection disabled={busy || !!info?.operation} onChanged={() => void check(false)} />}
 			{isLocalAgy && (
-				<AgyAccountsSection disabled={busy || !!info?.operation} loggedIn={!!info?.installed && info.loggedIn && !info.operation} quota={agyQuota} onChanged={() => void check(false)} />
+				<AgyAccountsSection disabled={busy || !!info?.operation} loggedIn={!!info?.installed && info.loggedIn && !info.operation} quota={agyQuota} onChanged={() => void check(false, { silent: true })} />
 			)}
 			{kind === "codex" && !!info?.loggedIn && !info.operation && (
 				<ProviderQuotaSection key={codexQuotaNonce} provider="codex" active={!!info?.loggedIn} compact={false} />

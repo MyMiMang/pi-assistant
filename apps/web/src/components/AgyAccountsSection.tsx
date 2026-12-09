@@ -17,6 +17,7 @@ const AGY_IMPORT_LABEL = "用 RT 导入账号";
 const AGY_GOOGLE_ADD_LABEL = "用 Google 登录添加";
 const AGY_ACCOUNT_STATES = { ready: "可用", invalid: "已失效", unknown: "状态未知" } as const;
 type AgyIdentity = { subject: string; email: string };
+type AgySwitchResponse = { email?: string; subject?: string; ok?: boolean; refreshing?: boolean };
 type AgyGoogleLoginStatus = { state: "running" } | { state: "succeeded"; email?: string } | { state: "failed"; code?: string } | { state: "cancelled" };
 type AgyAccountStatus = {
 	available: boolean;
@@ -66,17 +67,57 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 	const [bindingError, setBindingError] = useState("");
 	const [adding, setAdding] = useState(false);
 	const [busy, setBusy] = useState(false);
+	const [bgRefreshing, setBgRefreshing] = useState(false);
 	const [error, setError] = useState("");
 	const [confirmDialog, confirm] = useConfirm();
 	const tokenInput = useRef<HTMLInputElement>(null);
 	const pending = useRef(false);
 	const statusRequest = useRef(0);
 	const egressRequest = useRef(0);
+	const mutateSeq = useRef(0);
+	const bgRefreshTimer = useRef<number | null>(null);
+	const mounted = useRef(true);
 	const googleRunning = status?.googleLogin?.state === "running";
 	const prevGoogleState = useRef<string | undefined>(undefined);
 
 	const egressVersion = useStore((s) => s.egressVersion);
 	const settingsVersion = useStore((s) => s.settingsVersion);
+	const settingsVersionRef = useRef(settingsVersion);
+	const prevSettingsVersion = useRef(settingsVersion);
+	settingsVersionRef.current = settingsVersion;
+
+	const stopBgRefreshing = useCallback(() => {
+		if (bgRefreshTimer.current !== null) {
+			window.clearTimeout(bgRefreshTimer.current);
+			bgRefreshTimer.current = null;
+		}
+		setBgRefreshing(false);
+	}, []);
+
+	const startBgRefreshing = useCallback(() => {
+		if (bgRefreshTimer.current !== null) {
+			window.clearTimeout(bgRefreshTimer.current);
+		}
+		setBgRefreshing(true);
+		bgRefreshTimer.current = window.setTimeout(() => {
+			bgRefreshTimer.current = null;
+			setBgRefreshing(false);
+		}, 15_000);
+	}, []);
+
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			stopBgRefreshing();
+		};
+	}, [stopBgRefreshing]);
+
+	useEffect(() => {
+		if (settingsVersion === prevSettingsVersion.current) return;
+		prevSettingsVersion.current = settingsVersion;
+		stopBgRefreshing();
+	}, [settingsVersion, stopBgRefreshing]);
 
 	const refresh = useCallback(async (signal?: AbortSignal) => {
 		const request = ++statusRequest.current;
@@ -149,6 +190,7 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 
 	const handleAccountProxyChange = async (subject: string, email: string, proxyId: string | null) => {
 		if (disabled || busy || googleRunning || bindingSubject !== null) return;
+		stopBgRefreshing();
 		setBindingSubject(subject);
 		setBindingNotice("");
 		setBindingError("");
@@ -175,15 +217,22 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 		| ["switch-google" | "google-login/cancel", Record<string, never>]
 		| ["google-login/start", { proxyId?: string | null }]) => {
 		if (pending.current || disabled || status?.available !== true || (operation === "add" && status.canAdd === false) || (operation === "switch" && status.canSwitch === false) || (operation === "google-login/start" && !status.canGoogleLogin)) return;
+		const fastSwitch = operation === "switch" || operation === "switch-google";
+		const opSeq = ++mutateSeq.current;
+		const settingsVerBefore = settingsVersionRef.current;
+		stopBgRefreshing();
 		pending.current = true;
 		setBusy(true);
 		setError("");
 		let changed = false;
+		let switchResult: AgySwitchResponse | null = null;
 		try {
 			if (operation === "add") {
 				const result = await agyAccountsApi<{ email: string }>("", payload);
 				if (typeof result?.email !== "string" || !result.email) throw new Error();
 				setAdding(false);
+			} else if (fastSwitch) {
+				switchResult = await agyAccountsApi<AgySwitchResponse>(`/${operation}`, payload);
 			} else {
 				await agyAccountsApi(`/${operation}`, payload);
 				if (operation === "google-login/start") setAdding(false);
@@ -192,16 +241,49 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 		} catch (e) {
 			setError(agyAccountError(e, operation));
 		} finally {
-			const refreshed = await refresh();
-			if (changed && !refreshed) setError("未能刷新账号列表，请重新打开查看。");
-			else if (changed && operation === "switch" && refreshed?.current?.subject !== payload.subject) setError(agyAccountError(null, operation));
-			pending.current = false;
-			setBusy(false);
-			if (changed && (operation === "add" || operation === "switch" || operation === "switch-google" || operation === "remove")) {
-				void quota.reload();
-				void refreshEgress();
+			if (fastSwitch) {
+				// 防止之前在途的列表刷新覆盖刚生效的切号状态。
+				statusRequest.current++;
+				if (changed) {
+					if (operation === "switch") {
+						setStatus((cur) => {
+							if (!cur) return cur;
+							const nextSubject = typeof switchResult?.subject === "string" && switchResult.subject ? switchResult.subject : payload.subject;
+							const nextEmail = typeof switchResult?.email === "string" && switchResult.email
+								? switchResult.email
+								: (cur.accounts.find((a) => a.subject === nextSubject)?.email ?? "");
+							return nextEmail ? { ...cur, current: { subject: nextSubject, email: nextEmail } } : cur;
+						});
+					} else {
+						setStatus((cur) => (cur ? { ...cur, current: null } : cur));
+					}
+					if (switchResult?.refreshing === true && settingsVersionRef.current === settingsVerBefore) {
+						startBgRefreshing();
+					}
+				}
+				pending.current = false;
+				setBusy(false);
+				void refresh().then((refreshed) => {
+					if (!mounted.current || opSeq !== mutateSeq.current) return;
+					if (changed && !refreshed) setError("未能刷新账号列表，请重新打开查看。");
+					else if (changed && operation === "switch" && refreshed?.current?.subject !== payload.subject) setError(agyAccountError(null, operation));
+				});
+				if (changed) {
+					void quota.reload();
+					void refreshEgress();
+				}
+				onChanged();
+			} else {
+				const refreshed = await refresh();
+				if (changed && !refreshed) setError("未能刷新账号列表，请重新打开查看。");
+				pending.current = false;
+				setBusy(false);
+				if (changed && (operation === "add" || operation === "remove")) {
+					void quota.reload();
+					void refreshEgress();
+				}
+				if (operation === "remove") onChanged();
 			}
-			if (operation === "switch" || operation === "switch-google" || operation === "remove") onChanged();
 		}
 	};
 	const currentText = status?.current?.email ?? (status?.available ? (loggedIn ? "Google 账号登录" : "未登录") : "未知");
@@ -217,7 +299,15 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged }: {
 								{!!status?.accounts.length && <Badge tone="zinc">{status.accounts.length}</Badge>}
 								<Help>支持用 Google 登录或 RT 添加多个账号并随时切换；只影响 Pi 里的反重力，不动你电脑上单独打开的反重力。添加后不会自动切换，当前使用中的账号不能移除。</Help>
 							</div>
-							<p className="mt-1 break-all text-xs text-mut">当前账号：{currentText}{googleRunning ? "（正在 Google 登录…）" : ""}</p>
+							<div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-mut">
+								<p className="break-all">当前账号：{currentText}{googleRunning ? "（正在 Google 登录…）" : ""}</p>
+								{bgRefreshing && (
+									<span role="status" aria-live="polite" className="inline-flex items-center gap-1 text-[11px] text-mut2" data-testid="agy-bg-refreshing">
+										<RefreshCw size={11} aria-hidden="true" className="shrink-0 animate-spin opacity-75 [animation-duration:1.8s] motion-reduce:animate-none" />
+										<span>正在后台刷新模型与额度…</span>
+									</span>
+								)}
+							</div>
 						</div>
 						{status?.available === true && <div className="flex flex-wrap items-center gap-1.5">
 							<Button size="sm" variant="outline" disabled={disabled || busy || googleRunning || quota.refreshing !== null} onClick={() => void quota.refreshAll()} data-testid="agy-quota-refresh-all">
