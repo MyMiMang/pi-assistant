@@ -38,6 +38,8 @@ if (argv[0] === "--help" || argv[0] === "-h") {
 	console.log("  models     List available models");
 	process.exit(0);
 }
+const approvalBash = () => ({ command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" });
+const textOfResult = (r) => r?.result?.content?.map((b) => (b.type === "image" ? `[image:${b.mimeType}]` : b.text)).join("") ?? `error:${JSON.stringify(r?.error)}`;
 if (argv[0] === "acp") {
 	if (argv.includes("--login")) {
 		// 终端登录替身：真实 agy 会停在「等你在浏览器授权」，这里同样保持存活直到被取消。
@@ -60,7 +62,27 @@ if (argv[0] === "acp") {
 	// 最小 ACP：只做协议往返，不联网、不读凭据（测试专用）
 	const rl = createInterface({ input: process.stdin });
 	let seq = 0;
-	const sessions = new Set();
+	const sessions = new Map();
+	async function bashThroughBridge(sessionId) {
+		const server = sessions.get(sessionId)?.find(s => s.name === "pia" && s.type === "http");
+		const url = server && new URL(server.url);
+		if (!url || url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.pathname.startsWith("/internal/tool-bridge/")) {
+			throw new Error("fake-agy: 缺少本机 Pi MCP 工具桥");
+		}
+		const headers = { ...Object.fromEntries(server.headers.map(h => [h.name, h.value])), "content-type": "application/json", accept: "application/json, text/event-stream" };
+		const post = async (id, method, params) => {
+			const response = await fetch(url, { method: "POST", headers, redirect: "error", body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+			if (response.status === 202) return;
+			if (!response.ok) throw new Error(`fake-agy: MCP HTTP ${response.status}`);
+			return response.json();
+		};
+		const init = await post(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agy-acp", version: "1" } });
+		if (!init?.result) throw new Error("fake-agy: MCP 握手失败");
+		await post(undefined, "notifications/initialized");
+		// 只由 Pi 工具桥执行；审批、拒绝和暂停都走原有宿主权限路径。
+		const result = await post(2, "tools/call", { name: "bash", arguments: approvalBash() });
+		return `got:${textOfResult(result)}`;
+	}
 	const modelIds = process.env.FAKE_AGY_MODELS_FILE ? JSON.parse(readFileSync(process.env.FAKE_AGY_MODELS_FILE, "utf8")) : [];
 	const configOptions = modelIds.length ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: modelIds[0], options: modelIds.map(value => ({ value, name: value })) }] : [];
 	const acpTrace = (event, fields) => { if (process.env.FAKE_AGY_TRACE) appendFileSync(process.env.FAKE_AGY_TRACE, JSON.stringify({ event, pid: process.pid, ...fields }) + "\n"); };
@@ -72,7 +94,7 @@ if (argv[0] === "acp") {
 		if (method === "initialize") {
 			out({ jsonrpc: "2.0", id: msg.id, result: {
 				protocolVersion: 1,
-				agentCapabilities: { loadSession: true, sessionCapabilities: { resume: true, close: true, load: true }, promptCapabilities: { image: true, embeddedContext: true } },
+				agentCapabilities: { mcpCapabilities: { http: true }, loadSession: true, sessionCapabilities: { resume: true, close: true, load: true }, promptCapabilities: { image: true, embeddedContext: true } },
 				authMethods: [{ id: "google", name: "Google" }, { id: "api-key", name: "API key" }],
 			} });
 			return;
@@ -86,13 +108,13 @@ if (argv[0] === "acp") {
 				return;
 			}
 			const sid = `fake-acp-${++seq}`;
-			sessions.add(sid);
+			sessions.set(sid, msg.params?.mcpServers ?? []);
 			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions } });
 			return;
 		}
 		if (method === "session/load" || method === "session/resume") {
 			const sid = msg.params?.sessionId ?? `fake-acp-${++seq}`;
-			sessions.add(sid);
+			sessions.set(sid, msg.params?.mcpServers ?? sessions.get(sid) ?? []);
 			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions } });
 			return;
 		}
@@ -105,9 +127,17 @@ if (argv[0] === "acp") {
 			const text = (msg.params.prompt ?? []).filter(p => p.type === "text").map(p => p.text).join("\n");
 			acpTrace("turn", { text, conversationId: msg.params.sessionId });
 			const scenario = scenarioOf();
-			const reply = scenario === "summary" || (scenario === "summary-or-text" && text.includes("<conversation>"))
+			let bashReply;
+			if (scenario === "bash-approval") {
+				try { bashReply = await bashThroughBridge(msg.params.sessionId); }
+				catch (error) {
+					out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: error.message } });
+					return;
+				}
+			}
+			const reply = bashReply ?? (scenario === "summary" || (scenario === "summary-or-text" && text.includes("<conversation>"))
 				? (await import("./working-handoff.mjs")).handoff("反重力")
-				: `你好，收到：${scenario === "summary-or-text" ? text.slice(-256) : text}`;
+				: `你好，收到：${scenario === "summary-or-text" ? text.slice(-256) : text}`);
 			out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } });
 			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0 } } });
 			return;
@@ -194,7 +224,6 @@ function respond(text, stepUsage = usage, done = true) {
 const resultOk = (text, turns = 1) => out({ event: "result", result: { conversation_id: conversationId, status: "SUCCESS", response: `${text}\n`, duration_seconds: 0.5, num_turns: turns, usage: { input_tokens: 200, output_tokens: 40, thinking_tokens: 0, cache_read_tokens: 60, total_tokens: 240 } } });
 const resultErr = (error) => out({ event: "result", result: { conversation_id: conversationId, status: "ERROR", error, duration_seconds: 0.1, num_turns: 1, usage: {} } });
 const toolName = (n) => `mcp_pia_pia_${n}`;
-const textOfResult = (r) => r?.result?.content?.map((b) => (b.type === "image" ? `[image:${b.mimeType}]` : b.text)).join("") ?? `error:${JSON.stringify(r?.error)}`;
 /** 一次工具调用：stdout 的 tool 步骤 + 对工具桥的 tools/call（progressToken 末段 = step_index） */
 function startTool(name, args) {
 	const idx = step++;
@@ -323,7 +352,7 @@ async function turn(text, seq) {
 	}
 	if (["one-tool", "bash-approval", "recovery-tool", "stage2-pack"].includes(scenario)) {
 		respond("我来查一下。");
-		const [name, args] = scenario === "recovery-tool" ? ["bash", { command: "printf 'agy-old-%s-result\\n' synthetic" }] : scenario === "bash-approval" ? ["bash", { command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" }] : ["echo", { text: "hi" }];
+		const [name, args] = scenario === "recovery-tool" ? ["bash", { command: "printf 'agy-old-%s-result\\n' synthetic" }] : scenario === "bash-approval" ? ["bash", approvalBash()] : ["echo", { text: "hi" }];
 		const call = scenario === "stage2-pack" ? (await import("./pack-step.mjs")).packStep(text, tools) : [name, args];
 		const t = startTool(...call);
 		const r = await t.promise;
