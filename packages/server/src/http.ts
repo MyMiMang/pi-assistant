@@ -60,6 +60,7 @@ import { antigravityRtRuntime, codexQuotaRuntime, readCodexAccountCliStatus } fr
 import { createProviderQuotaService } from "./provider-quota/index.ts";
 import { mountQuotaRoutes } from "./routes/quota.ts";
 import { createAgyAccountVault } from "./cli-agents/agy-account-vault.ts";
+import { agyOfficialLogin } from "./cli-agents/managed-actions.ts";
 import { nativeInstaller, releaseFor } from "./cli-agents/managed-install.ts";
 import { createAgyQuotaService } from "./cli-agents/agy-quota.ts";
 import { mountAgyRtImport } from "./routes/agy-rt-import.ts";
@@ -162,6 +163,10 @@ const agyVault = createAgyAccountVault({
 		PIA_AGY_OAUTH_CLIENT_SECRET: process.env.PIA_AGY_OAUTH_CLIENT_SECRET,
 	},
 });
+// 反重力卡片登录/取消绑定到唯一的官方档案控制器（不新增忙态、不导入 http）。
+agyOfficialLogin.start = () => agyVault.startGoogleLogin();
+agyOfficialLogin.cancel = () => agyVault.cancelGoogleLogin();
+agyOfficialLogin.peek = () => agyVault.loginBusy();
 const agyQuota = createAgyQuotaService({
 	userAgentVersion: () => nativeInstaller.installed("antigravity")?.version ?? releaseFor("antigravity-cli").version,
 	targets: agyVault.quotaTargets,

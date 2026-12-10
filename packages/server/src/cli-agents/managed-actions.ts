@@ -8,6 +8,16 @@ import { accountJournal, blockUnverifiedAccount, setActiveAgyRtAccount } from ".
 
 /** 测试通过模块 preload 注入假终端，生产入口不接受外部命令。 */
 export const managedAuthRunner = { login: runManagedLogin };
+
+/**
+ * 官方档案登录的窄绑定：装配时（http.ts）注入唯一的 agyVault 控制器，
+ * 避免模块循环依赖，也不产生第二份忙态。未绑定时反重力登录明确不可用，绝不回退旧登录流程。
+ */
+export const agyOfficialLogin: {
+	start?: () => unknown;
+	cancel?: () => unknown;
+	peek?: () => { operation: "login" } | null;
+} = {};
 import { compareAgyVersions } from "./agy-update-version.ts";
 import type { NativeRelease } from "./native-install.ts";
 
@@ -23,6 +33,17 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
   return !installed || (id === "antigravity" ? (compareAgyVersions(latest.version, installed) ?? 0) > 0 : latest.version !== installed);
  }
  function start(kind: typeof operation) {
+  if (kind === "login" && id === "antigravity") {
+   // 反重力登录一律走官方档案控制器；未绑定即明确不可用，不回退旧登录流程。
+   if (!agyOfficialLogin.start) throw new Error("官方档案登录入口未就绪：请重启 Pi 后通过反重力账号登录");
+   if (operation || agyOfficialLogin.peek?.()?.operation === "login") return { started: false };
+   operation = "login";
+   const task = agyOfficialLogin.start();
+   void Promise.resolve(task)
+    .catch(() => {})
+    .finally(() => { if (operation === "login") operation = undefined; });
+   return { started: true, mode: "official" };
+  }
   if (operation) return { started: false };
   if (kind === "update" && !latest) throw new Error("请先检查更新");
   if (kind === "update" && latest?.updateBlocked) throw new Error(latest.updateBlocked);
@@ -57,11 +78,14 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
  }
  return {
   busyRevision: () => exclusiveRevision !== undefined && agyAccountGate.readExclusiveRevision() === exclusiveRevision ? exclusiveRevision : undefined,
-  extra: () => ({ ...(nativeInstaller.installed(id)?.version ? { version: nativeInstaller.installed(id)!.version } : {}), operation, ...(error ? { error } : {}), latestVersion: latest?.version, updateBlocked: latest?.updateBlocked, updateAvailable: updateAvailable(), untestedVersion: !!nativeInstaller.installed(id) && nativeInstaller.installed(id)?.version !== releaseFor(id === "claude-code" ? "@anthropic-ai/claude-code" : id === "codex" ? "@openai/codex" : id === "antigravity" ? "antigravity-cli" : "opencode-ai").version }),
+  extra: () => ({ ...(nativeInstaller.installed(id)?.version ? { version: nativeInstaller.installed(id)!.version } : {}), ...(operation ? { operation } : {}), ...(error ? { error } : {}), latestVersion: latest?.version, updateBlocked: latest?.updateBlocked, updateAvailable: updateAvailable(), untestedVersion: !!nativeInstaller.installed(id) && nativeInstaller.installed(id)?.version !== releaseFor(id === "claude-code" ? "@anthropic-ai/claude-code" : id === "codex" ? "@openai/codex" : id === "antigravity" ? "antigravity-cli" : "opencode-ai").version }),
   actions: {
    install: () => start("install"), login: () => start("login"), update: () => start("update"),
    "check-update": async () => { if (operation) throw new Error("请等当前操作完成"); latest = undefined; latest = await nativeInstaller.checkUpdate(id); return { ok: true }; },
-   cancel: () => { controller?.abort(); nativeInstaller.cancel(id); return { ok: true }; },
+   cancel: () => {
+    if (id === "antigravity") agyOfficialLogin.cancel?.();
+    controller?.abort(); nativeInstaller.cancel(id); return { ok: true };
+   },
   },
  };
 }

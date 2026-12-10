@@ -319,6 +319,10 @@ export function createAgyAccountVault({
 				addReason: !s ? "protected_storage_unavailable" : !hasCli ? "cli_not_installed" : null,
 			};
 		},
+		/** 同步只读忙态：供模型卡片状态端点读到“正在登录”，不触发任何探测。 */
+		loginBusy() {
+			return googleLoginController ? { operation: "login" as const, statusPending: true } : null;
+		},
 		startGoogleLogin(input?: { proxyId?: string | null }) {
 			const s = vault();
 			if (!s) throw new AgyRtError("import_unavailable");

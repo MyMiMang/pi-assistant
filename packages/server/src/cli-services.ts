@@ -8,7 +8,7 @@ import { NATIVE_ACP_AGENTS } from "@pi-assistant/shared";
 import { nativeService } from "./native-cli-service.ts";
 import { managedCliEnv } from "./cli-agents/managed-env.ts";
 import { prepareAntigravityEgress, onEgressInvalidated } from "./egress/runtime.ts";
-import { managedActions } from "./cli-agents/managed-actions.ts";
+import { agyOfficialLogin, managedActions } from "./cli-agents/managed-actions.ts";
 import { nativeInstaller, managedArgs } from "./cli-agents/managed-install.ts";
 export { nativeInstaller } from "./cli-agents/managed-install.ts";
 import { createCliChannelService, type CliChannelService } from "./cli-channel-service.ts";
@@ -147,6 +147,12 @@ const antigravity = createCliChannelService({
 	find: () => nativeInstaller.installed("antigravity")?.command ?? null,
 	notFound: "还没在 Pi 里安装 Antigravity：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
 	busyStatus: (command) => {
+		// 官方档案登录进行中：与 vault 共用同一份忙态，只读，不触发探测。
+		if (agyOfficialLogin.peek?.()?.operation === "login") {
+			const installedVersion = nativeInstaller.installed("antigravity")?.version;
+			return { installed: !!command(), loggedIn: false, statusPending: true, operation: "login" as const,
+				...(installedVersion ? { version: installedVersion } : {}) };
+		}
 		const revision = agyManaged.busyRevision();
 		if (revision === undefined) return undefined;
 		return { installed: !!command(), loggedIn: false, statusPending: true,

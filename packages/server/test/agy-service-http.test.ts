@@ -150,3 +150,4 @@ test("正式入口：官方 CLI 缺 ACP 时不注册、给出 acp_required 与�
 	// 旧 CLI 通道一次都没被调用（--help 之外没有记录）
 	assert.equal(existsSync(marker), false);
 });
+

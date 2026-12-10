@@ -38,7 +38,6 @@ export function mountAgyRtImport(app: Hono<Env>, backend?: AgyRtBackend, account
 	for (const op of ops) app.post(op === "add" ? path : `${path}/${op}`, guard, bodyLimit({ maxSize: 8192 }), async c => {
 		if (retired.has(op)) return c.json({ error: "rt_import_deprecated" }, 410);
 
-		if (!apply) return c.json({ error: "import_unavailable" }, 503);
 		if (!validPost(c)) return c.json({ error: "invalid_input" }, 403);
 		if ((op === "switch-google" || op === "google-login/start" || op === "google-login/cancel") && !accountVault) return c.json({ error: "import_unavailable" }, 503);
 		const controller = new AbortController();
