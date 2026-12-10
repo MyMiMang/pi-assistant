@@ -25,7 +25,7 @@ const base = `http://127.0.0.1:${port}`;
 const scenarioFile = join(run.runDir, "scenario");
 writeFileSync(scenarioFile, "text");
 const fixture = makeManagedAgyPreload(root, join(run.runDir, "managed-agy"), scenarioFile);
-const server = startTempServer({ root, port, run, extra: { PIA_HOST_CONTROL_DRY_RUN: "1", NODE_OPTIONS: `--import tsx --import ${JSON.stringify(fixture.preload)}` } });
+const server = startTempServer({ root, port, run, extra: { PIA_HOST: "127.0.0.1", PIA_HOST_CONTROL_DRY_RUN: "1", PIA_TEST_PRELOAD: fixture.preload } });
 const j = async (path, method = "GET", body) => { const r = await fetch(base + path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }); assert.ok(r.ok, `${method} ${path} ${r.status}`); return r.json(); };
 const wait = async (fn, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 100)); } throw new Error("condition timed out"); };
 const noOverflow = async (page, label) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `${label}：页面不横向溢出`);
@@ -78,6 +78,9 @@ try {
 	await card.getByText("已安装 v1.0.1", { exact: true }).waitFor();
 	await card.getByRole("button", { name: "检查更新", exact: true }).waitFor();
 	assert.equal(await card.getAttribute("data-logged-in"), "true", "更新保留私有登录");
+	assert.equal(await card.getByRole("button", { name: "用 RT 导入账号" }).count(), 0);
+	assert.equal(await card.getByLabel("刷新令牌（RT）").count(), 0);
+	await card.getByTestId("agy-accounts-quota-unsupported").waitFor();
 	await page.getByTestId("channel-sidebar").waitFor();
 	assert.equal(await page.getByTestId("cli-nav-antigravity").count(), 1, "本机工具只有一个入口");
 	assert.equal(await page.getByTestId("service-toggle-antigravity").count(), 0, "不重复成普通渠道");
@@ -160,9 +163,13 @@ try {
 	await noOverflow(page, "390 聊天页");
 	const captures = readFileSync(fixture.capture, "utf8").trim().split("\n").map(line => JSON.parse(line));
 	assert.ok(captures.some(c => c.args.join(" ") === "acp --login"));
+	assert.ok(captures.some(c => c.args.join(" ") === "acp"));
 	assert.ok(captures.some(c => c.args[0] === "models"));
-	assert.ok(captures.some(c => c.args.includes("--input-format")));
-	assert.ok(captures.every(c => c.autoUpdate === "true" && c.home.includes("/cli-agents/antigravity/home")));
+	assert.equal(captures.some(c => c.args.includes("--input-format")), false, "已切换为官方 ACP，不得再传 --input-format");
+	const acpRuns = captures.filter(c => c.args[0] === "acp");
+	assert.ok(acpRuns.length >= 2 && acpRuns.every(c => /\/agy-acp\/[0-9a-f]+\/home$/.test(c.home ?? "")), "ACP 登录与对话进程必须隔离在 /agy-acp/<hash>/home");
+	const nonBare = captures.filter(c => c.args[0] !== "--help" && c.args[0] !== "--version");
+	assert.ok(nonBare.every(c => c.autoUpdate === "true" && (c.home.includes("/cli-agents/antigravity/home") || /\/agy-acp\/[0-9a-f]+\/home$/.test(c.home ?? ""))));
 	assert.deepEqual(errors, [], `页面不应有报错：${errors.join("|")}`);
 	console.log(`✅ agy-ui 通过，截图：${OUT}`);
 } finally {

@@ -1,28 +1,23 @@
-/** `node --import tsx e2e/agy-rt-import-http-ui.mjs` — isolated browser → real RT route, no real CLI or OAuth. */
+/** `node --import tsx e2e/agy-rt-import-http-ui.mjs` — isolated browser → real official accountVault & mountAgyRtImport, no real CLI or OAuth. */
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { build } from "esbuild";
 import { Hono } from "hono";
 import { chromium } from "playwright-core";
-import { agyAccountGate } from "../packages/server/src/cli-agents/agy-account-gate.ts";
 import { artifactDir } from "./fixtures/artifacts.mjs";
 import { browserEnv, cleanupTempRun, makeTempRun } from "./fixtures/temp-server.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const path = "/api/agy-rt-import";
-const a = { subject: "A", email: "a@fixture.test" };
-const b = { subject: "B", email: "b@fixture.test" };
-const materialA = "fixture-only-material-A";
-const materialB = "fixture-only-material-B";
-const ready = account => ({ ...account, state: "ready" });
-const status = (current, accounts) => ({ available: true, current, accounts: accounts.map(ready) });
+const accA = { profileId: "p_a", label: "官方账号 A", email: "a@fixture.test", state: "ready", createdAt: 1000, lastUsedAt: 1000 };
+const accB = { profileId: "p_b", label: "官方账号 B", email: "b@fixture.test", state: "ready", createdAt: 2000, lastUsedAt: 2000 };
+const accInv = { profileId: "p_inv", label: "失效官方账号 C", email: "c@fixture.test", state: "invalid", createdAt: 3000, lastUsedAt: 3000 };
+const legacyRt = { subject: "rt_legacy_1", email: "rt-old@fixture.test" };
 
-// Reuses the component-only mount from artifacts/agy-rt-ui-mock.mjs. The RT requests
-// below are not fulfilled by Playwright: only the unrelated model status is a stub.
 const { outputFiles: [{ text: script }] } = await build({
 	stdin: {
 		contents: `import React from 'react'; import { createRoot } from 'react-dom/client';
@@ -37,90 +32,64 @@ const { outputFiles: [{ text: script }] } = await build({
 const run = makeTempRun("pia-agy-rt-http-ui-");
 process.env.PIA_DATA_DIR = run.data;
 process.env.PIA_SECRETS = "file";
+process.env.PIA_MOCK = "1";
+const { EncryptedCredentialStore } = await import("../packages/server/src/secrets.ts");
+const { getSetting, setSetting } = await import("../packages/server/src/db.ts");
+const { agyAccountGate } = await import("../packages/server/src/cli-agents/agy-account-gate.ts");
+const { activeAgyRtAccount, setActiveAgyRtAccount } = await import("../packages/server/src/cli-agents/agy-account-journal.ts");
+const { listOfficialProfiles, saveOfficialProfile } = await import("../packages/server/src/cli-agents/agy-official-profile.ts");
+const { createAgyAccountVault } = await import("../packages/server/src/cli-agents/agy-account-vault.ts");
 const { mountAgyRtImport } = await import("../packages/server/src/routes/agy-rt-import.ts");
-const active = join(run.data, "active.json");
-const staged = join(run.data, "staged.json");
-const read = async file => JSON.parse(await readFile(file, "utf8"));
-const readActive = () => read(active).catch(error => {
-	if (error.code === "ENOENT") return null;
-	throw error;
-});
-const write = (file, account) => writeFile(file, JSON.stringify(account), { mode: 0o600 });
-const records = new Map([[a.subject, { account: a, material: materialA }]]);
+
+const store = new EncryptedCredentialStore();
+saveOfficialProfile(run.data, accA);
+saveOfficialProfile(run.data, accB);
+saveOfficialProfile(run.data, accInv);
+setActiveAgyRtAccount({ subject: accA.profileId, email: accA.label, source: "google", state: "ready" });
+setSetting("agyPrivateAccountsV1", store.sealPrivateJson([{ account: legacyRt, material: "fixture-only-rt-material", state: "ready", source: "rt" }]));
+
 const calls = [];
 const evidence = [];
-const addStarted = Promise.withResolvers();
-const addRelease = Promise.withResolvers();
-let wrongCandidate = true;
-let failCommitReadback = false;
-let unreadableOnce = false;
-const backend = {
-	current: async () => {
-		if (!unreadableOnce) return readActive();
-		unreadableOnce = false;
-		calls.push(["commit_readback_unverified", (await read(active)).subject]);
-		return null;
+let holdLogin = true;
+let loginStarted = Promise.withResolvers();
+let loginRelease = Promise.withResolvers();
+const vault = createAgyAccountVault({
+	storage: () => store,
+	dataDir: () => run.data,
+	command: () => "/fixture/agy",
+	loginCli: async (_home, signal) => {
+		calls.push(["loginCli"]);
+		if (!holdLogin) return;
+		loginStarted.resolve();
+		await new Promise((resolve, reject) => {
+			const onAbort = () => reject(signal.reason ?? new Error("aborted"));
+			if (signal.aborted) return onAbort();
+			signal.addEventListener("abort", onAbort, { once: true });
+			void loginRelease.promise.then(() => { signal.removeEventListener("abort", onAbort); resolve(); });
+		});
 	},
-	list: async () => [...records.values()].map(({ account }) => ready(account)),
-	verify: async material => {
-		if (material === materialA) return a;
-		if (material !== materialB) return null;
-		addStarted.resolve();
-		await addRelease.promise;
-		return b;
-	},
-	remember: async (account, material) => {
-		calls.push(["remember", account.subject]);
-		records.set(account.subject, { account, material });
-	},
-	stored: async subject => records.get(subject)?.material ?? null,
-	markInvalid: async () => assert.fail("Fixture materials should remain valid"),
-	stage: async (_material, account) => {
-		await write(staged, wrongCandidate ? a : account);
-		return {
-			readAccount: async () => {
-				const actual = await read(staged);
-				calls.push(["read_staged", actual.subject]);
-				return actual;
-			},
-			discard: () => rm(staged, { force: true }),
-		};
-	},
-	activate: async (_candidate, expected, signal) => {
-		if ((await readActive())?.subject !== expected?.subject) return false;
-		signal.throwIfAborted();
-		await rename(staged, active);
-		calls.push(["activate", (await read(active)).subject]);
-		unreadableOnce = failCommitReadback;
-		return true;
-	},
-	rollback: async (_candidate, previous) => {
-		calls.push(["rollback", previous?.subject ?? null]);
-		if (previous) {
-			await write(staged, previous);
-			await rename(staged, active);
-		} else await rm(active, { force: true });
-	},
-	removeInactive: async subject => (await readActive())?.subject !== subject && records.delete(subject),
-};
+	probeCli: async () => { calls.push(["probeCli"]); },
+});
 
 const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script src="/test.js"></script></html>';
-function mountFixture(adapter) {
+function mountFixture(accountVault, quotaObj) {
 	const app = new Hono();
 	app.use("/api/*", (c, next) => {
 		const ip = c.env.incoming.socket.remoteAddress;
 		c.set("caller", { local: ip === "127.0.0.1", ip, deviceId: null });
 		return next();
 	});
-	app.get("/", c => c.html(html));
-	app.get("/test.js", c => c.body(script, 200, { "Content-Type": "text/javascript" }));
-	app.get("/api/models/antigravity", c => c.json({ installed: true, platformSupported: true, loggedIn: false }));
-	mountAgyRtImport(app, adapter);
+	app.get("/", (c) => c.html(html));
+	app.get("/test.js", (c) => c.body(script, 200, { "Content-Type": "text/javascript" }));
+	app.get("/api/models/antigravity", (c) => c.json(accountVault
+		? { installed: true, platformSupported: true, loggedIn: true, registered: true, authMode: "official-cli", needsLogin: false, quota: { available: false, reason: "official-unsupported" }, legacy: { rtImport: "deprecated" } }
+		: { installed: true, platformSupported: true, loggedIn: false }));
+	mountAgyRtImport(app, undefined, accountVault, quotaObj);
 	return app;
 }
 
 const servers = [];
-const listen = async app => {
+const listen = async (app) => {
 	const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
 	servers.push(server);
 	await once(server, "listening");
@@ -128,210 +97,186 @@ const listen = async app => {
 	assert.ok(address && typeof address !== "string");
 	return `http://127.0.0.1:${address.port}`;
 };
+
 let browser;
 try {
-	await write(active, a);
-	const base = await listen(mountFixture(backend));
+	const base = await listen(mountFixture(vault, { get: async () => ({}), refresh: async () => ({}) }));
 	const disabledBase = await listen(mountFixture());
+
+	// 1) 直调安全门禁：无同源先 403；旧 RT 写入/切换固定 410；额度端口固定 official_unsupported
+	const postRaw = async (suffix, body, extraHeaders = {}) => {
+		const res = await fetch(base + path + suffix, {
+			method: "POST",
+			headers: { "content-type": "application/json", ...extraHeaders },
+			body: JSON.stringify(body),
+		});
+		return { status: res.status, cache: res.headers.get("cache-control"), body: await res.json() };
+	};
+	assert.equal((await postRaw("", { refreshToken: "rt:bad" })).status, 403);
+	assert.equal((await postRaw("/switch", { subject: legacyRt.subject })).status, 403);
+	assert.equal((await postRaw("/switch-google", { subject: accB.profileId })).status, 403);
+	assert.equal((await postRaw("/quota/refresh", {})).status, 403);
+	const rAdd410 = await postRaw("", { refreshToken: "rt:retired" }, { origin: base });
+	const rSw410 = await postRaw("/switch", { subject: legacyRt.subject }, { origin: base });
+	assert.equal(rAdd410.status, 410);
+	assert.equal(rAdd410.body?.error, "rt_import_deprecated");
+	assert.equal(rSw410.status, 410);
+	assert.equal(rSw410.body?.error, "rt_import_deprecated");
+	const qGet = await fetch(`${base}${path}/quota`).then(async (r) => ({ status: r.status, cache: r.headers.get("cache-control"), body: await r.json() }));
+	const qRefresh = await postRaw("/quota/refresh", {}, { origin: base });
+	assert.equal(qGet.status, 200);
+	assert.equal(qGet.cache, "no-store");
+	assert.deepEqual(qGet.body, { available: false, reason: "official_unsupported", buckets: [] });
+	assert.deepEqual(qRefresh.body, { available: false, reason: "official_unsupported", buckets: [] });
+
 	browser = await chromium.launch({
-		executablePath: process.env.CHROME ?? (process.platform === "darwin"
-			? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
-		headless: true, env: browserEnv(run),
+		executablePath: process.env.CHROME ?? (process.platform === "darwin" ? "/Applications/Google Chrome.app/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
+		headless: true,
+		env: browserEnv(run),
 		args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
 	});
 	const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 390, height: 800 } });
 	const escapedRequests = [];
-	await context.route("**/*", route => {
+	await context.route("**/*", (route) => {
 		const { origin } = new URL(route.request().url());
 		if (origin === base || origin === disabledBase) return route.continue();
 		escapedRequests.push(origin);
 		return route.abort();
 	});
 	const page = await context.newPage();
-	page.setDefaultTimeout(5000);
+	page.setDefaultTimeout(8000);
 	const errors = [];
 	const writes = [];
-	page.on("pageerror", error => errors.push(error.message));
-	page.on("request", request => {
+	page.on("pageerror", (error) => errors.push(error.message));
+	page.on("request", (request) => {
 		const url = new URL(request.url());
 		if (url.origin === base && request.method() === "POST") writes.push(url.pathname);
 	});
+
 	const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 	const text = (scope, value) => scope.getByText(value, { exact: true }).waitFor();
 	const card = page.getByTestId("antigravity-card");
 	const dialog = page.getByTestId("agy-accounts-section");
-	const row = account => dialog.getByRole("listitem").filter({ hasText: account.email });
-	const current = (scope, account) => text(scope, `当前账号：${account.email}`);
-	const observed = pending => {
-		// Cleanup must not let a rejected waiter hide the original test failure.
-		void pending.catch(() => {});
-		return pending;
-	};
-	const response = (origin, suffix = "", method = "GET") => observed(page.waitForResponse(r => r.url() === origin + path + suffix && r.request().method() === method));
-	const checkHttp = async (pending, code, expected) => {
+	const row = (label) => dialog.getByRole("listitem").filter({ hasText: label });
+	const observed = (pending) => { void pending.catch(() => {}); return pending; };
+	const response = (origin, suffix = "", method = "GET") => observed(page.waitForResponse((r) => r.url() === origin + path + suffix && r.request().method() === method));
+	const checkHttp = async (pending, code, match) => {
 		const res = await pending;
 		assert.equal(res.status(), code);
 		assert.equal(res.headers()["cache-control"], "no-store");
 		const body = await res.json();
-		assert.deepEqual(body, expected);
+		if (typeof match === "function") match(body);
+		else assert.deepEqual(body, match);
 		return { code, body };
 	};
-	// Match the browser's status request initiated after the write response, not a test-side fetch.
-	const mutation = (suffix = "") => {
+	const mutation = (suffix) => {
 		const post = response(base, suffix, "POST");
 		const readback = observed(post.then(() => response(base)));
 		return { post, readback };
 	};
 
-	let get = response(base);
+	// 2) 页面首载：官方账号 + 失效账号 + 加密库历史 RT 只读；零旧 RT 入口、额度显示 official_unsupported
+	const initGet = response(base);
 	await page.goto(base);
-	await checkHttp(get, 200, status(a, [a]));
-	await current(card, a);
-	assert.equal(await button(card, "管理账号").count(), 0);
-	await button(card, "用 RT 导入账号").click();
-	await current(dialog, a);
-	assert.equal(await dialog.locator("input").count(), 1);
-	const token = dialog.getByLabel("刷新令牌（RT）");
-	assert.equal(await token.getAttribute("type"), "password");
-	await token.fill(materialB);
-	const add = mutation();
-	try {
-		await button(dialog, "添加账号").click();
-		await Promise.race([addStarted.promise, add.post.then(() => assert.fail("Add responded without verification"))]);
-		await text(dialog, "正在处理…");
-		assert.equal(await token.inputValue(), "");
-	} finally { addRelease.resolve(); }
-	const added = await checkHttp(add.post, 200, { email: b.email });
-	const afterAdd = await checkHttp(add.readback, 200, status(a, [a, b]));
-	await current(dialog, a);
-	await current(card, a);
-	await text(row(a), "当前使用 · 可用");
-	await text(row(b), "可用");
-	assert.deepEqual(await read(active), a);
-	assert.deepEqual(calls, [["remember", "B"]]);
-	assert.deepEqual(writes, [path]);
-	evidence.push({ step: "add B without switching A", post: added, readback: afterAdd, active: await read(active), uiCurrent: a.email });
-	console.log("PASS add B: HTTP 200, browser status and active fixture still A; no switch request");
+	await checkHttp(initGet, 200, (b) => assert.ok(b.available && b.current?.subject === accA.profileId && b.accounts.length === 4));
+	await text(dialog, `当前账号：${accA.label}`);
+	await dialog.getByTestId("agy-accounts-quota-unsupported").waitFor();
+	assert.match(await dialog.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方未提供额度查询/);
+	assert.equal(await dialog.getByTestId("agy-quota-refresh-all").count(), 0);
+	assert.equal(await page.getByRole("button", { name: "用 RT 导入账号" }).count(), 0);
+	assert.equal(await page.getByLabel("刷新令牌（RT）").count(), 0);
+	assert.equal(await page.getByRole("button", { name: "管理账号", exact: true }).count(), 0);
+	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "390px 窄屏无横向溢出");
 
-	for (const value of [materialB, "fixture-invalid-material"]) {
-		await button(dialog, "用 RT 导入账号").click();
-		await token.fill(value);
-		const again = mutation();
-		await button(dialog, "添加账号").click();
-		assert.deepEqual((await again.post).request().postDataJSON(), { refreshToken: value });
-		const valid = value === materialB;
-		await checkHttp(again.post, valid ? 200 : 400, valid ? { email: b.email } : { error: "invalid_account" });
-		await checkHttp(again.readback, 200, status(a, [a, b]));
-		assert.equal(await row(b).count(), 1);
-		assert.deepEqual(await read(active), a);
-	}
-	console.log("PASS RT only: provider identity, duplicate and invalid preserve A");
-	const rejected = mutation("/switch");
-	await button(row(b), "切换到此账号").click();
-	const failure = await checkHttp(rejected.post, 400, { error: "cli_unverified" });
-	const afterFailure = await checkHttp(rejected.readback, 200, status(a, [a, b]));
-	await text(dialog, "未能确认账号已切换，请核对当前账号。");
-	await current(dialog, a);
-	await current(card, a);
-	await text(row(a), "当前使用 · 可用");
-	await text(row(b), "可用");
-	assert.deepEqual(await read(active), a);
-	assert.deepEqual(calls, [["remember", "B"], ["remember", "B"], ["read_staged", "A"]]);
-	await assert.rejects(readFile(staged), { code: "ENOENT" });
-	evidence.push({ step: "reject switch with mismatched staged account", post: failure, readback: afterFailure, active: await read(active), uiCurrent: a.email });
-	console.log("PASS failed switch: HTTP 400 cli_unverified, staging discarded, UI reads actual A");
+	// 失效官方账号：禁用切换并提供重新授权
+	const invRow = dialog.getByTestId(`agy-account-invalid-${accInv.profileId}`);
+	await invRow.waitFor();
+	assert.equal(await button(row(accInv.label), "切换到此账号").isDisabled(), true);
+	await button(row(accInv.label), "重新授权").waitFor();
 
-	wrongCandidate = false;
-	// Hold the real shared gate as a fake live CLI process, without launching one.
+	// 历史加密库 RT 行：仅只读展示（无切换按钮），支持确认移除且不影响官方档案
+	const rtRow = dialog.getByTestId(`agy-rt-readonly-${legacyRt.subject}`);
+	await rtRow.getByText("旧 RT（只读）", { exact: true }).waitFor();
+	assert.equal(await button(rtRow, "切换到此账号").count(), 0);
+	await button(rtRow, "移除").click();
+	const rtRemove = mutation("/remove");
+	await text(page.getByTestId("confirm-dialog"), "移除账号？");
+	await page.getByTestId("confirm-ok").click();
+	await checkHttp(rtRemove.post, 200, { ok: true });
+	await checkHttp(rtRemove.readback, 200, (b) => assert.equal(b.accounts.some((x) => x.subject === legacyRt.subject), false));
+	assert.deepEqual(store.openPrivateJson(getSetting("agyPrivateAccountsV1", null)), []);
+	assert.equal(listOfficialProfiles(run.data).length, 3);
+
+	// 3) 共享 agyAccountGate 占用时 switch-google 返回 409 occupied，current 保持 A
 	const releaseProcess = agyAccountGate.start();
 	assert.ok(releaseProcess);
 	try {
-		const occupied = mutation("/switch");
-		await button(row(b), "切换到此账号").click();
-		const post = await checkHttp(occupied.post, 409, { error: "occupied" });
-		const readback = await checkHttp(occupied.readback, 200, status(a, [a, b]));
-		await text(dialog, "账号正在使用或处理，请稍后再试。");
-		await current(dialog, a);
-		assert.deepEqual(await read(active), a);
-		assert.deepEqual(calls, [["remember", "B"], ["remember", "B"], ["read_staged", "A"]]);
-		evidence.push({ step: "shared gate blocks switch while CLI lease held", post, readback, active: await read(active) });
+		const occupied = mutation("/switch-google");
+		await button(row(accB.label), "切换到此账号").click();
+		const r409 = await checkHttp(occupied.post, 409, { error: "occupied" });
+		await checkHttp(occupied.readback, 200, (b) => assert.equal(b.current?.subject, accA.profileId));
+		await text(dialog, "账号正在使用或刷新操作进行中，请稍后再试。");
+		assert.equal(activeAgyRtAccount()?.subject, accA.profileId);
+		evidence.push({ step: "409 occupied keeps A", r409 });
 	} finally { releaseProcess(); }
-	console.log("PASS shared gate: HTTP 409 while a synthetic CLI lease is held; active remains A");
 
-	failCommitReadback = true;
-	const rolledBack = mutation("/switch");
-	await button(row(b), "切换到此账号").click();
-	const commitFailure = await checkHttp(rolledBack.post, 400, { error: "cli_unverified" });
-	const afterRollback = await checkHttp(rolledBack.readback, 200, status(a, [a, b]));
-	await text(dialog, "未能确认账号已切换，请核对当前账号。");
-	await current(dialog, a);
-	await current(card, a);
-	await text(row(a), "当前使用 · 可用");
-	assert.deepEqual(await read(active), a);
-	assert.deepEqual(calls.slice(3), [["read_staged", "B"], ["activate", "B"], ["commit_readback_unverified", "B"], ["rollback", "A"]]);
-	await assert.rejects(readFile(staged), { code: "ENOENT" });
-	evidence.push({ step: "post-activation readback failure rolls back to A", post: commitFailure, readback: afterRollback, active: await read(active), uiCurrent: a.email });
-	console.log("PASS commit readback failure: B was written, then rolled back to A before browser status");
-
-	failCommitReadback = false;
-	const switched = mutation("/switch");
-	await button(row(b), "切换到此账号").click();
-	const success = await checkHttp(switched.post, 200, { email: b.email });
-	const afterSwitch = await checkHttp(switched.readback, 200, status(b, [a, b]));
-	await current(dialog, b);
-	await current(card, b);
-	await text(row(b), "当前使用 · 可用");
-	assert.equal(await dialog.getByRole("alert").count(), 0);
-	assert.deepEqual(await read(active), b);
-	await assert.rejects(readFile(staged), { code: "ENOENT" });
-	assert.deepEqual(calls.slice(7), [["read_staged", "B"], ["activate", "B"]]);
-	assert.deepEqual(writes, [path, path, path, ...Array(4).fill(`${path}/switch`)]);
-	get = response(base);
+	// 4) 官方 switch-google 切换到 B 并刷新持久化，确认零本地 web 存储写入
+	const sw = mutation("/switch-google");
+	await button(row(accB.label), "切换到此账号").click();
+	const rSw = await checkHttp(sw.post, 200, { ok: true, email: accB.label, subject: accB.profileId, refreshing: true });
+	await checkHttp(sw.readback, 200, (b) => assert.equal(b.current?.subject, accB.profileId));
+	await text(dialog, `当前账号：${accB.label}`);
+	assert.equal(activeAgyRtAccount()?.subject, accB.profileId);
+	const reloadGet = response(base);
 	await page.reload();
-	const reload = await checkHttp(get, 200, status(b, [a, b]));
-	await current(card, b);
+	await checkHttp(reloadGet, 200, (b) => assert.equal(b.current?.subject, accB.profileId));
+	await text(dialog, `当前账号：${accB.label}`);
 	assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
-	evidence.push({ step: "switch B and reload", post: success, readback: afterSwitch, active: await read(active), uiCurrent: b.email, reload });
-	console.log("PASS switch B: HTTP 200, actual B confirmed by browser readback, fixture file and reload");
+	evidence.push({ step: "switch-google B and reload", rSw });
 
-	await dialog.waitFor();
-	assert.equal(await button(row(b), "移除").isDisabled(), true);
-	await button(row(a), "移除").click();
-	const removal = mutation("/remove");
+	// 5) 移除非当前官方账号 A，当前 B 移除按钮禁用
+	assert.equal(await button(row(accB.label), "移除").isDisabled(), true);
+	await button(row(accA.label), "移除").click();
+	const remA = mutation("/remove");
 	await text(page.getByTestId("confirm-dialog"), "移除账号？");
 	await page.getByTestId("confirm-ok").click();
-	await checkHttp(removal.post, 200, { ok: true });
-	await checkHttp(removal.readback, 200, status(b, [b]));
-	await current(dialog, b);
-	assert.equal(await row(a).count(), 0);
-	assert.deepEqual(await read(active), b);
-	console.log("PASS removal: confirmed removal of inactive A, B still active");
+	await checkHttp(remA.post, 200, { ok: true });
+	await checkHttp(remA.readback, 200, (b) => assert.equal(b.accounts.some((x) => x.subject === accA.profileId), false));
+	assert.equal(activeAgyRtAccount()?.subject, accB.profileId);
 
-	get = response(disabledBase);
+	// 6) google-login/start 占用门禁 -> cancel -> 再次成功新增官方档案（不抢 B）
+	await dialog.getByTestId("agy-google-login-add").click();
+	await loginStarted.promise;
+	await button(dialog, "取消登录").waitFor();
+	assert.equal((await postRaw("/switch-google", { subject: accB.profileId }, { origin: base })).status, 409);
+	await button(dialog, "取消登录").click();
+	await text(dialog, "已取消 Google 登录。");
+	holdLogin = false;
+	const beforeAddCount = listOfficialProfiles(run.data).length;
+	await dialog.getByTestId("agy-google-login-add").click();
+	await page.waitForFunction((n) => document.querySelectorAll('[data-testid="agy-accounts-section"] li').length >= n, beforeAddCount + 1);
+	assert.equal(activeAgyRtAccount()?.subject, accB.profileId);
+	assert.equal(writes.some((p) => p === path || p === `${path}/switch`), false, "前端不得调用已废止旧 RT 接口");
+
+	// 7) 无官方控制器降级页：提示不支持多账号、无 RT/Google 登录按钮、保留卡片登录
+	const disabledGet = response(disabledBase);
 	await page.goto(disabledBase);
-	const unavailable = { available: false, current: null, accounts: [] };
-	const gated = await checkHttp(get, 200, unavailable);
-	await text(dialog, "此版本暂不支持多账号管理，请使用原来的登录方式。");
+	await checkHttp(disabledGet, 200, { available: false, current: null, accounts: [] });
+	await text(dialog, "此版本暂不支持多账号管理，请使用官方登录方式。");
 	assert.equal(await button(page, "用 RT 导入账号").count(), 0);
 	assert.equal(await button(page, "用 Google 登录添加").count(), 0);
 	await button(card, "登录").waitFor({ state: "attached" });
 	assert.deepEqual(errors, []);
 	assert.deepEqual(escapedRequests, []);
-	evidence.push({ step: "no injected adapter", readback: gated, importButton: false, officialLoginVisibleInCard: true });
-	console.log("PASS capability off: real route without adapter reports unavailable; no browser import action");
 
 	const output = join(artifactDir("agy-rt-import-http-ui"), "result.json");
-	await write(output, {
-		result: "pass",
-		scope: "Isolated Chrome → loopback HTTP → real mountAgyRtImport and service → synthetic adapter/temp files; no production server, OAuth or CLI",
-		steps: evidence, adapterCalls: calls, browserWritePaths: writes, nonFixtureBrowserRequests: escapedRequests,
-	});
-	console.log(`Evidence: ${output}`);
+	await writeFile(output, JSON.stringify({ result: "pass", evidence, calls, writes, escapedRequests }, null, 2));
+	console.log(`PASS agy-rt-import-http-ui（真实 vault/mountAgyRtImport + 410 + switch-google + 409 + 取消 + 历史 RT 只读）: ${output}`);
 } finally {
-	addRelease.resolve();
-	try { await browser?.close(); } finally {
+	loginRelease.resolve();
+	try { await browser?.close().catch(() => {}); } finally {
 		try {
-			await Promise.all(servers.map(server => new Promise(resolve => {
+			await Promise.all(servers.map((server) => new Promise((resolve) => {
 				server.close(resolve);
 				server.closeAllConnections();
 			})));
