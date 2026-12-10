@@ -321,7 +321,7 @@ try {
 	assert.deepEqual(errors, [], `不应有 pageerror: ${errors.join("; ")}`);
 	console.log("PASS 全链路真实 HTTP + 官方档案假登录：登录/多号隔离/历史 RT 只读/410 废止/原聊天切号留草稿/设置与顶部额度「官方未提供额度查询」");
 } finally {
-	await browser?.close();
-	server.close();
+	await browser?.close().catch(() => {});
+	await server?.stop();
 	cleanupTempRun(run);
 }
