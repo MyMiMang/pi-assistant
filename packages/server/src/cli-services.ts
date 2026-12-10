@@ -12,6 +12,7 @@ import { managedActions } from "./cli-agents/managed-actions.ts";
 import { nativeInstaller, managedArgs } from "./cli-agents/managed-install.ts";
 export { nativeInstaller } from "./cli-agents/managed-install.ts";
 import { createCliChannelService, type CliChannelService } from "./cli-channel-service.ts";
+import { createAgyAcpService, launchEnvFromFile, scopeFromFile } from "./cli-agents/agy-acp-candidate.ts";
 import { detectAgy, detectClaude, detectCodex, detectOpencode, listAgyModels, listOpencodeModels } from "./cli-agents/detect.ts";
 import type { AgyFamily } from "./cli-agents/agy-models.ts";
 import { agyAccountGate } from "./cli-agents/agy-account-gate.ts";
@@ -211,7 +212,52 @@ export const antigravityRtRuntime = () => ({
 	refreshInBackground: () => refreshAgyInBackground(),
 });
 
-export const cliServices: CliChannelService[] = [claudeCode, codex, antigravity, opencode, ...NATIVE_ACP_AGENTS.map(a => nativeService(a.id))];
+/**
+ * 隔离测试注入：反重力 ACP 候选 + 模拟 Codex 对话渠道。
+ * 只有显式给了假命令环境变量才注册，默认（生产）列表不变。
+ */
+const candidateServices: CliChannelService[] = (() => {
+	const list: CliChannelService[] = [];
+	const agyCommand = process.env.PIA_AGY_ACP_COMMAND?.trim();
+	if (agyCommand) {
+		list.push(createAgyAcpService({
+			id: "agy-acp",
+			label: "反重力 ACP（候选·测试）",
+			envName: "PIA_AGY_ACP_COMMAND",
+			name: "agy-acp",
+			args: () => (process.env.PIA_AGY_ACP_ARGS?.trim() ? process.env.PIA_AGY_ACP_ARGS.trim().split(/\s+/) : ["acp"]),
+			command: () => agyCommand,
+			dataDir: config.dataDir,
+			bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`,
+			accountScope: scopeFromFile(process.env.PIA_AGY_ACP_SCOPE_FILE),
+			launchEnv: launchEnvFromFile(process.env.PIA_AGY_ACP_ENV_FILE),
+			extraEnv: () => ({ AGY_FAKE_LOG_DIR: process.env.AGY_FAKE_LOG_DIR ?? "" }),
+			models: [{ id: "agy-acp-sim", name: "反重力 ACP 模拟", reasoning: false, image: true, contextWindow: 200_000, maxTokens: 8_000 }],
+			notFound: "没有找到反重力 ACP 命令（测试注入）",
+		}));
+	}
+	const codexCommand = process.env.PIA_CODEX_SIM_COMMAND?.trim();
+	if (codexCommand) {
+		list.push(createAgyAcpService({
+			id: "codex-sim",
+			label: "模拟 Codex（测试）",
+			envName: "PIA_CODEX_SIM_COMMAND",
+			name: "codex-sim",
+			args: () => (process.env.PIA_CODEX_SIM_ARGS?.trim() ? process.env.PIA_CODEX_SIM_ARGS.trim().split(/\s+/) : ["acp"]),
+			command: () => codexCommand,
+			dataDir: config.dataDir,
+			bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`,
+			accountScope: () => "codex-sim",
+			launchEnv: async () => null,
+			extraEnv: () => ({ AGY_FAKE_LOG_DIR: process.env.AGY_FAKE_LOG_DIR ?? "" }),
+			models: [{ id: "codex-sim", name: "模拟 Codex", reasoning: false, image: false, contextWindow: 200_000, maxTokens: 8_000 }],
+			notFound: "没有找到模拟 Codex 命令（测试注入）",
+		}));
+	}
+	return list;
+})();
+
+export const cliServices: CliChannelService[] = [claudeCode, codex, antigravity, opencode, ...NATIVE_ACP_AGENTS.map(a => nativeService(a.id)), ...candidateServices];
 
 /** 启动时在后台并行注册各家渠道（各自问模型列表 / 起进程 / 联网，可能要几十秒，不能挡住服务开始监听）；单家失败只记日志。返回的 Promise 在全部完成（含失败）后落定。 */
 export const startCliChannels = (models: PiModels): Promise<void> => Promise.all(cliServices.map((svc) => svc.ensure(models).catch((e) => console.error(`[models] 注册 ${svc.id} 渠道失败`, e)))).then(() => undefined);

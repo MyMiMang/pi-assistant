@@ -62,11 +62,20 @@ function callTool() {
 				headers: { "content-type": "application/json", ...(auth ? { authorization: String(auth) } : {}) },
 			},
 			(res) => {
-				res.resume();
-				res.on("end", () => resolve());
+				let body = "";
+				res.setEncoding("utf8");
+				res.on("data", (c) => (body += c));
+				res.on("end", () => {
+					trace(`tool-status ${res.statusCode} ${body.slice(0, 160)}`);
+					process.stderr.write(`[fake] tool-status ${res.statusCode} ${body.slice(0, 200)}\n`);
+					resolve();
+				});
 			},
 		);
-		req.on("error", () => resolve());
+		req.on("error", (e) => {
+			trace(`tool-error ${e?.message ?? "unknown"}`);
+			resolve();
+		});
 		req.setTimeout(1500, () => req.destroy());
 		req.end(
 			JSON.stringify({
