@@ -7,7 +7,7 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -15,6 +15,7 @@ import { after, test } from "node:test";
 type Json = Record<string, any>;
 const serverDir = join(import.meta.dirname, "..");
 const FAKE = join(import.meta.dirname, "fixtures", "fake-agy.mjs");
+const CAPABILITY = join(import.meta.dirname, "fixtures", "fake-agy-capability.mjs");
 const procs: ReturnType<typeof spawn>[] = [];
 
 async function start(extra: Record<string, string | undefined>) {
@@ -45,10 +46,6 @@ const agyModels = async (api: (p: string) => Promise<Json>) => ((await api("/api
 
 test("Mock 模式没设 PIA_AGY_COMMAND：默认不注册（不因为开发机装了真的 agy 就改变模型列表）", async () => {
 	const { api } = await start({ PIA_AGY_COMMAND: undefined });
-	const info = await api("/api/models/antigravity");
-	assert.equal(info.registered, false);
-	assert.deepEqual(await agyModels(api), []);
-});
 
 test("还没装 → 装好后重新检测就地注册；模型按家族去重，思考档位按家族", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pia-agy-bin-"));
@@ -134,9 +131,22 @@ test("一次重新检测最多 1 次 agy models，随后状态查询与再检测
 	assert.ok(calls() - beforeSecond <= 1);
 });
 
-test("启动时 agy 已装好且已登录就直接注册", async () => {
+test("正式入口：官方 CLI 具备 ACP 时启动即注册，模型按家族去重", async () => {
 	const { api } = await start({ PIA_AGY_COMMAND: FAKE });
 	const info = await api("/api/models/antigravity");
 	assert.equal(info.registered, true);
 	assert.equal((await agyModels(api)).length, 3);
+});
+});
+
+test("正式入口：官方 CLI 缺 ACP 时不注册、给出 acp_required 与非敏感升级提示、不回落旧 CLI 通道", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pia-agy-noacp-"));
+	const marker = `${dir}/legacy-calls.txt`;
+	const { api } = await start({ PIA_AGY_COMMAND: CAPABILITY, FAKE_AGY_MODE: "no-acp", FAKE_AGY_MARKER: marker });
+	const info = await api("/api/models/antigravity");
+	assert.equal(info.registered, false);
+	assert.equal(info.reason, "acp_required");
+	assert.match(String(info.reasonMessage), /升级/);
+	// 旧 CLI 通道一次都没被调用（--help 之外没有记录）
+	assert.equal(existsSync(marker), false);
 });

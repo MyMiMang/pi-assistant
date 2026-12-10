@@ -1,4 +1,5 @@
 /**
+process.env.PIA_AGY_FORCE_LEGACY ??= "1"; // 仅测试：旧实现显式注入，生产不回落
  * antigravity 渠道的端到端：真实的 Pi 会话（createPiSession）选 `antigravity` 模型，挂一个简单工具，
  * 底下是假 agy（绝不调用真实 agy）。证明 Pi 真的执行了工具、把结果交回同一个 agy 进程，
  * 第二轮用户消息复用同一个长驻进程，用量照填、cost 为 0；模型目录里家族 + 思考档位正确。

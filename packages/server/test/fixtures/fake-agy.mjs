@@ -21,6 +21,54 @@ if (argv[0] === "--version") {
 	console.log("1.4.7");
 	process.exit(0);
 }
+if (argv[0] === "--help" || argv[0] === "-h") {
+	console.log("agy <command>");
+	console.log("  acp        Start the Agent Client Protocol server");
+	console.log("  models     List available models");
+	process.exit(0);
+}
+if (argv[0] === "acp") {
+	// 最小 ACP：只做协议往返，不联网、不读凭据（测试专用）
+	const rl = createInterface({ input: process.stdin });
+	let seq = 0;
+	const sessions = new Set();
+	rl.on("line", (line) => {
+		let msg;
+		try { msg = JSON.parse(line); } catch { return; }
+		if (msg.id === undefined) return;
+		const method = msg.method;
+		if (method === "initialize") {
+			out({ jsonrpc: "2.0", id: msg.id, result: {
+				protocolVersion: 1,
+				agentCapabilities: { loadSession: true, sessionCapabilities: { resume: true, close: true, load: true }, promptCapabilities: { image: true, embeddedContext: true } },
+				authMethods: [{ id: "google", name: "Google" }, { id: "api-key", name: "API key" }],
+			} });
+			return;
+		}
+		if (method === "session/new") {
+			const sid = `fake-acp-${++seq}`;
+			sessions.add(sid);
+			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } });
+			return;
+		}
+		if (method === "session/load" || method === "session/resume") {
+			const sid = msg.params?.sessionId ?? `fake-acp-${++seq}`;
+			sessions.add(sid);
+			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } });
+			return;
+		}
+		if (method === "session/prompt") {
+			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+			return;
+		}
+		if (method === "session/cancel") {
+			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+			return;
+		}
+		out({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `unknown method ${method}` } });
+	});
+	rl.on("close", () => process.exit(0));
+} else
 if (argv[0] === "models") {
 	// 服务进程的环境白名单会挡掉自定义变量：也认「脚本旁边有 agy-logged-out 文件」
 	if (process.env.FAKE_AGY_LOGGED_IN === "0" || existsSync(join(dirname(process.argv[1]), "agy-logged-out"))) {

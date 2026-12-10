@@ -23,34 +23,28 @@ export function mountAgyRtImport(app: Hono<Env>, backend?: AgyRtBackend, account
 	const validPost = (c: import("hono").Context<Env>) => c.req.header("origin") === new URL(c.req.url).origin && /^application\/json(?:;|$)/i.test(c.req.header("content-type") ?? "");
 	for (const refresh of [false, true]) app.on(refresh ? "POST" : "GET", `${path}/quota${refresh ? "/refresh" : ""}`, guard, bodyLimit({ maxSize: 8192 }), async c => {
 		if (refresh && !validPost(c)) return c.json({ error: "invalid_input" }, 403);
+		// 官方 ACP 没有公开额度接口：显式不可用，内部额度请求已废止，绝不回落内部 HTTP。
 		if (!quota) return c.json({ error: "import_unavailable" }, 503);
-		const controller = new AbortController();
-		const socket = c.env?.incoming?.socket;
-		const close = () => controller.abort();
-		socket?.once("close", close);
-		const signal = AbortSignal.any([c.req.raw.signal, controller.signal, AbortSignal.timeout(95_000)]);
-		try {
-			if (!refresh) return c.json(await quota.get(signal));
-			const body = await c.req.text();
-			let input: unknown;
-			try { input = body.trim() ? JSON.parse(body) : {}; } catch { return c.json({ error: "invalid_input" }, 400); }
-			if (!input || typeof input !== "object" || Array.isArray(input)) return c.json({ error: "invalid_input" }, 400);
-			const { subject, all } = input as { subject?: unknown; all?: unknown };
-			if ((subject !== undefined && (typeof subject !== "string" || !subject.trim() || subject.length > 256)) || (all !== undefined && typeof all !== "boolean") || (all && subject !== undefined)) return c.json({ error: "invalid_input" }, 400);
-			return c.json(await quota.refresh({ subject: subject?.trim(), all }, signal));
-		} catch {
-			return signal.aborted ? c.json({ error: "cancelled" }, 408) : c.json({ error: "network" }, 502);
-		} finally { socket?.off("close", close); }
+		void quota;
+		return c.json({ available: false, reason: "official_unsupported", buckets: [] });
 	});
+	/**
+	 * 官方档案时代：`add`（写入旧 RT）与 `switch`（切旧 RT 账号）已废止，固定返回 410。
+	 * 官方账号的列出 / 登录 / 切换 / 移除 / 取消见下面保留的路径，前端按 GET 状态里的 source 区分。
+	 */
+	// 旧 RT 写入/切换固定 410，生产不保留任何环境开关后门；测试走显式依赖注入。
+	const retired = new Set(["add", "switch"]);
 	const ops = ["add", "switch", "switch-google", "remove", "google-login/start", "google-login/cancel"] as const;
 	for (const op of ops) app.post(op === "add" ? path : `${path}/${op}`, guard, bodyLimit({ maxSize: 8192 }), async c => {
+		if (retired.has(op)) return c.json({ error: "rt_import_deprecated" }, 410);
+
 		if (!apply) return c.json({ error: "import_unavailable" }, 503);
 		if (!validPost(c)) return c.json({ error: "invalid_input" }, 403);
 		if ((op === "switch-google" || op === "google-login/start" || op === "google-login/cancel") && !accountVault) return c.json({ error: "import_unavailable" }, 503);
 		const controller = new AbortController();
-		const socket = c.env.incoming.socket;
+		const socket = c.env?.incoming?.socket;
 		const close = () => controller.abort();
-		socket.once("close", close);
+		socket?.once?.("close", close);
 		try {
 			if (op === "google-login/start") {
 				const body = await c.req.text();

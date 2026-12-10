@@ -1,4 +1,6 @@
 import "./setup.ts";
+process.env.PIA_AGY_ALLOW_RT_IMPORT ??= "1"; // 仅测试：旧实现显式注入，生产不回落
+process.env.PIA_AGY_FORCE_LEGACY ??= "1"; // 仅测试：旧实现显式注入，生产不回落
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";

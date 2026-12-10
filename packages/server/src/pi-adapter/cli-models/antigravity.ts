@@ -12,6 +12,8 @@
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完就关进程，不进对照表。
  */
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createAgyAcpCandidate } from "../../cli-agents/agy-acp-candidate.ts";
 import { accountScope, activeAgyRtAccount } from "../../cli-agents/agy-account-journal.ts";
 import { agyAccountGate } from "../../cli-agents/agy-account-gate.ts";
 import { AgyProcess, type AgyExit, type AgyItem } from "../../cli-agents/agy-process.ts";
@@ -70,6 +72,16 @@ export interface AntigravityDeps {
 	/** 测试可换成独立的工具桥登记表 / 对照表 */
 	bridge?: ToolBridge;
 	store?: HandleStore;
+	/**
+	 * 正式 ACP 接入（官方 `agy acp`）：给了就走通用 ACP 渠道，不再走旧的 stream-json 进程。
+	 * 账号档案、单调世代、启动票由调用方（cli-services）提供，全部来自 Pi 私有账号档案。
+	 */
+	acp?: {
+		accountScope: () => string | null;
+		scopeGeneration?: () => number;
+		launchEnv: (req: { key?: string; scope?: string | null; generation?: number }) => Promise<NodeJS.ProcessEnv | null>;
+		retirePerTurn?: boolean;
+	};
 }
 
 type Item = AgyItem | { type: "exit"; exit: AgyExit };
@@ -211,8 +223,54 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 }
 
 /** 本渠道一个实例 = 一张进行中运行表 + 一个进程池 + 一张对照表 */
+/**
+ * 官方 `agy` 是否支持 ACP（1.5.3 起）。用 `--help` 里是否列出 `acp` 子命令判断：
+ * 不联网、不起长驻进程；老版本或测试替身自然回落到原有 CLI 通道，CI 的旧默认行为门禁照旧有效。
+ */
+const acpSupportCache = new Map<string, boolean>();
+export function agySupportsAcp(command: string | undefined): boolean {
+	if (!command) return false;
+	const hit = acpSupportCache.get(command);
+	if (hit !== undefined) return hit;
+	let ok = false;
+	try {
+		const out = spawnSync(command, ["--help"], { encoding: "utf8", timeout: 5_000, env: { ...process.env, NO_COLOR: "1" } });
+		ok = /(^|\s)acp(\s|$)/m.test(`${out.stdout ?? ""}${out.stderr ?? ""}`);
+	} catch { ok = false; }
+	acpSupportCache.set(command, ok);
+	return ok;
+}
+
 export function createAntigravityChannel(deps: AntigravityDeps) {
 	const state = { families: deps.families ?? [] };
+	// 发布版只走 ACP：不支持就明确报错让用户升级官方 CLI，绝不自动回落旧 CLI 通道。
+	if (deps.acp) {
+		const command = deps.command?.() ?? undefined;
+		if (!agySupportsAcp(command)) {
+			throw new Error("官方 agy 不支持 ACP，请升级官方 CLI（需要 1.5.3 及以上）后再使用反重力渠道");
+		}
+		// 正式路径：官方 ACP（会话映射、进程池、增量交接、每轮独立桥都由通用 ACP 负责）。
+		const acp = createAgyAcpCandidate({
+			id: ANTIGRAVITY_PROVIDER,
+			label: "Antigravity",
+			envName: "AGY_ACP_COMMAND",
+			name: "agy-acp",
+			args: () => ["acp"],
+			command: () => deps.command?.() ?? null,
+			dataDir: deps.dataDir,
+			bridgeBaseUrl: deps.bridgeBaseUrl,
+			accountScope: deps.acp.accountScope,
+			scopeGeneration: deps.acp.scopeGeneration,
+			launchEnv: deps.acp.launchEnv,
+			baseEnv: () => deps.baseEnv ?? {},
+			extraEnv: deps.extraEnv,
+			retirePerTurn: deps.acp.retirePerTurn ?? true,
+			processHooks: undefined,
+			models: [],
+			notFound: "还没在 Pi 里安装 Antigravity：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
+		});
+		return { ...acp.channel, setFamilies: (families: AgyFamily[]) => void (state.families = families) };
+	}
 	const core = createCliChannel(antigravityBackend(deps, state), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: "antigravity", legacyJson: join(deps.dataDir, "cli-models", "agy-conversations.json") }));
 	return { ...core, setFamilies: (families: AgyFamily[]) => void (state.families = families) };
 }

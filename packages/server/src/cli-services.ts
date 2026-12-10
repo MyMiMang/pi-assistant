@@ -17,7 +17,8 @@ import { detectAgy, detectClaude, detectCodex, detectOpencode, listAgyModels, li
 import type { AgyFamily } from "./cli-agents/agy-models.ts";
 import { agyAccountGate } from "./cli-agents/agy-account-gate.ts";
 import { accountScope, activeAgyRtAccount } from "./cli-agents/agy-account-journal.ts";
-import { disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
+import { classifyAgyFailure, failureCode } from "./cli-agents/agy-acp-errors.ts";
+import { agySupportsAcp, disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
 import { registerClaudeCodeModels, registerClaudeCodeProvider } from "./pi-adapter/cli-models/claude-code.ts";
 import { registerCodexModels, registerCodexProvider } from "./pi-adapter/cli-models/codex.ts";
 import { registerOpencodeModels, registerOpencodeProvider } from "./pi-adapter/cli-models/opencode.ts";
@@ -133,6 +134,9 @@ const agyEnv = async () => {
 	try { return prepared.enabled ? { ...prepared.env } : undefined; } finally { prepared.release(); }
 };
 let lastAgyLogin: { revision: number; loggedIn: boolean } | undefined;
+/** 最近一次反重力注册失败的原因（非敏感）：状态接口据此提示，前端据此区分“需升级 CLI”。 */
+let antigravityFailure: { code: string; message: string } | null = null;
+
 const antigravity = createCliChannelService({
  ...agyManaged,
 	id: "antigravity",
@@ -148,14 +152,58 @@ const antigravity = createCliChannelService({
 		return { installed: !!command(), loggedIn: false, statusPending: true,
 			previousLoggedIn: lastAgyLogin && lastAgyLogin.revision === revision - 1 ? lastAgyLogin.loggedIn : undefined };
 	},
+	extra: () => (antigravityFailure ? { reason: antigravityFailure.code, reasonMessage: antigravityFailure.message } : {}),
 	detect: (command) => probeManagedAgy(async () => {
+		// 官方 CLI 缺 ACP 能力：明确标记为需升级，绝不回落旧 CLI 通道。
+		if (command && !agySupportsAcp(command)) {
+			antigravityFailure = { code: "acp_required", message: "官方 agy 不支持 ACP：请升级官方 CLI（1.5.3 及以上）后再使用反重力渠道。" };
+			return { installed: true, loggedIn: false, error: antigravityFailure.message };
+		}
 		const revision = agyAccountGate.readRevision();
 		const status = await detectAgy({ command, ...agyOptions(), baseEnv: await agyEnv(), onAgyModels: rememberAgyFamilies });
 		if (revision !== null) lastAgyLogin = !status.error || (status.installed && /authentication required|not (?:logged|signed) in|login required/i.test(status.error))
 			? { revision, loggedIn: status.loggedIn } : undefined;
 		return status;
 	}),
-	register: async (models, command) => registerAntigravityProvider(models, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: () => agyOptions().commandArgs, families: await agyFamilies(command) }),
+	register: async (models, command) => {
+		try {
+			const channel = await registerAntigravityProvider(models, {
+		dataDir: config.dataDir,
+		bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`,
+		command,
+		commandArgs: () => agyOptions().commandArgs,
+		families: await agyFamilies(command),
+		// 正式接入：官方 `agy acp`，账号档案 + 单调世代 + 启动票（固定代理门禁）都由这里提供。
+		acp: {
+			accountScope: () => accountScope() ?? null,
+			scopeGeneration: () => agyAccountGate.readRevision() ?? 0,
+			/** 固定代理启用时必须拿到隔离出口环境，否则拒绝启动（不回落直连）。 */
+			launchEnv: async () => {
+				const prepared = await prepareAntigravityEgress({ purpose: "cli", subject: activeAgyRtAccount()?.subject });
+				if (!prepared.enabled) return null;
+				try {
+					if (!prepared.env) throw new Error("固定代理已启用，但无法保证反重力的隔离出口，已拒绝启动。");
+					return { ...prepared.env };
+				} finally { prepared.release(); }
+			},
+			},
+			});
+			antigravityFailure = null;
+			return channel;
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			const kind = classifyAgyFailure(message);
+			antigravityFailure = {
+				code: kind === "unsupported" ? "acp_required" : failureCode(kind),
+				message: kind === "unsupported"
+					? "官方 agy 不支持 ACP：请升级官方 CLI（1.5.3 及以上）后再使用反重力渠道。"
+					: kind === "proxy" ? "固定代理已启用，但无法保证反重力的隔离出口，已拒绝启动。"
+					: kind === "network" ? "连接官方 agy 失败（网络或代理不可用）。"
+					: "反重力渠道启动失败。",
+			};
+			throw err;
+		}
+	},
 	refresh: async (models, channel) => void (await registerAntigravityModels(models, channel, await agyFamilies(() => antigravity.command()))),
 	/** 切号 / 登出时探测结果可能已过期，先清掉按账号缓存的 families。 */
 	invalidate: () => { agyFamilyCache = undefined; },

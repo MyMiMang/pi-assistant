@@ -109,33 +109,10 @@ export function createAgyQuotaService({ targets, token, transport = fetch, resol
 		const signal = AbortSignal.any([parent, AbortSignal.timeout(45_000)]);
 		try {
 			signal.throwIfAborted();
-			const access = await token(key, refresh, signal);
-			if (!access) {
-				if (!refresh) permitRefresh(); // A read-only local miss did not contact Google or start the CLI.
-				return failure("auth_expired", now());
-			}
-			const ver = userAgentVersion?.()?.match(/^\d+\.\d+\.\d+/)?.[0] ?? "1.5.23";
-			const headers = { Authorization: `Bearer ${access}`, "Content-Type": "application/json", "User-Agent": `antigravity/${ver} ${process.platform}/${process.arch}` };
-			const send = resolveTransport ? await resolveTransport(key, signal) : transport;
-			const call = async (method: string, payload: object) => {
-				signal.throwIfAborted();
-				const r = await send(`${endpoint}/v1internal:${method}`, { method: "POST", headers, body: JSON.stringify(payload), signal, cache: "no-store", redirect: "error" });
-				if (r.status === 401 || r.status === 403) throw new AgyQuotaFailure("auth_expired");
-				if (r.status === 429) throw new AgyQuotaFailure("rate_limited");
-				if (r.status === 400 || r.status === 404) return null;
-				if (!r.ok) throw new AgyQuotaFailure("network");
-				return r.json().catch(() => null);
-			};
-			const loadCodeAssist = await call("loadCodeAssist", { metadata: { ideType: "ANTIGRAVITY", platform: "PLATFORM_UNSPECIFIED", pluginType: "GEMINI" } });
-			const project = text(record(loadCodeAssist).cloudaicompanionProject);
-			const body = project ? { project } : {};
-			const [quotaSummary, availableModels] = await Promise.all([
-				call("retrieveUserQuotaSummary", body),
-				call("fetchAvailableModels", body),
-			]);
-			const result = parseAgyQuotaResponses({ loadCodeAssist, quotaSummary, availableModels }, now());
-			// Never echo actual credentials even if the upstream puts them in an otherwise valid metadata field.
-			return JSON.stringify(result).includes(access) ? failure("unsupported", now()) : result;
+			// 内部额度接口已废止：不再请求 daily-cloudcode-pa，也不读旧 RT。
+			// 官方 agy 没有公开额度查询通道时，明确返回不可用，绝不退回内部 HTTP。
+			permitRefresh();
+			return { ...failure("unsupported", now()), status: "unavailable", errorMessage: "官方 CLI 未提供公开额度查询，额度暂不可用" };
 		} catch (err) {
 			return failure(err instanceof AgyQuotaFailure ? err.code : "network", now());
 		}
