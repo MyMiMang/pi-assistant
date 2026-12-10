@@ -73,6 +73,23 @@ test("统一分发：被动刷新和未知渠道不启动任何 CLI 或 AGY 请�
 	for (const provider of ["mock", "custom-relay", "opencode-cli"]) assert.deepEqual(await service.read(provider, undefined, true), unsupported(provider));
 	assert.equal(network, 0); service.dispose();
 });
+test("官方 AGY 额度：服务与两个 HTTP 入口均零上游调用", async () => {
+	let calls = 0;
+	const forbidden = async () => { calls++; throw Error("禁止旧额度接口"); };
+	const service = createProviderQuotaService({ agy: { get: forbidden, refresh: forbidden }, codex: { installed: () => false, hub: () => undefined, probe: forbidden } });
+	const expected = { provider: "antigravity", mode: "unsupported", status: "unavailable", reason: "official_unsupported", message: "官方未提供额度查询", fetchedAt: null, cached: false, windows: [] };
+	try {
+		for (const refresh of [false, true]) assert.deepEqual(await service.read("antigravity", undefined, refresh), expected);
+		const app = new Hono<Env>();
+		app.use("*", async (c, next) => { c.set("caller", { local: true, deviceId: null, owner: false, ip: "fixture" }); return next(); });
+		mountQuotaRoutes(app, service.read);
+		for (const response of [
+			await app.request("/api/quota?provider=antigravity"),
+			await app.request("/api/quota/refresh", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "antigravity" }) }),
+		]) { assert.equal(response.status, 200); assert.deepEqual(await response.json(), expected); }
+		assert.equal(calls, 0);
+	} finally { service.dispose(); }
+});
 const unsupported = (provider: string): ProviderQuotaSnapshot => ({ provider, mode: "unsupported", status: "unavailable", fetchedAt: null, cached: false, windows: [] });
 test("统一额度 REST：本机和已配对设备可用，未配对拒绝；校验参数和4KB上限", async () => {
 	const app = new Hono<Env>();

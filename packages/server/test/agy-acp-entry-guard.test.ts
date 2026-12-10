@@ -1,4 +1,38 @@
 import assert from "node:assert/strict";
+import { createAgyAcpCandidate } from "../src/cli-agents/agy-acp-candidate.ts";
+
+test("AGY 无工具单次总结仍过门禁且不注入原生工具提示", async () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "agy-summary-"));
+	let gates = 0, blocked = false;
+	const candidate = createAgyAcpCandidate({ id: "summary", label: "summary", envName: "SUMMARY", name: "summary",
+		dataDir: dir, command: () => process.execPath,
+		commandArgs: () => [fileURLToPath(new URL("./fixtures/fake-agy.mjs", import.meta.url))],
+		args: () => ["acp"], bridgeBaseUrl: () => "http://127.0.0.1:9", accountScope: () => "legacy",
+		launchEnv: async () => { gates++; if (blocked) throw Error("proxy blocked"); return {}; },
+		models: [], notFound: "missing", freshInputMaxChars: 60000 });
+	const run = async (key?: string, tools = false) => {
+		const context = normalizeContext({ systemPrompt: "summary-only-marker", messages: [{ role: "user", content: "summarize", timestamp: 1 }],
+			tools: tools ? [{ name: "read", description: "read", parameters: { type: "object", properties: {} } }] : [] });
+		const stream = candidate.channel.streamSimple({ id: "test", provider: "summary", api: "summary", input: ["text"] } as never, context, { sessionId: key });
+		for await (const _ of stream) {}
+		return stream.result();
+	};
+	try {
+		const result = await run();
+		assert.notEqual(result.stopReason, "error", JSON.stringify(result));
+		const text = result.content.filter(c => c.type === "text").map(c => c.text).join("");
+		assert.match(text, /summary-only-marker/);
+		assert.doesNotMatch(text, /你在 Pi 助理中为用户工作|原生工具已执行/);
+		assert.equal(gates, 1);
+		const rejected = await run("unknown", true);
+		assert.equal(rejected.stopReason, "error");
+		assert.match(rejected.errorMessage ?? "", /缺少原生会话上下文/);
+		assert.equal(gates, 1);
+		blocked = true;
+		assert.match((await run()).errorMessage ?? "", /proxy blocked/);
+		assert.equal(gates, 2);
+	} finally { candidate.disposeAll(); rmSync(dir, { recursive: true, force: true }); }
+});
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";

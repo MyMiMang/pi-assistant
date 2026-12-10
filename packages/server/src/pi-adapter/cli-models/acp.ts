@@ -29,6 +29,8 @@ export interface AcpChannelConfig {
 	profile: AcpProfile;
 	/** 旧渠道默认 brain；native 从已绑定宿主取得工作目录与权限路由。 */
 	mode?: "brain" | "native";
+	allowOneShotWithoutContext?: boolean;
+	freshInputMaxChars?: number;
 	/** 安装版本 / 隔离策略变更时更新，避免沿用旧线程。 */
 	sessionPolicy?: string;
 	/** 数据目录下的子目录前缀，如 `opencode`：对照表 `<前缀>-sessions.json`、运行目录 `<前缀>-runs`、工作目录 `<前缀>-work` */
@@ -143,6 +145,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	};
 	const info = (proc: AcpProcess, key: string | undefined): AcpProcessInfo => ({ scope: scopes.get(proc)?.scope ?? null, key, pid: proc.pid, sessionId: proc.sessionId });
 	const native = cfg.mode === "native";
+	const withoutContext = (key: string | undefined, tools: readonly unknown[]) => native && cfg.allowOneShotWithoutContext === true && !key && tools.length === 0;
 	const nativeContext = (key: string | undefined) => {
 		const context = getNativeSessionContext(key);
 		if (!context) throw new Error(`${label} 缺少原生会话上下文，无法启动；无工具的单次总结请求不支持原生渠道`);
@@ -153,6 +156,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 
 	return {
 		label,
+		freshInputMaxChars: cfg.freshInputMaxChars,
 		accountScope: deps.accountScope,
 		async stopAccount(keepScope?: string | null, keepGeneration?: number): Promise<number> {
 			const keep = keepScope === undefined ? (deps.accountScope?.() ?? null) : keepScope;
@@ -170,7 +174,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 		keepHandle: (l) => suspended.has((l as AcpLive).proc),
 		checkContinuationComposite: native,
 		// 不含模型：会话级配置；native 另含工作区、命令路径（安装版本）及隔离策略。
-		composite: (model, tools, systemPrompt, key) => toolsPromptComposite(native ? JSON.stringify([model, "native", nativeContext(key).workspace, deps.command?.(), cfg.sessionPolicy ?? ""]) : model, tools, systemPrompt),
+		composite: (model, tools, systemPrompt, key) => toolsPromptComposite(withoutContext(key, tools) ? JSON.stringify([model, "native-oneshot", deps.command?.(), cfg.sessionPolicy ?? ""]) : native ? JSON.stringify([model, "native", nativeContext(key).workspace, deps.command?.(), cfg.sessionPolicy ?? ""]) : model, tools, systemPrompt),
 		// 原生过程可能已有副作用，不因一条报错自动重新发送整轮。
 		isResumeFailure: (msg) => !native && cfg.resumeFailed.test(msg),
 		async launch(req: LaunchRequest) {
@@ -178,17 +182,18 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			const command = deps.command?.() ?? null;
 			if (!command) throw new Error(cfg.notFound);
 			if (native && !isAbsolute(command)) throw new Error(`${label} 必须使用 Pi 配置的绝对命令路径`);
-			const context = native ? nativeContext(req.key) : undefined;
-			const prefix = [req.systemPrompt, "你在 Pi 助理中为用户工作。保留你自己的系统指令与原生工具；工作地点是当前助理的工作文件夹。你也可以调用已提供的 Pi 工具使用助理电脑、浏览器、记忆、群聊以及发送文件；这些工具按 Pi 的权限规则执行。原生工具已执行的操作不要再交给 Pi 重复执行。"].filter(Boolean).join("\n\n");
-			const prepend = (input: LaunchRequest["input"]) => [{ type: "text" as const, text: prefix }, ...(typeof input === "string" ? [{ type: "text" as const, text: input }] : input)];
+			const oneShotNoContext = req.oneShot === true && withoutContext(req.key, req.tools);
+			const context = native && !oneShotNoContext ? nativeContext(req.key) : undefined;
+			const prefix = oneShotNoContext ? (req.systemPrompt?.trim() ?? "") : [req.systemPrompt, "你在 Pi 助理中为用户工作。保留你自己的系统指令与原生工具；工作地点是当前助理的工作文件夹。你也可以调用已提供的 Pi 工具使用助理电脑、浏览器、记忆、群聊以及发送文件；这些工具按 Pi 的权限规则执行。原生工具已执行的操作不要再交给 Pi 重复执行。"].filter(Boolean).join("\n\n");
+			const prepend = (input: LaunchRequest["input"]) => [...(prefix ? [{ type: "text" as const, text: prefix }] : []), ...(typeof input === "string" ? [{ type: "text" as const, text: input }] : input)];
 			const actual = native && !req.resumeSessionId ? prepend(req.input) : req.input;
-			const fallback = native ? prepend(req.freshInput) : undefined;
+			const fallback = native && !oneShotNoContext ? prepend(req.freshInput) : undefined;
 			const check = () => {
 				req.checkFramed?.(actual, { prompt: blocksToAcpPrompt(actual), systemPrompt: req.systemPrompt, tools: req.tools });
 				if (fallback) req.checkFramed?.(fallback, { prompt: blocksToAcpPrompt(fallback), tools: req.tools });
 			};
 			check();
-			let initialInput = req.input;
+			let initialInput = oneShotNoContext ? actual : req.input;
 			// 账号档案在启动开始那一刻冻结：await 期间切号不得把新档案绑定到旧进程上
 			// 一次启动 = 一份不可变上下文（档案 + 单调世代）：环境、复用、最终校验、桥、退出结清都用它
 			const launchCtx = req.ctx ?? readCtx();

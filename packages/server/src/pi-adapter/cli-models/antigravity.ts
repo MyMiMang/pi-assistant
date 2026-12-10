@@ -258,6 +258,7 @@ export function createAntigravityChannel(deps: AntigravityDeps) {
 		// 正式路径：官方 ACP（会话映射、进程池、增量交接、每轮独立桥都由通用 ACP 负责）。
 		const acp = createAgyAcpCandidate({
 			id: ANTIGRAVITY_PROVIDER,
+			freshInputMaxChars: AGY_INPUT_MAX_CHARS,
 			label: "Antigravity",
 			envName: "AGY_ACP_COMMAND",
 			name: "agy-acp",

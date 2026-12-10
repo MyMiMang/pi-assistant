@@ -28,6 +28,7 @@ const ISOLATION_VARS = new Set([
 const PROXY_VARS = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
 
 export interface AgyAcpCandidateOptions {
+	freshInputMaxChars?: number;
 	/** Pi 的 provider id（测试用独立 id，避免和现有 antigravity 渠道冲突） */
 	id: string;
 	label: string;
@@ -146,6 +147,8 @@ export function createAgyAcpCandidate(o: AgyAcpCandidateOptions): AgyAcpCandidat
 		{
 			profile,
 			mode: "native",
+			allowOneShotWithoutContext: true,
+			freshInputMaxChars: o.freshInputMaxChars,
 			name: o.name,
 			notFound: o.notFound,
 			errorStyle: { label: "反重力 ACP", loginCommand: "agy acp --login", notLoggedIn: /authentication required|not authenticated|please (sign|log) ?in/i },

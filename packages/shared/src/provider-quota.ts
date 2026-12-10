@@ -22,4 +22,5 @@ export interface ProviderQuotaSnapshot {
 	cooldownMs?: number;
 	windows: ProviderQuotaWindow[];
 	message?: string;
+	reason?: string;
 }

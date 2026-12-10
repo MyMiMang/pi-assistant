@@ -13,9 +13,9 @@ export function verifyCompactedContextFit(model: Model<string>, summary: string,
 	const tokens = estimateMessageTokens(summaryMessage, model) + tail.reduce((n, m) => n + estimateMessageTokens(m, model), 0) + estimatedPayloadTokens({ systemPrompt, tools });
 	if (tokens > tokenBudget) return false;
 	if (Number.isFinite(charBudget)) {
-		const { memory } = splitTurnMemory(systemPrompt);
+		const { systemPrompt: basePrompt, memory } = splitTurnMemory(systemPrompt);
 		const blocks = renderFreshInput(convertToLlm([summaryMessage, ...tail]));
-		return blocksToPlainText(withTurnMemory(blocks, memory), AGY_IMAGE_HINT).length + 2048 <= charBudget;
+		return blocksToPlainText(withTurnMemory(blocks, memory), AGY_IMAGE_HINT).length + (basePrompt?.length ?? 0) + 2048 <= charBudget;
 	}
 	return true;
 }
