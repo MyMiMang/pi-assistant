@@ -21,7 +21,7 @@ export interface AgyRtBackend {
 }
 
 export class AgyRtError extends Error {
-	constructor(readonly code: "invalid_input" | "occupied" | "invalid_account" | "cli_unverified" | "cancelled" | "import_failed" | "import_unavailable") { super(code); }
+	constructor(readonly code: "invalid_input" | "occupied" | "invalid_account" | "cli_unverified" | "cancelled" | "import_failed" | "import_unavailable" | "quota_unsupported" | "rt_import_deprecated" | "proxy_unreachable") { super(code); }
 }
 
 export function createAgyRtImport(backend: AgyRtBackend) {
