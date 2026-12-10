@@ -1,80 +1,102 @@
 /**
  * 候选入口的启动票与隔离边界（纯本地，不启官方程序）：
- * - 账号档案在启动前冻结，启动中切号不会换 HOME / 环境；
- * - 没有冻结快照时拒绝启动；
- * - 测试注入不许覆盖隔离变量；
- * - 启动失败后快照被清理，下一次启动不残留；
+ * - 每次启动独立计算：环境随 `launchEnv` 的返回值直接交给对应的 AcpProcess，没有全局表 / FIFO / active；
+ * - 并发启动完成顺序任意，各用各的账号档案；
+ * - 门禁拒绝或取消后不留残留，后续启动正常；
+ * - `profile.env` 纯函数、可重复消费；
+ * - 测试注入不许覆盖隔离变量或代理变量；
  * - 调用前闸门按「进程启动时的档案」判定，切号后旧进程被拦。
  */
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { agyAcpLaunchKit, agyAcpToolGate, profileFor } from "../src/cli-agents/agy-acp-candidate.ts";
 
 const tmp = () => `/tmp/pia-agy-cand-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 
-test("启动票：冻结档案后切号，本次启动仍用原档案的隔离目录与环境", async () => {
+function kitFor(dataDir: string, accountScope: () => string | null, launchEnv: (req: { key?: string; scope: string | null }) => Promise<NodeJS.ProcessEnv | null>, extraEnv?: () => Record<string, string>) {
+	return agyAcpLaunchKit({ dataDir, accountScope, launchEnv, extraEnv, args: () => [] });
+}
+
+test("启动票：环境随返回值绑定本次冻结档案，启动中切号不换 HOME", async () => {
 	let scope: string | null = "acct-a";
 	const dataDir = tmp();
-	const kit = agyAcpLaunchKit({
-		dataDir,
-		accountScope: () => scope,
-		launchEnv: async ({ scope: frozen }) => ({ PIA_FROZEN_SCOPE: String(frozen) }),
-		args: () => [],
-	});
-	await kit.launchEnv({ key: "chat-1" });
-	scope = "acct-b"; // 门禁等待期间切号
-	kit.profile.prepare!({ dataDir, runDir: `${dataDir}/run`, workDir: `${dataDir}/work` } as never);
-	const env = kit.profile.env!({ baseEnv: {}, command: "true", dataDir, runDir: `${dataDir}/run` } as never);
-	assert.equal(env.HOME, profileFor(dataDir, "acct-a").home, "环境必须来自冻结的 A 档案");
-	assert.notEqual(env.HOME, profileFor(dataDir, "acct-b").home, "不能是切号后的 B 档案");
-	assert.doesNotMatch(String(env.HOME), /acct-b/);
+	// 门禁只能通过代理变量把结论带进来（其余变量一律不采信）
+	const kit = kitFor(dataDir, () => scope, async ({ scope: frozen }) => ({ HTTPS_PROXY: `http://127.0.0.1:9/${frozen}` }));
+	const first = await kit.launchEnv({ key: "chat-1" });
+	scope = "acct-b"; // 门禁期间切号
+	assert.equal(first.HOME, profileFor(dataDir, "acct-a").home, "必须用启动那一刻的 A 档案");
+	assert.doesNotMatch(String(first.HOME), /acct-b/);
+	const second = await kit.launchEnv({ key: "chat-1" });
+	assert.equal(second.HOME, profileFor(dataDir, "acct-b").home, "新启动才用 B 档案");
+	assert.notEqual(first.HOME, second.HOME, "两次启动互不覆盖");
 });
 
-test("没有冻结快照时拒绝启动（不拿当前账号凑一个）", () => {
+test("并发启动逆序完成：各用各的档案，不拿别人那份", async () => {
 	const dataDir = tmp();
-	const kit = agyAcpLaunchKit({ dataDir, accountScope: () => "acct-a", launchEnv: async () => null, args: () => [] });
-	assert.throws(() => kit.profile.prepare!({ dataDir, runDir: `${dataDir}/r`, workDir: `${dataDir}/w` } as never), /缺少启动快照/);
+	const pending: Array<{ scope: string | null; resolve: (v: NodeJS.ProcessEnv | null) => void }> = [];
+	let n = 0;
+	const kit = kitFor(dataDir, () => (n++ === 0 ? "acct-a" : "acct-b"), ({ scope }) => new Promise((resolve) => pending.push({ scope, resolve })));
+	const a = kit.launchEnv({ key: "chat-1" }); // A 先发起
+	const b = kit.launchEnv({ key: "chat-1" }); // B 后发起
+	assert.equal(pending.length, 2);
+	// 后发起的先完成
+	pending[1]!.resolve({ HTTPS_PROXY: `http://127.0.0.1:9/${pending[1]!.scope}` });
+	pending[0]!.resolve({ HTTPS_PROXY: `http://127.0.0.1:9/${pending[0]!.scope}` });
+	const [envA, envB] = await Promise.all([a, b]);
+	assert.match(String(envA.HTTPS_PROXY), /acct-a/);
+	assert.match(String(envB.HTTPS_PROXY), /acct-b/);
+	assert.equal(envA.HOME, profileFor(dataDir, "acct-a").home);
+	assert.equal(envB.HOME, profileFor(dataDir, "acct-b").home);
 });
 
-test("测试注入不许覆盖隔离变量", async () => {
-	const dataDir = tmp();
-	const kit = agyAcpLaunchKit({
-		dataDir,
-		accountScope: () => "acct-a",
-		launchEnv: async () => null,
-		extraEnv: () => ({ HOME: "/tmp/evil", XDG_DATA_HOME: "/tmp/evil2", OK_VAR: "1" }),
-		args: () => [],
-	});
-	await kit.launchEnv({ key: "chat-1" });
-	kit.profile.prepare!({ dataDir, runDir: `${dataDir}/r`, workDir: `${dataDir}/w` } as never);
-	assert.throws(
-		() => kit.profile.env!({ baseEnv: {}, command: "true", dataDir, runDir: `${dataDir}/r` } as never),
-		/HOME/,
-		"覆盖 HOME 必须被拒绝",
-	);
-});
-
-test("启动失败后快照被清理，下一次启动不残留旧档案", async () => {
+test("门禁拒绝或取消：不留残留，后续启动用新档案", async () => {
 	const dataDir = tmp();
 	let scope: string | null = "acct-a";
 	let fail = true;
-	const kit = agyAcpLaunchKit({
-		dataDir,
-		accountScope: () => scope,
-		launchEnv: async ({ scope: frozen }) => {
-			if (fail) throw new Error("门禁拒绝");
-			return { PIA_FROZEN_SCOPE: String(frozen) };
-		},
-		args: () => [],
+	const kit = kitFor(dataDir, () => scope, async ({ scope: frozen }) => {
+		if (fail) throw new Error("门禁拒绝");
+		return { HTTPS_PROXY: `http://127.0.0.1:9/${frozen}` };
 	});
 	await assert.rejects(kit.launchEnv({ key: "chat-1" }), /门禁拒绝/);
 	scope = "acct-b";
 	fail = false;
+	const env = await kit.launchEnv({ key: "chat-1" });
+	assert.equal(env.HOME, profileFor(dataDir, "acct-b").home, "第二次启动必须用 B，不能残留失败的 A");
+	assert.match(String(env.HTTPS_PROXY), /acct-b/, "代理结论也必须来自这次启动的冻结档案");
+});
+
+test("profile.env 可重复消费：纯函数、不依赖任何全局快照", async () => {
+	const dataDir = tmp();
+	const kit = kitFor(dataDir, () => "acct-a", async () => null);
+	const launch = await kit.launchEnv({ key: "chat-1" });
+	const input = { baseEnv: { ...launch, PATH: "/usr/bin" }, command: "true", dataDir, runDir: `${dataDir}/r` } as never;
+	const one = kit.profile.env!(input);
+	const two = kit.profile.env!(input);
+	assert.deepEqual(one, two, "两次调用结果一致");
+	assert.equal(one.HOME, profileFor(dataDir, "acct-a").home);
+	assert.doesNotThrow(() => kit.profile.env!(input), "不得因快照已消费而抛错");
+});
+
+test("launchEnv 自己建好隔离目录（prepare 不再依赖快照）", async () => {
+	const dataDir = tmp();
+	const kit = kitFor(dataDir, () => "acct-a", async () => null);
 	await kit.launchEnv({ key: "chat-1" });
-	kit.profile.prepare!({ dataDir, runDir: `${dataDir}/r`, workDir: `${dataDir}/w` } as never);
-	const env = kit.profile.env!({ baseEnv: {}, command: "true", dataDir, runDir: `${dataDir}/r` } as never);
-	assert.equal(env.HOME, profileFor(dataDir, "acct-b").home, "第二次启动必须用新的冻结档案，不能是失败的 A");
-	assert.notEqual(env.HOME, profileFor(dataDir, "acct-a").home);
+	const p = profileFor(dataDir, "acct-a");
+	for (const dir of [p.home, p.workDir, p.runsRoot, p.tmpDir]) assert.ok(existsSync(dir), `目录必须已建好：${dir}`);
+	assert.doesNotThrow(() => kit.profile.prepare?.({ dataDir, runDir: `${dataDir}/r`, workDir: `${dataDir}/w` } as never));
+});
+
+test("测试注入不许覆盖隔离变量或代理变量", async () => {
+	const dataDir = tmp();
+	const kit = kitFor(dataDir, () => "acct-a", async () => ({ HTTPS_PROXY: "http://127.0.0.1:1" }), () => ({ HOME: "/tmp/evil", OK_VAR: "1" }));
+	await assert.rejects(kit.launchEnv({ key: "chat-1" }), /隔离或代理变量/);
+	const kit2 = kitFor(dataDir, () => "acct-a", async () => null, () => ({ HTTP_PROXY: "http://127.0.0.1:1" }));
+	await assert.rejects(kit2.launchEnv({ key: "chat-1" }), /隔离或代理变量/);
+	const kit3 = kitFor(dataDir, () => "acct-a", async () => ({ HTTPS_PROXY: "http://127.0.0.1:9" }));
+	const env = await kit3.launchEnv({ key: "chat-1" });
+	assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:9", "门禁给的代理变量保留");
+	assert.equal(env.HTTP_PROXY, undefined, "门禁没给的不编造");
 });
 
 test("调用前闸门：切号后旧进程的调用被拦，同档案放行", () => {

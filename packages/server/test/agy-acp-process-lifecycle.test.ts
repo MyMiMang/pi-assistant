@@ -352,5 +352,57 @@ test("切账号档案：真实子进程被终止回收，旧桥请求不执行",
 	assert.equal(b.proc.pid === aPid, false, "B 必须是另一个子进程");
 });
 
+test("替代方案：每轮新进程 + 按档案 session/load，旧桥被拒、新轮工具只执行一次、历史不重跑", async (t) => {
+	const r = rig();
+	const first = await startProcess(r, { toolCall: true });
+	t.after(async () => {
+		first.proc.shutdown();
+		await first.exited.catch(() => {});
+	});
+	assert.equal(r.adapter.beginPrompt(first.start.token), true);
+	r.hostCalls.length = 0;
+	await prompt(first, "第一轮：A 账号的原始问题");
+	assert.equal(r.hostCalls.length, 1, "第一轮的工具调用必须真正执行一次");
+	const sid = first.proc.sessionId;
+	const firstPid = first.proc.pid;
+	const firstBridge = { id: first.proc.bridgeRun.id, token: first.proc.bridgeRun.token };
+	assert.ok(sid && firstPid);
+
+	// 正常收尾并停掉旧进程：下一轮改用新进程 + 新桥凭据，靠 session/load 维持原 Pi 对话
+	r.adapter.endTurn(first.start.token);
+	first.proc.shutdown();
+	await first.exited;
+	await waitPidGone(firstPid);
+	assert.equal(pidAlive(firstPid), false, "旧进程必须真的退出");
+
+	const second = await startProcess(r, { toolCall: true, sessionId: sid });
+	t.after(async () => {
+		second.proc.shutdown();
+		await second.exited.catch(() => {});
+	});
+	assert.equal(second.proc.sessionId, sid, "必须加载回同一档案的原官方会话");
+	assert.notEqual(second.proc.pid, firstPid, "必须是新的子进程");
+	assert.ok(second.traceLines().some((l) => l.includes("session/load")), `第二轮必须走 session/load，实际：${second.traceLines().join(" | ")}`);
+
+	assert.equal(r.adapter.beginPrompt(second.start.token), true);
+	r.hostCalls.length = 0;
+	await prompt(second, "第二轮：只补这一段");
+	assert.equal(r.hostCalls.length, 1, "新轮的工具调用必须执行一次（新桥凭据）");
+
+	// 旧进程的桥在旧进程退出后不得执行任何东西
+	const stale = await mcpCall(firstBridge, 7);
+	const refused = stale.status !== 200 || stale.body.result?.isError === true || typeof stale.body.error?.code === "number";
+	assert.equal(refused, true, `旧桥调用必须被拒，实际：${JSON.stringify(stale)}`);
+	assert.equal(r.hostCalls.length, 1, "旧桥调用不得让宿主再执行");
+
+	// 增量交接：第二轮 prompt 不带第一轮正文，历史工具结果不重放
+	const prompts = second
+		.traceLines()
+		.filter((l) => l.includes("prompt images="))
+		.join("\n");
+	assert.match(prompts, /第二轮：只补这一段/);
+	assert.doesNotMatch(prompts, /第一轮：A 账号的原始问题/, "历史正文不得整段重发");
+});
+
 // 用不到但仍然保留：避免 toolBridge 未被引用时 lint 误判
 void toolBridge;
