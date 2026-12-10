@@ -78,11 +78,16 @@ const readCaptures = () => {
 };
 
 const openAntigravitySettingsTab = async (page) => {
-	const nav = page.getByTestId("cli-nav-antigravity");
-	if (!(await nav.isVisible().catch(() => false))) {
-		const fold = page.getByTestId("more-cli-fold-toggle");
-		if (await fold.isVisible().catch(() => false)) await fold.click();
+	const sidebar = page.getByTestId("channel-sidebar");
+	await sidebar.waitFor({ state: "visible" });
+	const nav = sidebar.getByTestId("cli-nav-antigravity");
+	const fold = sidebar.getByTestId("more-cli-fold-toggle");
+	await nav.or(fold).first().waitFor({ state: "visible" });
+	if (!(await nav.isVisible())) {
+		await fold.waitFor({ state: "visible" });
+		await fold.click();
 	}
+	await nav.waitFor({ state: "visible" });
 	await nav.click();
 };
 
@@ -112,7 +117,7 @@ try {
 	const agent = await j("/api/agents", "POST", { name: "官方登录联调助理" });
 
 	browser = await chromium.launch({
-		executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/MacOS/Google Chrome",
+		executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 		headless: true,
 		env: browserEnv(run),
 	});
@@ -164,12 +169,14 @@ try {
 	assert.equal(await section.getByLabel("刷新令牌（RT）").count(), 0);
 	assert.equal(await page.getByRole("button", { name: "管理账号", exact: true }).count(), 0);
 
+	const currentSubject = (s) => (typeof s?.current === "string" ? s.current : s?.current?.subject ?? null);
+
 	const rtAfterFirst = await j("/api/agy-rt-import");
 	assert.equal(rtAfterFirst.available, true);
 	assert.equal(rtAfterFirst.accounts.length, 1);
 	const acct1 = rtAfterFirst.accounts[0];
 	assert.equal(acct1.source, "google");
-	assert.equal(rtAfterFirst.current, acct1.subject);
+	assert.equal(currentSubject(rtAfterFirst), acct1.subject);
 	await section.getByText(`当前账号：${acct1.label}`, { exact: true }).waitFor();
 
 	const agyCaps1 = readCaptures().filter((c) => c.args[0] === "acp" && !c.args.includes("--login"));
@@ -183,7 +190,7 @@ try {
 		const s = await j("/api/agy-rt-import");
 		return s.accounts.length === 2 ? s : null;
 	});
-	assert.equal(rtAfterSecond.current, acct1.subject, "新增第二账号不得抢占当前账号");
+	assert.equal(currentSubject(rtAfterSecond), acct1.subject, "新增第二账号不得抢占当前账号");
 	const acct2 = rtAfterSecond.accounts.find((a) => a.subject !== acct1.subject);
 	assert.ok(acct2 && acct2.source === "google", "第二个账号必须为官方 Google 档案");
 	await section.getByRole("listitem").filter({ hasText: acct2.label }).waitFor();
@@ -259,7 +266,7 @@ try {
 	const composer = page.locator("main textarea:not(.pa-card textarea)");
 	await composer.fill("第一轮消息：使用官方一号");
 	await composer.press("Enter");
-	await page.locator("main").getByText("你好，收到：第一轮消息：使用官方一号", { exact: false }).last().waitFor({ timeout: 30_000 });
+	await page.locator("main").locator("text=/你好，收到：[\\s\\S]*第一轮消息：使用官方一号/").last().waitFor({ timeout: 30_000 });
 	await wait(async () => (await j("/api/agents")).find((a) => a.id === agent.id)?.status === "idle");
 
 	const draftText = "草稿保留验证：切号后不能丢失这段未发内容";
@@ -273,12 +280,12 @@ try {
 	await section.getByTestId("agy-accounts-quota-unsupported").waitFor();
 	await section.getByRole("listitem").filter({ hasText: acct2.label }).getByRole("button", { name: "切换到此账号", exact: true }).click();
 	await section.getByText(`当前账号：${acct2.label}`, { exact: true }).waitFor();
-	await wait(async () => (await j("/api/agy-rt-import")).current === acct2.subject);
+	await wait(async () => currentSubject(await j("/api/agy-rt-import")) === acct2.subject);
 	await page.getByTestId("settings-back").click();
 	await page.getByTestId("settings-dialog").waitFor({ state: "hidden" });
 
 	assert.ok(page.url().includes(`agent=${agent.id}`), "切号返回后必须仍在当前对话");
-	await page.locator("main").getByText("你好，收到：第一轮消息：使用官方一号", { exact: false }).waitFor();
+	await page.locator("main").locator("text=/你好，收到：[\\s\\S]*第一轮消息：使用官方一号/").last().waitFor();
 	assert.equal(await composer.inputValue(), draftText, "切号返回后未发送草稿必须完整保留");
 
 	// 重开顶部上下文圆圈：仍统一显示「官方未提供额度查询」且无假额度/刷新按钮
@@ -292,7 +299,7 @@ try {
 
 	await composer.fill("第二轮消息：切到官方二号后继续对话");
 	await composer.press("Enter");
-	await page.locator("main").getByText("你好，收到：第二轮消息：切到官方二号后继续对话", { exact: false }).last().waitFor({ timeout: 30_000 });
+	await page.locator("main").locator("text=/你好，收到：[\\s\\S]*第二轮消息：切到官方二号后继续对话/").last().waitFor({ timeout: 30_000 });
 	await wait(async () => (await j("/api/agents")).find((a) => a.id === agent.id)?.status === "idle");
 
 	const afterSwitchCaptures = readCaptures()
@@ -320,6 +327,18 @@ try {
 	assert.equal(await page.evaluate(() => window.__nativeDialogs ?? 0), 0, "不得调用原生弹窗");
 	assert.deepEqual(errors, [], `不应有 pageerror: ${errors.join("; ")}`);
 	console.log("PASS 全链路真实 HTTP + 官方档案假登录：登录/多号隔离/历史 RT 只读/410 废止/原聊天切号留草稿/设置与顶部额度「官方未提供额度查询」");
+} catch (err) {
+	const mainText = await browser?.contexts?.()?.[0]?.pages?.()?.[0]?.locator("main")?.innerText?.().catch(() => "");
+	const agyState = await reqJson("/api/models/antigravity").catch(() => null);
+	const rtState = await reqJson("/api/agy-rt-import").catch(() => null);
+	const agentsState = await reqJson("/api/agents").catch(() => null);
+	console.error("FULLSTACK DIAGNOSTIC mainText:", mainText);
+	console.error("FULLSTACK DIAGNOSTIC api/models/antigravity:", JSON.stringify(agyState));
+	console.error("FULLSTACK DIAGNOSTIC api/agy-rt-import:", JSON.stringify(rtState));
+	console.error("FULLSTACK DIAGNOSTIC api/agents:", JSON.stringify(agentsState));
+	console.error("FULLSTACK DIAGNOSTIC server logs tail:", server.logs().slice(-3000));
+	console.error("FULLSTACK DIAGNOSTIC captures:", JSON.stringify(readCaptures()));
+	throw err;
 } finally {
 	await browser?.close().catch(() => {});
 	await server?.stop();

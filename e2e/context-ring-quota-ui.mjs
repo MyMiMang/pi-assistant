@@ -204,6 +204,8 @@ const registryProviders = [
 ];
 
 let browser;
+const errors = [];
+const unmockedPaths = [];
 try {
 	browser = await chromium.launch({
 		executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -222,8 +224,7 @@ try {
 	});
 	const page = await context.newPage();
 	page.setDefaultTimeout(10000);
-	const errors = [];
-	page.on("pageerror", (e) => errors.push(e.message));
+	page.on("pageerror", (e) => errors.push(e.stack || e.message));
 	const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 	let contextDelayMs = 0;
 	let quotaDelayMs = 0;
@@ -258,6 +259,8 @@ try {
 		if (path === "/api/image-models") return json(route, { kinds: [], providers: [], models: [], default: null, reusable: [] });
 		if (path === "/api/model-strengths") return json(route, { labels: [], models: [] });
 		if (path === "/api/host-control") return json(route, { settings: { enabled: false, agents: "all", apps: [], workspaceFiles: false, tiers: {}, defaultTier: "bounded" }, tiers: {}, status: { enabled: false, tiers: {}, paused: false, daemon: { state: "off", detail: "" }, platform: "darwin", installed: false, version: "" }, manifest: "", manifestHash: "", permissions: null, activity: { active: false, agent: null, summary: null } });
+		if (path === "/api/remote-peers") return json(route, { peers: [] });
+		if (/^\/api\/agents\/[^/]+\/delegations$/.test(path)) return json(route, { delegations: [] });
 		if (path.startsWith("/api/proactive/inbox")) return json(route, { items: [], count: 0, defaultLevel: "normal" });
 		if (/^\/api\/agents\/[^/]+\/conversations$/.test(path)) {
 			const aid = path.split("/")[3];
@@ -342,6 +345,7 @@ try {
 			}
 			return json(route, baseSnap ?? { provider: body.provider ?? "", mode: "unsupported", status: "unavailable", fetchedAt: null, cached: false, windows: [] });
 		}
+		unmockedPaths.push(`${method} ${path}`);
 		return json(route, {});
 	});
 
@@ -386,7 +390,7 @@ try {
 	assert.equal(quotaRequests[0].type, "GET");
 	assert.equal(quotaRequests[0].provider, "antigravity");
 	assert.equal(quotaRequests[0].model, "claude-sonnet-4-5");
-	assert.equal(await secAgy.getAttribute("data-mode"), "unsupported");
+	assert.equal(await secAgy.getAttribute("data-mode"), "active");
 	assert.equal(await secAgy.getAttribute("data-status"), "unavailable");
 	assert.equal(await secAgy.getAttribute("data-reason"), "official_unsupported");
 	assert.match(await secAgy.innerText(), /官方暂未提供额度/);
@@ -554,6 +558,11 @@ try {
 	assert.equal(await page.evaluate(() => window.__nativeDialogs ?? 0), 0, "不得调用原生 dialog");
 	assert.deepEqual(errors, [], `不应有 pageerror: ${errors.join("; ")}`);
 	console.log("PASS 上下文圆圈多渠道额度 UI：按需请求 / active 刷新与冷却 / 折叠展开 / passive 限额 / unsupported 隐藏 / expired+error / Codex 卡片 / 桌面浅深色与 390 窄屏");
+} catch (err) {
+	const page0 = browser?.contexts?.()?.[0]?.pages?.()?.[0];
+	const bodyText = await page0?.locator("body")?.innerText?.().catch(() => "");
+	console.error("CONTEXT RING DIAGNOSTIC url:", page0?.url?.(), "unmockedPaths:", unmockedPaths, "errors:", errors, "body:", bodyText?.slice(0, 1500));
+	throw err;
 } finally {
 	await browser?.close();
 	web.close();

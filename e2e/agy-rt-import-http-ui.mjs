@@ -31,8 +31,11 @@ const { outputFiles: [{ text: script }] } = await build({
 
 const run = makeTempRun("pia-agy-rt-http-ui-");
 process.env.PIA_DATA_DIR = run.data;
+process.env.PIA_WORKSPACE = run.workspace;
 process.env.PIA_SECRETS = "file";
 process.env.PIA_MOCK = "1";
+process.env.PIA_OFFLINE = "1";
+await import("./fixtures/no-terminal-guard.mjs");
 const { EncryptedCredentialStore } = await import("../packages/server/src/secrets.ts");
 const { getSetting, setSetting } = await import("../packages/server/src/db.ts");
 const { agyAccountGate } = await import("../packages/server/src/cli-agents/agy-account-gate.ts");
@@ -130,7 +133,7 @@ try {
 	assert.deepEqual(qRefresh.body, { available: false, reason: "official_unsupported", buckets: [] });
 
 	browser = await chromium.launch({
-		executablePath: process.env.CHROME ?? (process.platform === "darwin" ? "/Applications/Google Chrome.app/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
+		executablePath: process.env.CHROME ?? (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
 		headless: true,
 		env: browserEnv(run),
 		args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],

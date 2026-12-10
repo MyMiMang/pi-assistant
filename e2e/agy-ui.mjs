@@ -141,11 +141,21 @@ try {
 	assert.match(await replies.last().innerText(), /已删除 old-notes\.txt/);
 	assert.equal(await page.locator("main").getByText("需要你的批准", { exact: false }).count(), approvalCount, "完全权限没有新审批卡");
 	await j("/api/host-control/pause", "POST", { paused: true });
-	const beforeDeny = await replies.count();
+	const beforePause = await replies.count();
 	await send("暂停后再次清理旧笔记");
+	await page.locator("main").getByText("电脑操作已暂停，无法启动原生渠道", { exact: false }).first().waitFor({ timeout: 20_000 });
+	await wait(async () => (await j("/api/agents")).find(a => a.id === agent.id)?.status === "idle");
+	assert.equal(await replies.count(), beforePause, "暂停期间不得继续执行原生渠道或新增工具结果");
+
+	// 解除暂停并调回普通档后仍要审批且能真正拒绝。
+	await j("/api/host-control/pause", "POST", { paused: false });
+	assert.equal((await j(`/api/host-control/tier/${agent.id}`, "PUT", { tier: "bounded" })).ok, true);
+	const beforeDeny = await replies.count();
+	await send("切回普通档后清理旧笔记");
 	await page.getByRole("button", { name: "拒绝", exact: true }).waitFor();
 	await page.getByRole("button", { name: "拒绝", exact: true }).click();
 	await wait(async () => await replies.count() > beforeDeny);
+	await wait(async () => (await j("/api/agents")).find(a => a.id === agent.id)?.status === "idle");
 	assert.match(await replies.last().innerText(), /拒绝/);
 	assert.doesNotMatch(await replies.last().innerText(), /已删除 old-notes\.txt/);
 
@@ -172,6 +182,11 @@ try {
 	assert.ok(nonBare.every(c => c.autoUpdate === "true" && (c.home.includes("/cli-agents/antigravity/home") || /\/agy-acp\/[0-9a-f]+\/home$/.test(c.home ?? ""))));
 	assert.deepEqual(errors, [], `页面不应有报错：${errors.join("|")}`);
 	console.log(`✅ agy-ui 通过，截图：${OUT}`);
+} catch (err) {
+	const mainText = await browser?.contexts?.()?.[0]?.pages?.()?.[0]?.locator("main")?.innerText?.().catch(() => "");
+	console.error("AGY-UI DIAGNOSTIC mainText:", mainText);
+	console.error("AGY-UI DIAGNOSTIC server logs tail:", server.logs().slice(-3000));
+	throw err;
 } finally {
 	await browser?.close().catch(() => {});
 	await server.stop();
