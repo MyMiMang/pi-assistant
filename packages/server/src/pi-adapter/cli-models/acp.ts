@@ -62,6 +62,8 @@ export interface AcpDeps {
 		started?: (info: AcpProcessInfo) => void;
 		exited?: (info: AcpProcessInfo) => void;
 	};
+	/** 调用前闸门（按进程身份判定；不给 = 原有行为） */
+	toolGate?: (call: { toolUseId: string; name: string; args: unknown }, ctx: { pid: number | undefined; scope: string | null; key: string }) => { content: Array<{ type: "text"; text: string }>; isError?: boolean } | null;
 	/** 工具桥地址的前缀，生产里是 `http://127.0.0.1:${config.port}` */
 	bridgeBaseUrl: () => string;
 	/** 命令行可执行文件；不给就自己找。测试用它换成假命令 */
@@ -188,6 +190,9 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					baseEnv: extra ? { ...deps.baseEnv, ...extra } : deps.baseEnv,
 					extraEnv: deps.extraEnv?.(),
 					bridge: deps.bridge ?? toolBridge,
+					toolGate: deps.toolGate,
+					scope: launchScope,
+					key: req.key,
 				});
 				fresh.start();
 				scopes.set(fresh, launchScope);
