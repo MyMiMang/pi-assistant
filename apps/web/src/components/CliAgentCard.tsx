@@ -42,9 +42,11 @@ export interface CliInfo extends NativeCliStatus {
 	previousLoggedIn?: boolean;
 	/** Codex：`~/.codex/AGENTS.md` 存在（只检查文件在不在） */
 	globalAgentsMd?: boolean;
-	/** Antigravity 官方登录状态契约 */
+	/** Antigravity 官方登录与能力状态契约 */
 	authMode?: string | null;
 	needsLogin?: boolean;
+	reason?: string | null;
+	reasonMessage?: string | null;
 	account?: AgyCliAccountSummary | null;
 	proxy?: AgyCliProxySummary | null;
 	quota?: AgyCliQuotaSummary | null;
@@ -220,13 +222,16 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	const supported = info?.platformSupported !== false;
 	const apiKey = info?.authType === "api-key";
 	const isAgy = kind === "antigravity";
-	const agyNeedsRelogin = isAgy && !!info?.needsLogin;
+	const acpRequired = info?.reason === "acp_required";
+	const agyNeedsRelogin = isAgy && !acpRequired && !!info?.needsLogin;
 	const agyProxyBlocked = isAgy && info?.proxy?.ready === false;
 	const agyQuotaUnsupported = isAgy && info?.quota?.available === false;
 	const agyProfileDisplay = sanitizeAntigravityText(info?.account?.label) || sanitizeAntigravityText(info?.account?.profileId);
-	const ready = supported && !info?.statusPending && !!info?.installed && !!info.registered && !agyNeedsRelogin && (info.loggedIn || !!k.loginOptional);
+	const ready = supported && !info?.statusPending && !!info?.installed && !!info.registered && !acpRequired && !agyNeedsRelogin && (info.loggedIn || !!k.loginOptional);
 	const isLocalAgy = isAgy && isLocalAgyPage();
-	const agyQuota = useAgyQuota(isLocalAgy && !!info?.installed && !info.operation && !!info?.loggedIn && !agyNeedsRelogin && !agyQuotaUnsupported, agyRecheckNonce);
+	const agyQuota = useAgyQuota(isLocalAgy && !!info?.installed && !info.operation && !!info?.loggedIn && !acpRequired && !agyNeedsRelogin && !agyQuotaUnsupported, agyRecheckNonce);
+	const acpReasonText = isAgy ? sanitizeAntigravityText(info?.reasonMessage) : (info?.reasonMessage ?? "").trim();
+	const acpErrorText = isAgy ? sanitizeAntigravityText(info?.error) : (info?.error ?? "").trim();
 	return (
 		<div className="space-y-2 rounded-xl border border-line p-3" data-testid={`${kind}-card`} data-installed={String(!!info?.installed)} data-logged-in={String(!!info?.loggedIn)} data-registered={String(!!info?.registered)} data-platform-supported={String(supported)}>
 			<div className="flex flex-wrap items-center gap-2.5">
@@ -248,12 +253,12 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 						<Button size="sm" variant="outline" disabled={busy} onClick={() => void action("cancel")}>取消</Button>
 					) : !info.installed ? (
 						<Button size="sm" disabled={busy} onClick={() => void action("install")}><Download size={13} /> 安装</Button>
-					) : (!info.loggedIn || agyNeedsRelogin) && !apiKey ? (
+					) : !acpRequired && (!info.loggedIn || agyNeedsRelogin) && !apiKey ? (
 						<Button size="sm" disabled={busy} onClick={() => void action("login")} data-testid={`${kind}-login`}><LogIn size={13} /> {agyNeedsRelogin ? "重新登录" : "登录"}</Button>
 					) : info.updateAvailable ? (
-						<Button size="sm" disabled={busy} onClick={() => void action("update")}>更新到 v{info.latestVersion}</Button>
+						<Button size="sm" disabled={busy} onClick={() => void action("update")} data-testid={`${kind}-update`}>更新到 v{info.latestVersion}</Button>
 					) : (
-						<Button size="sm" variant="outline" disabled={busy} onClick={() => void action("check-update")}>检查更新</Button>
+						<Button size="sm" variant="outline" disabled={busy} onClick={() => void action("check-update")} data-testid={`${kind}-check-update`}>检查更新</Button>
 					))}
 					<Button size="sm" variant="outline" disabled={busy || !!info?.operation} onClick={() => {
 						if (isAgy) setAgyRecheckNonce((n) => n + 1);
@@ -276,16 +281,18 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 					<>
 						<Badge tone="green">已安装{info.version ? ` v${info.version}` : ""}</Badge>
 						<span data-testid={isAgy ? "antigravity-auth-badge" : undefined} className="inline-flex">
-							<Badge tone={!agyNeedsRelogin && info.loggedIn ? "green" : k.loginOptional ? "zinc" : "amber"}>
-								{apiKey
-									? (info.loggedIn ? "已配置" : "需要在工具里配置")
-									: agyNeedsRelogin
-										? "需重新登录"
-										: info.loginUnverified
-											? "登录待验证"
-											: info.loggedIn
-												? (isAgy && info.authMode === "official-cli" ? "官方已登录" : "已登录")
-												: k.loginOptional ? "未登录（可用免费模型）" : "未登录"}
+							<Badge tone={!acpRequired && !agyNeedsRelogin && info.loggedIn ? "green" : !acpRequired && k.loginOptional ? "zinc" : "amber"}>
+								{acpRequired
+									? "需升级"
+									: apiKey
+										? (info.loggedIn ? "已配置" : "需要在工具里配置")
+										: agyNeedsRelogin
+											? "需重新登录"
+											: info.loginUnverified
+												? "登录待验证"
+												: info.loggedIn
+													? (isAgy && info.authMode === "official-cli" ? "官方已登录" : "已登录")
+													: k.loginOptional ? "未登录（可用免费模型）" : "未登录"}
 							</Badge>
 						</span>
 						{agyProxyBlocked && <span data-testid="antigravity-proxy-badge" className="inline-flex"><Badge tone="amber">代理阻塞</Badge></span>}
@@ -310,32 +317,48 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 				{!info?.operation && info?.updateBlocked && <span className="text-mut">有新版本 v{info.latestVersion}，{info.updateBlocked}</span>}
 				{info?.registered && !info.statusPending && <span className="text-mut">{k.models}</span>}
 			</div>
+			{info?.installed && !info.statusPending && acpRequired && (
+				<div role="alert" className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11.5px] text-amber-900 dark:text-amber-200" data-testid={`${kind}-upgrade-notice`}>
+					<span>
+						{acpReasonText && acpReasonText !== acpErrorText
+							? `${acpReasonText} `
+							: "当前 CLI 版本无法提供 ACP，需先升级官方 CLI 后再继续使用（暂不发起登录）："}
+						{info.updateBlocked
+							? sanitizeAntigravityText(info.updateBlocked)
+							: info.updateAvailable
+								? `请点击右上角「更新到 v${info.latestVersion}」完成升级。`
+								: "请先点击右上角「检查更新」获取支持 ACP 的新版本并升级。"}
+					</span>
+				</div>
+			)}
 			{isAgy && info?.installed && !info.statusPending && (
 				<div className="space-y-1.5 text-xs" data-testid="antigravity-status-details">
-					{officialLoginHint && (!info.loggedIn || agyNeedsRelogin) && !info.operation && (
+					{!acpRequired && officialLoginHint && (!info.loggedIn || agyNeedsRelogin) && !info.operation && (
 						<div role="status" className="rounded-lg border border-line bg-hover/40 px-2.5 py-2 text-[11.5px] text-fg" data-testid="antigravity-login-started">
 							已启动官方登录，请在官方 Antigravity 程序中完成 Google 授权；完成后点右上角「重新检测」同步状态。
 						</div>
 					)}
-					{(agyNeedsRelogin || !info.loggedIn || info.authMode === "official-cli" || agyProfileDisplay) && (
+					{((!acpRequired && (agyNeedsRelogin || !info.loggedIn || info.authMode === "official-cli")) || agyProfileDisplay) && (
 						<div
-							role={agyNeedsRelogin ? "alert" : undefined}
-							className={agyNeedsRelogin || !info.loggedIn
+							role={!acpRequired && agyNeedsRelogin ? "alert" : undefined}
+							className={!acpRequired && (agyNeedsRelogin || !info.loggedIn)
 								? "rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11.5px] text-amber-900 dark:text-amber-200"
 								: "rounded-lg border border-line/80 bg-hover/25 px-2.5 py-1.5 text-[11.5px] text-mut"}
 							data-testid="antigravity-auth-panel"
 						>
-							{agyNeedsRelogin ? (
+							{!acpRequired && agyNeedsRelogin ? (
 								<span>
 									需要重新登录：当前官方登录已失效，请点右上角「重新登录」在官方 Antigravity 程序中完成 Google 授权。
 									{agyProfileDisplay ? ` 当前档案：${agyProfileDisplay}` : ""}
 								</span>
-							) : !info.loggedIn ? (
+							) : !acpRequired && !info.loggedIn ? (
 								<span>尚未登录：请点右上角「登录」，由官方 Antigravity 程序完成 Google 登录（已停用网页 RT 输入）。</span>
 							) : (
 								<span className="break-all">
-									{info.authMode === "official-cli" ? "官方登录已就绪（official-cli）" : "当前已登录"}
-									{agyProfileDisplay ? ` · 当前官方档案：${agyProfileDisplay}` : ""}
+									{acpRequired
+										? `已保存官方档案：${agyProfileDisplay}`
+										: info.authMode === "official-cli" ? "官方登录已就绪（official-cli）" : "当前已登录"}
+									{!acpRequired && agyProfileDisplay ? ` · 当前官方档案：${agyProfileDisplay}` : ""}
 								</span>
 							)}
 						</div>
@@ -369,7 +392,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 			{isLocalAgy && (
 				<AgyAccountsSection
 					disabled={busy || !!info?.operation}
-					loggedIn={!!info?.installed && info.loggedIn && !agyNeedsRelogin && !info.operation}
+					loggedIn={!acpRequired && !!info?.installed && info.loggedIn && !agyNeedsRelogin && !info.operation}
 					cliInfo={info}
 					quota={agyQuota}
 					refreshTick={agyRecheckNonce}
@@ -395,8 +418,8 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 			{err && info && <div role="alert" className="break-words text-xs text-red-500">{err}</div>}
 			{kind === "claude-code" && <ClaudeEgressSection disabled={busy || !!info?.operation} onChanged={() => void check(false)} />}
 			{kind === "claude-code" && <ClaudeCustomModels onChanged={onChanged} />}
-			{/* 装好但没登录时检测报的「需要登录」不显示：「未登录」标签已经说明了；只显示安装失败、网络/代理异常与真正的检测异常 */}
-			{info?.error && (!info.installed || info.loggedIn || info.loginUnverified || (isAgy && /proxy|egress|network|timeout|代理|网络|隔离出口/i.test(info.error))) && (
+			{/* 装好但没登录时检测报的「需要登录」不显示：「未登录」标签已经说明了；只显示安装失败、acp_required 升级提示、网络/代理异常与真正的检测异常 */}
+			{info?.error && (!info.installed || info.loggedIn || info.loginUnverified || acpRequired || (isAgy && /proxy|egress|network|timeout|代理|网络|隔离出口/i.test(info.error))) && (
 				<div className="break-all text-[11px] text-red-500" role="alert" data-testid={`${kind}-error`}>
 					{info.installed
 						? (isAgy ? (sanitizeAntigravityText(info.error) || "检测异常，请稍后重试。") : info.error)

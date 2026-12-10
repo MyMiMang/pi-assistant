@@ -45,6 +45,8 @@ export interface AgyCliStatusProps {
 	loggedIn?: boolean;
 	authMode?: string | null;
 	needsLogin?: boolean;
+	reason?: string | null;
+	reasonMessage?: string | null;
 	account?: { profileId?: string | null; label?: string | null } | null;
 	proxy?: { enabled?: boolean; ready?: boolean; reason?: string | null } | null;
 	quota?: { available?: boolean; reason?: string | null } | null;
@@ -288,11 +290,12 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 		}
 	};
 
+	const cliAcpRequired = cliInfo?.reason === "acp_required";
 	const rtDeprecated = cliInfo?.legacy?.rtImport === "deprecated" || apiRtDeprecated;
 	const officialQuotaUnsupported = cliInfo?.quota?.available === false || isOfficialUnsupportedReason(quota.unsupportedReason);
 	const quotaServiceUnavailable = quota.unsupportedReason === "import_unavailable";
 	const canAdd = status?.available === true && status.canAdd !== false && status.addReason !== "cli_not_installed" && status.addReason !== "protected_storage_unavailable";
-	const canGoogleLogin = canAdd && status?.canGoogleLogin !== false;
+	const canGoogleLogin = canAdd && status?.canGoogleLogin !== false && !cliAcpRequired;
 	const canSwitch = status?.available === true && status.canSwitch !== false;
 
 	const mutate = async (...[operation, payload]:
@@ -450,7 +453,7 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 					) : (
 						<div className="space-y-1 rounded-lg border border-line/80 bg-hover/25 px-3 py-2 text-xs" data-testid="agy-accounts-disabled">
 							<div className="text-fg">{officialProfileLabel ? `当前官方档案：${officialProfileLabel}` : AGY_IMPORT_UNAVAILABLE}</div>
-							<p className="text-[11px] text-mut2">{rtDeprecated ? "旧版 RT 导入已停用，旧配置与旧对话保留；请使用官方 Google 登录。" : "多账号档案未启用，可使用上方 Antigravity 主卡片官方登录。"}</p>
+							<p className="text-[11px] text-mut2">{cliAcpRequired ? "当前 CLI 版本过旧且无法提供 ACP，请先在上方主卡片完成升级，暂不能发起登录。" : rtDeprecated ? "旧版 RT 导入已停用，旧配置与旧对话保留；请使用官方 Google 登录。" : "多账号档案未启用，可使用上方 Antigravity 主卡片官方登录。"}</p>
 						</div>
 					)
 				) : (
