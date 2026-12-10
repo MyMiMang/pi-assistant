@@ -98,6 +98,7 @@ export interface CliBackend<L extends CliLive> {
 	label: string;
 	/** 重开会话的输入字符预算；当前用户输入始终完整保留。 */
 	freshInputMaxChars?: number;
+	separateSystemPrompt?: boolean;
 	accountScope?(): string | null;
 	/** 原生渠道同轮工具回填前也核对工作区等指纹；既有渠道保持原行为。 */
 	checkContinuationComposite?: boolean;
@@ -495,7 +496,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		try { backend.dispose?.(); } finally { store.close?.(); }
 	}
 
-	return { streamSimple, predictFrame, disposeAll, liveCount: () => live.size, store };
+	return { streamSimple, predictFrame, separateSystemPrompt: backend.separateSystemPrompt, disposeAll, liveCount: () => live.size, store };
 }
 
 /** 发给命令行工具的请求内容（`onPayload` 可看可换） */

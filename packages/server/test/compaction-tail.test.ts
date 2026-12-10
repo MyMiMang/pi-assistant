@@ -8,6 +8,9 @@ import { extractFileOps, planCompactionSlice, verifyCompactedContextFit } from "
 import { estimateMessageTokens } from "../src/pi-adapter/budget-meter.ts";
 import { channelCapacity } from "../src/pi-adapter/channel-capabilities.ts";
 import { admitTurn } from "../src/pi-adapter/preflight-admission.ts";
+import { PiModels } from "../src/pi-adapter/models-registry.ts";
+import { registerCliProvider } from "../src/pi-adapter/cli-models/provider.ts";
+import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
 type Message = ProjectedSessionEntry["messages"][number];
 const entry = (id: string, message: Message): ProjectedSessionEntry => ({ sourceEntry: { type:"message", id, parentId:null, timestamp:"2026-11-30T00:00:00Z", message }, messages:[message] });
@@ -26,6 +29,33 @@ test("AGY 60K：原尾部放不下则移动完整旧消息，新输入不允许�
  assert.equal(plan?.firstKeptEntryId,"last"); assert.deepEqual(plan?.moved,entries[0].messages); assert.deepEqual(plan?.tail,entries[1].messages);
  const impossible = [entry("one",user("x".repeat(80_000))), entry("reply",assistant([{type:"text",text:"收到"}]))];
  assert.equal(planCompactionSlice(impossible,"one",fit),undefined);
+});
+
+test("同 provider/API 不同注册实例：只有独立传系统提示的实例不把它计入字符限额", async () => {
+ const register = async (separateSystemPrompt?: boolean, baseUrl = "antigravity://local") => {
+  const models = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
+  await registerCliProvider(models, { id: "antigravity", name: "fixture", api: "antigravity-cli", baseUrl,
+   streamSimple: () => { throw new Error("仅验证预算，不启动"); }, separateSystemPrompt,
+   models: [{ id: "fixture", name: "fixture", reasoning: false, image: true, contextWindow: 200_000, maxTokens: 4096 }] });
+  const model = models.getModel("antigravity", "fixture");
+  assert.ok(model);
+  return model;
+ };
+ const legacy = await register(true), acp = await register(false, legacy.baseUrl);
+ const repeated = await register(true, legacy.baseUrl);
+ const unknown = await register(undefined, legacy.baseUrl);
+ const remote = await register(true, "https://example.invalid/#separate-system-prompt");
+ assert.equal(repeated.baseUrl, legacy.baseUrl);
+ assert.equal(acp.baseUrl, "antigravity://local");
+ assert.equal(unknown.baseUrl, acp.baseUrl);
+ const fit = (model: Model<string>, chars: number) => verifyCompactedContextFit(model, "摘要", [user("x".repeat(chars))], "规".repeat(2000), []);
+ assert.equal(fit(acp, 55_000), true);
+ assert.equal(fit(acp, 57_000), false);
+ assert.equal(fit(legacy, 57_000), true);
+ assert.equal(fit(repeated, 57_000), true);
+ assert.equal(fit(unknown, 57_000), false);
+ assert.equal(fit(remote, 57_000), false);
+ assert.equal(fit({ ...agy, baseUrl: "antigravity://unknown" }, 57_000), false, "未知接线保持保守");
 });
 
 test("切点不得落在工具调用和迟到的结果之间", () => {

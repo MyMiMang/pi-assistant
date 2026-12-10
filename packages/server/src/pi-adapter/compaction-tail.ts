@@ -4,7 +4,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { channelCapacity } from "./channel-capabilities.ts";
 import { estimatedPayloadTokens } from "./compaction-budget.ts";
 import { AGY_IMAGE_HINT, blocksToPlainText, renderFreshInput } from "./cli-models/convert.ts";
-import { splitTurnMemory, withTurnMemory } from "./cli-models/context-input.ts";
+import { hasSeparateSystemPrompt, splitTurnMemory, withTurnMemory } from "./cli-models/context-input.ts";
 
 type Message = ProjectedSessionEntry["messages"][number];
 export function verifyCompactedContextFit(model: Model<string>, summary: string, tail: Message[], systemPrompt: string, tools: unknown) {
@@ -15,7 +15,7 @@ export function verifyCompactedContextFit(model: Model<string>, summary: string,
 	if (Number.isFinite(charBudget)) {
 		const { systemPrompt: basePrompt, memory } = splitTurnMemory(systemPrompt);
 		const blocks = renderFreshInput(convertToLlm([summaryMessage, ...tail]));
-		return blocksToPlainText(withTurnMemory(blocks, memory), AGY_IMAGE_HINT).length + (basePrompt?.length ?? 0) + 2048 <= charBudget;
+		return blocksToPlainText(withTurnMemory(blocks, memory), AGY_IMAGE_HINT).length + (hasSeparateSystemPrompt(model) ? 0 : basePrompt?.length ?? 0) + 2048 <= charBudget;
 	}
 	return true;
 }

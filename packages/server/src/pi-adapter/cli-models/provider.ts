@@ -3,7 +3,7 @@
  * 渠道不需要密钥：给个占位让 Pi 把渠道算作可用，登录状态由设置卡片的检测负责；用量 cost 一律 0（订阅不显示钱）。
  */
 import type { PiModels } from "../index.ts";
-import { registerCliFramePredictor, type CliFramePredictor } from "./context-input.ts";
+import { cliWireBaseUrl, registerCliFramePredictor, type CliFramePredictor } from "./context-input.ts";
 import { modelDb } from "../../model-db.ts";
 import { matchingModels, resolveLimits, type DbEntry } from "../model-limits.ts";
 
@@ -33,6 +33,7 @@ export interface CliProviderSpec {
 	baseUrl: string;
 	streamSimple: (...args: never[]) => unknown;
 	predictFrame?: CliFramePredictor;
+	separateSystemPrompt?: boolean;
 	models: CliModelSpec[];
 }
 
@@ -46,19 +47,20 @@ export function cliModelLimits(model: CliModelSpec, catalog: DbEntry[]): Pick<Cl
 
 /** 把一个本机命令行渠道（含它的 streamSimple 和模型）注册进 Pi；再调一次就是刷新模型列表。 */
 export async function registerCliProvider(models: PiModels, spec: CliProviderSpec): Promise<void> {
+	const baseUrl = cliWireBaseUrl(spec.baseUrl, spec.separateSystemPrompt);
 	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 	// 刷新 / 多渠道注册时不把 CLI 的旧预算当成目录事实，Pi 内置目录在 models.dev 前面。
 	const catalog = [...models.listModels().filter((m) => m.provider !== spec.id && !CLI_PROVIDER_IDS.includes(m.provider)), ...modelDb()];
 	models.registerProvider(spec.id, {
 		name: spec.name,
-		baseUrl: spec.baseUrl,
+		baseUrl,
 		api: spec.api,
 		streamSimple: spec.streamSimple,
 		models: spec.models.map((m) => ({
 			id: m.id,
 			name: m.name,
 			api: spec.api,
-			baseUrl: spec.baseUrl,
+			baseUrl,
 			reasoning: m.reasoning,
 			...(m.reasoning && m.thinkingLevelMap ? { thinkingLevelMap: m.thinkingLevelMap } : {}),
 			input: m.image ? ["text", "image"] : ["text"],

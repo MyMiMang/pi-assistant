@@ -103,6 +103,18 @@ export interface CliFramePrediction {
 	frame: unknown;
 }
 export type CliFramePredictor = (model: Model<Api>, context: TranscriptContext, options?: CliFrameOptions) => CliFramePrediction | undefined;
+// The SDK clones model metadata. Carry the registered wire mode in the local
+// channel URI (not a network endpoint), rather than keying by model identity/API.
+const agyLocalUrl = "antigravity://local";
+const separatePromptFragment = "#separate-system-prompt";
+const agySeparatePromptUrl = agyLocalUrl + separatePromptFragment;
+export function cliWireBaseUrl(url: string, separate?: boolean): string {
+	let base = url;
+	while (base.endsWith(separatePromptFragment)) base = base.slice(0, -separatePromptFragment.length);
+	if (base !== agyLocalUrl) return url;
+	return separate === true ? agySeparatePromptUrl : agyLocalUrl;
+}
+export const hasSeparateSystemPrompt = (model: Model<Api>) => model.baseUrl === agySeparatePromptUrl;
 const framePredictors = new Map<Api, CliFramePredictor>();
 
 export function registerCliFramePredictor(api: Api, predictor: CliFramePredictor): () => void {

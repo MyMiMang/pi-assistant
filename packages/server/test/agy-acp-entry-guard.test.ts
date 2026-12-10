@@ -10,10 +10,10 @@ test("AGY 无工具单次总结仍过门禁且不注入原生工具提示", asyn
 		args: () => ["acp"], bridgeBaseUrl: () => "http://127.0.0.1:9", accountScope: () => "legacy",
 		launchEnv: async () => { gates++; if (blocked) throw Error("proxy blocked"); return {}; },
 		models: [], notFound: "missing", freshInputMaxChars: 60000 });
-	const run = async (key?: string, tools = false) => {
-		const context = normalizeContext({ systemPrompt: "summary-only-marker", messages: [{ role: "user", content: "summarize", timestamp: 1 }],
+	const run = async (key?: string, tools = false, systemPrompt = "summary-only-marker") => {
+		const context = normalizeContext({ systemPrompt, messages: [{ role: "user", content: "summarize", timestamp: 1 }],
 			tools: tools ? [{ name: "read", description: "read", parameters: { type: "object", properties: {} } }] : [] });
-		const stream = candidate.channel.streamSimple({ id: "test", provider: "summary", api: "summary", input: ["text"] } as never, context, { sessionId: key });
+		const stream = candidate.channel.streamSimple({ id: "test", provider: "summary", api: "summary", input: ["text"] } as never, context, { sessionId: key, ...({ piaContextSummary: true } as object) });
 		for await (const _ of stream) {}
 		return stream.result();
 	};
@@ -28,6 +28,10 @@ test("AGY 无工具单次总结仍过门禁且不注入原生工具提示", asyn
 		assert.equal(rejected.stopReason, "error");
 		assert.match(rejected.errorMessage ?? "", /缺少原生会话上下文/);
 		assert.equal(gates, 1);
+		const oversized = await run(undefined, false, "x".repeat(60_000));
+		assert.equal(oversized.stopReason, "error");
+		assert.match(oversized.errorMessage ?? "", /容量|过长|超出/);
+		assert.equal(gates, 1, "ACP 拼入系统提示后超限，未进入启动门禁");
 		blocked = true;
 		assert.match((await run()).errorMessage ?? "", /proxy blocked/);
 		assert.equal(gates, 2);

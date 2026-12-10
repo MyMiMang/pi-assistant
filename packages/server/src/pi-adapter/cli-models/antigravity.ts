@@ -118,6 +118,7 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
 		label: "Antigravity",
 		// agy 1.5.4 实测约 7.5 万字符截断；留余量，升级 agy 后复核。
 		freshInputMaxChars: AGY_INPUT_MAX_CHARS,
+		separateSystemPrompt: true,
 		composite: toolsPromptComposite,
 		accountScope,
 		isResumeFailure: (message) => RESUME_FAILED.test(message),
@@ -311,6 +312,7 @@ export async function registerAntigravityModels(models: PiModels, channel: Antig
 		baseUrl: "antigravity://local",
 		streamSimple: channel.streamSimple as never,
 		predictFrame: channel.predictFrame,
+		separateSystemPrompt: channel.separateSystemPrompt,
 		models: families.map((f) => ({
 			id: f.id,
 			name: `Antigravity · ${f.name}`,
