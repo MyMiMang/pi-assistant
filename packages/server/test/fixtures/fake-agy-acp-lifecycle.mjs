@@ -109,7 +109,9 @@ async function handle(msg) {
 			return respond(id, {});
 		}
 		case "session/resume":
-			return respond(id, {});
+			// ACP 语义：resume 要认下会话号并在后续 update 里带上它（空号会被上层判为找不到会话）
+			sessionId = params?.sessionId ?? sessionId;
+			return respond(id, { sessionId });
 		case "session/prompt": {
 			const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
 			const text = blocks.filter((b) => b?.type === "text").map((b) => b.text).join("\n");

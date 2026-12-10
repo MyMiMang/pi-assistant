@@ -107,6 +107,8 @@ export interface CliBackend<L extends CliLive> {
 	isResumeFailure(message: string): boolean;
 	/** 运行结束后的清理（可选）：`oneShot` 的运行也会走到这里 */
 	release?(live: L, oneShot: boolean): void;
+	/** 本轮是不是「主动让位」（切号停机、宿主换代）：是则保留对照表，下一轮还能按同一档案续用。默认不保留。 */
+	keepHandle?(live: L): boolean;
 	/** 服务关闭 */
 	dispose?(): void;
 }
@@ -167,13 +169,13 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			const item = await l.queue.next();
 			if (l.modelSelection?.aborted) {
 				if (!l.dead) { backend.abort(l); finish(l); }
-				if (l.key) store.delete(l.key, l.accountScope);
+				if (l.key && backend.keepHandle?.(l) !== true) store.delete(l.key, l.accountScope);
 				b.fail("aborted", "模型已切换，旧轮次已停止。");
 				return;
 			}
 			if (item.type === "aborted") {
 				if (!l.dead) finish(l);
-				if (l.key) store.delete(l.key, l.accountScope);
+				if (l.key && backend.keepHandle?.(l) !== true) store.delete(l.key, l.accountScope);
 				b.fail("aborted", "已停止");
 				return;
 			}
@@ -229,7 +231,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						return;
 					case "fail":
 						finish(l);
-						if (l.key && (b.message.content.length || s.resumeFailed || s.reason === "aborted")) store.delete(l.key, l.accountScope);
+						if (l.key && (b.message.content.length || s.resumeFailed || (s.reason === "aborted" && backend.keepHandle?.(l) !== true))) store.delete(l.key, l.accountScope);
 						if (s.resumeFailed && ctx.canRetryFresh && !b.message.content.length) return "retry-fresh";
 						if (s.fallbackUsage) b.useFallbackUsage(s.fallbackUsage);
 						if (s.remainderUsage) b.addUsage(s.remainderUsage);

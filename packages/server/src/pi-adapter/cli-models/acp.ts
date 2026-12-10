@@ -104,10 +104,12 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	const scopes = new Map<AcpProcess, string | null>();
 	/** 同一进程的退出只上报一次：新起与续用两条路径都要能结清，但不能重复结清 */
 	const exitReported = new WeakSet<object>();
-	const reportExit = (proc: AcpProcess, key: string | undefined, exit: { code: number | null; signal: string | null; aborted: boolean }) => {
+	/** 因切号被主动停掉的进程：这一轮的对照表要留着，下一轮按同一档案 session/load 续用 */
+	const suspended = new WeakSet<AcpProcess>();
+	const reportExit = (proc: AcpProcess, key: string | undefined, exit: { code: number | null; signal: string | null; aborted: boolean }, scope = scopes.get(proc) ?? null) => {
 		if (exitReported.has(proc)) return;
 		exitReported.add(proc);
-		deps.processHooks?.exited?.({ ...info(proc, key), exit });
+		deps.processHooks?.exited?.({ ...info(proc, key), scope, exit });
 	};
 	const info = (proc: AcpProcess, key: string | undefined): AcpProcessInfo => ({ scope: scopes.get(proc) ?? null, key, pid: proc.pid, sessionId: proc.sessionId });
 	const native = cfg.mode === "native";
@@ -124,8 +126,14 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 		accountScope: deps.accountScope,
 		async stopAccount(keepScope?: string | null): Promise<number> {
 			const keep = keepScope === undefined ? (deps.accountScope?.() ?? null) : keepScope;
-			return pool.stopWhere((p) => (scopes.get(p) ?? null) !== keep);
+			return pool.stopWhere((p) => {
+				const stale = (scopes.get(p) ?? null) !== keep;
+				if (stale) suspended.add(p);
+				return stale;
+			});
 		},
+		// 切号停机不算失败：保留（Pi 会话，账号档案）对照表，切回这一档案时原样 session/load 续用
+		keepHandle: (l) => suspended.has((l as AcpLive).proc),
 		checkContinuationComposite: native,
 		// 不含模型：会话级配置；native 另含工作区、命令路径（安装版本）及隔离策略。
 		composite: (model, tools, systemPrompt, key) => toolsPromptComposite(native ? JSON.stringify([model, "native", nativeContext(key).workspace, deps.command?.(), cfg.sessionPolicy ?? ""]) : model, tools, systemPrompt),
@@ -147,12 +155,20 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			};
 			check();
 			let initialInput = req.input;
-			let proc = await pool.take(req.key, req.composite, (p) => !!req.resumeSessionId && p.sessionId === req.resumeSessionId);
+			// 账号档案在启动开始那一刻冻结：await 期间切号不得把新档案绑定到旧进程上
+			const launchScope = deps.accountScope?.() ?? null;
+			const scopeChanged = () => (deps.accountScope?.() ?? null) !== launchScope;
+			let proc = await pool.take(req.key, req.composite, (p) => (scopes.get(p) ?? null) === launchScope && !!req.resumeSessionId && p.sessionId === req.resumeSessionId);
+			if (proc && scopeChanged()) {
+				proc.shutdown();
+				throw new Error(`${label} 的账号在续用过程中已切换，本次启动已取消`);
+			}
 			try { check(); } catch (error) { proc?.abort(); throw error; }
 			if (!proc) {
 				const dir = join(deps.dataDir, "cli-models");
 				// 本次启动的环境（含代理门禁结果）一次性取好；拒绝就抛错，不降级直连
 				const extra = (await deps.launchEnv?.(req)) ?? null;
+				if (scopeChanged()) throw new Error(`${label} 的账号在启动过程中已切换，本次启动已取消`);
 				const fresh = new AcpProcess({
 					profile: { ...cfg.profile, ...(native ? { mode: "native" as const } : {}), args: dir => [...(deps.commandArgs?.() ?? []), ...cfg.profile.args(dir)] },
 					requestPermission: context ? (params) => context.requestPermission(params) : undefined,
@@ -174,12 +190,14 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					bridge: deps.bridge ?? toolBridge,
 				});
 				fresh.start();
-				scopes.set(fresh, deps.accountScope?.() ?? null);
+				scopes.set(fresh, launchScope);
 				deps.processHooks?.started?.(info(fresh, req.key));
 				const started = fresh;
 				void fresh.done.then((exit) => {
+					// 先取启动时的档案，再出表：idle exit 也要带着启动档案上报
+					const doneScope = scopes.get(started) ?? launchScope;
 					scopes.delete(started);
-					reportExit(started, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted });
+					reportExit(started, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted }, doneScope);
 				});
 				if (context) {
 					const off = context.onPause(() => { context.cancelPending?.(); fresh.abort(); });
@@ -195,7 +213,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 				proc = fresh;
 			}
 			const queue = new EventQueue<Item | { type: "aborted" }>();
-			const l: AcpLive = { key: req.key, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, thinking: false, cleanEnd: false, cancelPending: context ? () => context.cancelPending?.() : undefined };
+			const l: AcpLive = { key: req.key, accountScope: launchScope ?? undefined, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, thinking: false, cleanEnd: false, cancelPending: context ? () => context.cancelPending?.() : undefined };
 			l.offs.push(
 				proc.attach({
 					onItem: (i) => queue.push(i),

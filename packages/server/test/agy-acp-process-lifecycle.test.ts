@@ -102,6 +102,10 @@ interface Started {
 	nextResult(): Promise<AcpItem & { type: "result" }>;
 	/** 若启动时 holdTool：放行被扣住的那次工具调用，让这一轮 prompt 得以结束 */
 	releaseTool(): void;
+	/** 清空这一轮累积的正文，用于断言「这一轮收到了非空正文」 */
+	resetText(): void;
+	/** 读这一轮累积的正文 */
+	text(): string;
 	tracePath: string;
 	traceLines(): string[];
 }
@@ -128,7 +132,10 @@ async function startProcess(r: Rig, opts: { sessionId?: string; toolCall?: boole
 	const resolveHeld = () => {
 		for (const key of heldTools.splice(0)) proc.resolveTool(key, { content: [{ type: "text", text: "probe-ok" }] });
 	};
+	let turnText = "";
 	const onItem = (item: AcpItem) => {
+		// 正文以 text_delta 事件下发（result.text 由渠道层拼装，裸进程测试里为空）
+		if (item.type === "text_delta") turnText += item.text;
 		if (item.type === "tool_call") {
 			r.hostCalls.push(item.name);
 			// holdTool：宿主先扣住这次工具调用的回包，用来把这一轮稳定保持在 prompt 受理段
@@ -166,6 +173,8 @@ async function startProcess(r: Rig, opts: { sessionId?: string; toolCall?: boole
 		exited,
 		tracePath,
 		releaseTool: resolveHeld,
+		resetText: () => { turnText = ""; },
+		text: () => turnText,
 		traceLines: () => (existsSync(tracePath) ? readFileSync(tracePath, "utf8").trim().split("\n").filter(Boolean) : []),
 		nextResult: () =>
 			new Promise((resolve, reject) => {
@@ -179,10 +188,13 @@ async function startProcess(r: Rig, opts: { sessionId?: string; toolCall?: boole
 }
 
 /** 发一轮 prompt 并等结果事件（不盲等）。 */
-async function prompt(s: Started, text: string): Promise<void> {
+async function prompt(s: Started, text: string): Promise<string> {
 	const result = s.nextResult();
+	s.resetText();
 	assert.equal(s.proc.sendPrompt([{ type: "text", text }], "fake-model", undefined), true, "prompt 必须被受理");
-	assert.equal((await result).type, "result");
+	const item = await result;
+	assert.equal(item.type, "result");
+	return s.text();
 }
 
 function pidAlive(pid: number): boolean {
@@ -235,14 +247,14 @@ test("同会话同档案连续两轮：同一个子进程、不重开会话", as
 
 	// 第一轮：宿主开轮 → 进入受理段 → 发 prompt → 轮次结束（宿主结清轮次登记，进程保留）
 	assert.equal(r.adapter.beginPrompt(first.start.token), true);
-	await prompt(first, "第一轮");
+	assert.ok((await prompt(first, "第一轮")).length > 0, "第一轮必须拿到非空正文");
 	r.adapter.endTurn(first.start.token);
 
 	// 第二轮：同会话同档案再开一轮，必须复用同一个进程身份（合法续用，不是重启）
 	const second = await r.adapter.startTurn();
 	assert.equal(second.process.processId, first.start.process.processId, "同档案续用必须沿用同一进程身份");
 	assert.equal(r.adapter.beginPrompt(second.token), true);
-	await prompt(first, "第二轮");
+	assert.ok((await prompt(first, "第二轮")).length > 0, "第二轮必须拿到非空正文");
 	r.adapter.endTurn(second.token);
 
 	assert.equal(first.proc.pid, pid, "第二轮必须复用同一个子进程（PID 不变）");
@@ -281,6 +293,11 @@ test("子进程意外退出：新 PID 启动并 load 原档案的原会话", asy
 	assert.notEqual(revived.proc.pid, pid, "重起必须是新 PID");
 	assert.equal(revived.proc.sessionId, sessionId, "必须用回原会话 id");
 	assert.equal(revived.start.profile.home, first.start.profile.home, "必须还是原账号档案的目录");
+	// 断线恢复：load 之后这一轮要真的拿到非空正文（不是空回复也算通过）
+	assert.equal(r.adapter.beginPrompt(revived.start.token), true);
+	const revivedText = await prompt(revived, "断线之后的第一轮");
+	r.adapter.endTurn(revived.start.token);
+	assert.ok(revivedText.length > 0, "断线恢复后必须拿到非空正文");
 	const lines = revived.traceLines().map((line) => line.split(" "));
 	assert.ok(
 		lines.some((parts) => parts[1] === "session/load" && parts[2] === sessionId),

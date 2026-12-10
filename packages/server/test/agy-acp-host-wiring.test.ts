@@ -122,10 +122,15 @@ function rig(opts: { mode?: string; reply?: string } = {}) {
 	const context = (messages: Message[]) => normalizeContext({ messages: [TOOLS_MSG, ...messages], systemPrompt: "测试规则" });
 	const run = async (messages: Message[], sessionId = "conv-1") => {
 		const stream = channel.streamSimple(MODEL, context(messages), { sessionId } as never);
-		for await (const _ of stream) {
-			/* 收到即消费，避免背压 */
+		try {
+			for await (const _ of stream) {
+				/* 收到即消费，避免背压 */
+			}
+			return await stream.result();
+		} catch (error) {
+			console.error("[run-error]", (error as Error).message);
+			throw error;
 		}
-		return await stream.result();
 	};
 	const trace = () => readTrace(traceFile);
 	return { channel, run, trace, state, dir, exits };
@@ -165,15 +170,16 @@ test("反重力 → Codex → 反重力：同一 Pi 聊天续用官方会话，�
 	const lastPrompt = t.filter((x) => x.method === "prompt").at(-1)!;
 	assert.ok(lastPrompt.text?.includes("切回来的第二问"), "恢复后带上新消息");
 	assert.ok(!lastPrompt.text?.includes("第一问"), "恢复后不重发历史原文");
-	assert.ok(!lastPrompt.text?.includes("第一问"), "不重发历史原文");
 });
 
-test("同一聊天 A → B：B 用 Pi 转录新建会话、不加载 A 的会话、历史工具结果不重放（切回 A 见缺口 #3）", async () => {
+test("同一聊天 A → B → A：B 用 Pi 转录新建会话，切回 A 恢复原会话只补 B 段", async () => {
 	const r = rig({ reply: "A 的回答" });
 	const u1: Message = { role: "user", content: [{ type: "text", text: "A 账号下的第一问" }], timestamp: 1 };
 	const a1 = await r.run([u1]);
 	const pidA = r.trace().find((x) => x.method === "session/new")!.pid;
-	const sidA = r.trace().find((x) => x.method === "session/new")!.sid!;
+	// trace 只记请求里的参数：session/new 的会话号在响应里，取 A 自己那轮 prompt 带上的真实会话号
+	const sidA = r.trace().find((x) => x.method === "prompt")!.sid!;
+	assert.ok(sidA, "A 的会话号非空");
 
 	// 切号：宿主先停旧进程（真实终止 + 等退出），再让新档案启用
 	const stopped = await r.channel.stopAccount("profile-B");
@@ -202,19 +208,28 @@ test("同一聊天 A → B：B 用 Pi 转录新建会话、不加载 A 的会话
 	assert.equal(bPrompt.images, 1, "附件原样带给 B");
 	// 假程序的会话号每个进程都从 fake-1 起，不能靠字符串区分；按进程证据断言：B 的进程里没有任何 session/load
 	assert.equal(t.filter((x) => x.pid === bNew.pid && x.method === "session/load").length, 0, "B 不加载 A 的官方会话");
-	assert.notEqual(bNew.sid, undefined, "B 新建了自己的官方会话");
+	const sidB = t.filter((x) => x.method === "prompt").at(-1)!.sid!;
+	assert.ok(sidB, "B 的会话号非空");
+	assert.notEqual(sidB, sidA, "B 的官方会话与 A 不同");
 
-	// 切回 A（缺口 #3，见 manual/agy-acp-known-gaps.md）：旧进程被按身份停掉后，
-	// 宿主尚未按档案保留官方会话 ID，第三轮切回 A 时既没有 session/load、也没有 prompt，回复为空。
-	// 这里如实记录，不伪造通过：断言"确实没发出 prompt"，并确认没有把 B 的会话带给 A。
+	// 切回 A：进程已按身份停掉，但（Pi 会话, 档案）对照表保留 → 用 session/load 回 A 自己的官方会话，只补 B 段
 	r.state.scope = "profile-A";
-	r.state.reply = "A 的回答";
+	r.state.reply = "A 的第三次回答";
 	const beforeBack = r.trace().length;
 	const back = await r.run([...history, b1, { role: "user", content: [{ type: "text", text: "A 回来了" }], timestamp: 4 }]);
 	const backTrace = r.trace().slice(beforeBack);
-	assert.equal(backTrace.filter((x) => x.method === "prompt").length, 0, "缺口：切回原档案本轮没有发出 prompt");
-	assert.equal(backTrace.filter((x) => x.method === "session/load").length, 0, "没有加载任何旧会话");
-	assert.ok(typeof text(back as never) === "string");
+	assert.equal(text(back as never), "A 的第三次回答", "切回 A 必须真的拿到新正文");
+	assert.equal(backTrace.filter((x) => x.method === "session/new").length, 0, "切回不新建会话");
+	// 优先 session/resume；不支持 resume 才 session/load —— 两者都算「回到 A 自己的官方会话」
+	const backResumes = backTrace.filter((x) => x.method === "session/load" || x.method === "session/resume");
+	assert.equal(backResumes.length, 1, "切回 A 恢复原会话（load 或 resume 一次）");
+	assert.equal(backResumes[0]!.sid, sidA, "恢复的是 A 自己的官方会话 ID");
+	const backPrompts = backTrace.filter((x) => x.method === "prompt");
+	assert.equal(backPrompts.length, 1, "恢复后照常发 prompt");
+	assert.ok(backPrompts[0]!.text?.includes("A 回来了"), "带上本轮新消息");
+	assert.ok(backPrompts[0]!.text?.includes("B 看到的这一问"), "补发 B 那一段");
+	assert.ok(!backPrompts[0]!.text?.includes("A 账号下的第一问"), "不重发 A 已看过的历史");
+	assert.ok(!backTrace.some((x) => x.method.includes("tool") || x.method === "mcp/call"), "切回不重放历史工具");
 });
 
 test("网络故障与官方明确认证拒绝分开；子进程退出按身份结清后同档案重连走 load", async () => {
