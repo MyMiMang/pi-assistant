@@ -43,6 +43,22 @@ export class ProcessPool<P extends PooledProc> {
 		void proc.done.then(() => this.map.get(key) === entry && this.map.delete(key));
 	}
 
+	/**
+	 * 按条件中止并等它们退出（切号前先停旧进程用）：只动匹配且不是 `keep` 的进程。
+	 * 返回被停掉的进程数，便于调用方核对「旧账号进程真的没了」。
+	 */
+	async stopWhere(match: (p: P) => boolean, keep?: P): Promise<number> {
+		const victims: P[] = [];
+		for (const [key, entry] of this.map) {
+			if (entry.proc === keep || !match(entry.proc)) continue;
+			this.map.delete(key);
+			victims.push(entry.proc);
+		}
+		for (const p of victims) p.shutdown();
+		await Promise.all(victims.map((p) => p.done.catch(() => undefined)));
+		return victims.length;
+	}
+
 	/** 服务关闭：中止全部 */
 	disposeAll(): void {
 		for (const p of this.map.values()) p.proc.abort();

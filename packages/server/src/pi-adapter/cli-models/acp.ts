@@ -40,9 +40,28 @@ export interface AcpChannelConfig {
 	resumeFailed: RegExp;
 }
 
+export interface AcpProcessInfo {
+	/** 账号档案（切号渠道用它隔离会话映射与进程池） */
+	scope: string | null;
+	/** Pi 会话键 */
+	key: string | undefined;
+	pid: number | undefined;
+	sessionId: string | undefined;
+	exit?: { code?: number | null; signal?: string | null; aborted?: boolean };
+}
+
 export interface AcpDeps {
 	/** 数据目录 */
 	dataDir: string;
+	/** 账号档案：会话映射与进程池按它隔离；不给 = 沿用现状 */
+	accountScope?: () => string | null;
+	/** 每次启动前取本次环境（含代理门禁）；抛错即拒绝启动，返回 null = 不带额外环境 */
+	launchEnv?: (req: LaunchRequest) => Promise<NodeJS.ProcessEnv | null>;
+	/** 进程身份生命周期：宿主据 scope + key + pid 结清，不按全局当前轮 */
+	processHooks?: {
+		started?: (info: AcpProcessInfo) => void;
+		exited?: (info: AcpProcessInfo) => void;
+	};
 	/** 工具桥地址的前缀，生产里是 `http://127.0.0.1:${config.port}` */
 	bridgeBaseUrl: () => string;
 	/** 命令行可执行文件；不给就自己找。测试用它换成假命令 */
@@ -73,9 +92,24 @@ interface AcpLive extends CliLive {
 	cancelPending?: () => void;
 }
 
-function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
+type AcpBackend = CliBackend<AcpLive> & {
+	/** 停掉其他账号档案的常驻进程（切号前先停旧进程）；返回停掉的个数 */
+	stopAccount?: (keepScope?: string | null) => Promise<number>;
+};
+
+function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	const label = cfg.profile.label;
 	const pool = new ProcessPool<AcpProcess>();
+	// 进程 → 启动时的账号档案（不按“当前”账号判定，避免切号后误认）
+	const scopes = new Map<AcpProcess, string | null>();
+	/** 同一进程的退出只上报一次：新起与续用两条路径都要能结清，但不能重复结清 */
+	const exitReported = new WeakSet<object>();
+	const reportExit = (proc: AcpProcess, key: string | undefined, exit: { code: number | null; signal: string | null; aborted: boolean }) => {
+		if (exitReported.has(proc)) return;
+		exitReported.add(proc);
+		deps.processHooks?.exited?.({ ...info(proc, key), exit });
+	};
+	const info = (proc: AcpProcess, key: string | undefined): AcpProcessInfo => ({ scope: scopes.get(proc) ?? null, key, pid: proc.pid, sessionId: proc.sessionId });
 	const native = cfg.mode === "native";
 	const nativeContext = (key: string | undefined) => {
 		const context = getNativeSessionContext(key);
@@ -87,6 +121,11 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 
 	return {
 		label,
+		accountScope: deps.accountScope,
+		async stopAccount(keepScope?: string | null): Promise<number> {
+			const keep = keepScope === undefined ? (deps.accountScope?.() ?? null) : keepScope;
+			return pool.stopWhere((p) => (scopes.get(p) ?? null) !== keep);
+		},
 		checkContinuationComposite: native,
 		// 不含模型：会话级配置；native 另含工作区、命令路径（安装版本）及隔离策略。
 		composite: (model, tools, systemPrompt, key) => toolsPromptComposite(native ? JSON.stringify([model, "native", nativeContext(key).workspace, deps.command?.(), cfg.sessionPolicy ?? ""]) : model, tools, systemPrompt),
@@ -112,6 +151,8 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 			try { check(); } catch (error) { proc?.abort(); throw error; }
 			if (!proc) {
 				const dir = join(deps.dataDir, "cli-models");
+				// 本次启动的环境（含代理门禁结果）一次性取好；拒绝就抛错，不降级直连
+				const extra = (await deps.launchEnv?.(req)) ?? null;
 				const fresh = new AcpProcess({
 					profile: { ...cfg.profile, ...(native ? { mode: "native" as const } : {}), args: dir => [...(deps.commandArgs?.() ?? []), ...cfg.profile.args(dir)] },
 					requestPermission: context ? (params) => context.requestPermission(params) : undefined,
@@ -128,11 +169,18 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 					collectMs: deps.collectMs,
 					settleMs: deps.settleMs,
 					idleMs: deps.idleMs,
-					baseEnv: deps.baseEnv,
+					baseEnv: extra ? { ...deps.baseEnv, ...extra } : deps.baseEnv,
 					extraEnv: deps.extraEnv?.(),
 					bridge: deps.bridge ?? toolBridge,
 				});
 				fresh.start();
+				scopes.set(fresh, deps.accountScope?.() ?? null);
+				deps.processHooks?.started?.(info(fresh, req.key));
+				const started = fresh;
+				void fresh.done.then((exit) => {
+					scopes.delete(started);
+					reportExit(started, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted });
+				});
 				if (context) {
 					const off = context.onPause(() => { context.cancelPending?.(); fresh.abort(); });
 					void fresh.done.then(off);
@@ -152,6 +200,8 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 				proc.attach({
 					onItem: (i) => queue.push(i),
 					onExit: (exit) => {
+						// 续用/池里复用的进程也要按身份结清（新起的那条已由 done 上报，这里会去重）
+						reportExit(proc, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted });
 						queue.push({ type: "exit", exit });
 						req.forget(l);
 					},
@@ -209,5 +259,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): CliBackend<AcpLive> {
 
 /** 一个 ACP 渠道实例 = 一张进行中运行表 + 一个进程池 + 一张对照表 */
 export function createAcpChannel(cfg: AcpChannelConfig, deps: AcpDeps) {
-	return createCliChannel(acpBackend(cfg, deps), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: cfg.name, legacyJson: join(deps.dataDir, "cli-models", `${cfg.name}-sessions.json`) }));
+	const backend = acpBackend(cfg, deps);
+	const channel = createCliChannel(backend, deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: cfg.name, legacyJson: join(deps.dataDir, "cli-models", `${cfg.name}-sessions.json`) }));
+	return { ...channel, stopAccount: backend.stopAccount! };
 }

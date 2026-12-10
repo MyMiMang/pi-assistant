@@ -19,6 +19,10 @@ const value = (name) => {
 };
 const TRACE = value("--trace");
 const TOOL_CALL = flag("--tool-call");
+/** 测试可控的回包文案 / 故障模式（不改协议，只改这一轮的结果） */
+const REPLY = process.env.FAKE_ACP_REPLY ?? "ok";
+const MODE = process.env.FAKE_ACP_MODE ?? "";
+const LATE_MS = process.env.FAKE_ACP_LATE_MS ? Number(process.env.FAKE_ACP_LATE_MS) : 0;
 
 const trace = (method, sid) => {
 	if (!TRACE) return;
@@ -106,10 +110,24 @@ async function handle(msg) {
 		}
 		case "session/resume":
 			return respond(id, {});
-		case "session/prompt":
+		case "session/prompt": {
+			const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
+			const text = blocks.filter((b) => b?.type === "text").map((b) => b.text).join("\n");
+			const images = blocks.filter((b) => b?.type === "image").length;
+			// 记录本轮真正收到的文字与附件数，供测试断言「只补了增量」
+			trace(`prompt images=${images} text=${JSON.stringify(text)}`, sessionId);
+			if (MODE === "auth") return write({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required: please sign in" } });
+			if (MODE === "network") {
+				process.stderr.write("connect ECONNREFUSED 127.0.0.1:9 (network unreachable)\n");
+				process.exit(1);
+			}
 			if (TOOL_CALL) await callTool();
-			notify("session/update", { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } });
+			if (LATE_MS > 0) await new Promise((r) => setTimeout(r, LATE_MS));
+			trace("reply-sending", sessionId);
+			notify("session/update", { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: REPLY } } });
+			trace("reply-sent", sessionId);
 			return respond(id, { stopReason: "end_turn" });
+		}
 		case "session/cancel":
 		case "session/set_model":
 		case "session/set_config_option":
