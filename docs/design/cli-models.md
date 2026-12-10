@@ -183,6 +183,8 @@ claude -p --input-format stream-json --output-format stream-json --include-parti
 
 ## 5b. 第二期之二：Antigravity CLI（`agy`）当模型（已核实，2026-10-26，agy 1.4.7）
 
+> 以下为旧 stream-json 接入历史。2026-12-11 本地 main 的正式接线已迁移官方 ACP，旧入口不自动回退；登录、隔离、按档案续聊及额度策略以 [0042](../decisions/0042-antigravity-official-acp.md) 为准。历史真实 CLI 实测不代表新 ACP 已完成真实账号验收。
+
 **结论：能做到纯大脑（第一档），但比 Codex 难看：** 要靠「工作区里的自定义代理 + 工作区里的插件 MCP」两个**项目级**文件，不碰用户全局配置。缺点也多：整体启动慢（每次进程约 35 秒）、拿不到思考内容、插话只能排队、系统提示在会话开始时定死、本机 Gemini 模型因地区限制用不了（Claude 和 GPT-OSS 能用）。建议排在 Codex 之后做，或者先只做实验性支持。
 
 ### 5b.1 核实结果（脚本在 scratchpad 的 `cli-spike2/`：`agy-mcp.mjs` 假 MCP 服务、`agy-stream.mjs` 流式驱动）
