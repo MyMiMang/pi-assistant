@@ -14,6 +14,7 @@
  * （真实 HOME / 真实 TMPDIR），否则 Chrome 会拿合成家目录。`browserEnv(run)` 就是那层包装。
  */
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -88,7 +89,10 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
  * @returns {{ child: import("node:child_process").ChildProcess, logs: () => string, stop: () => Promise<void> }}
  */
 export function startTempServer({ root, port, run, extra = {}, log, baseEnv, entry = "packages/server/test/launch-memory.ts", ipc = false } = {}) {
-	const child = spawn(process.execPath, ["--import", "tsx", entry], {
+	const extraPreload = typeof extra?.PIA_TEST_PRELOAD === "string" ? extra.PIA_TEST_PRELOAD : undefined;
+	const preloads = [fileURLToPath(new URL("./no-terminal-guard.mjs", import.meta.url)), extraPreload].filter((item) => typeof item === "string");
+	const nodeArgs = ["--import", "tsx", ...preloads.flatMap((item) => ["--import", item]), entry];
+	const child = spawn(process.execPath, nodeArgs, {
 		cwd: root,
 		env: serverEnv(run, { PIA_PORT: String(port), ...extra }, baseEnv),
 		stdio: ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],

@@ -33,7 +33,11 @@
 | `src/cli-agents/agy-account-gate.ts` | 受管 agy 进程与账号切换共用的进程内互斥；忙碌状态只读核对独占代际，不获取租约；回滚核对失败后禁止启动 |
 | `e2e/agy-busy-status.mjs` | 真实回环 HTTP、合成登录验证 AGY 忙碌状态查询不探测，成功/失败/取消后恢复检测 |
 | `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 只读额度聚合（User-Agent 自动跟随本机已装/固定 Antigravity 版本，兼容 proto3 零值周期桶与忽略 epoch<=0 占位时间，官方统一 Gemini 分组不重复拆组）、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制；取得 project 后并行查询额度摘要与模型；显式刷新复用 vault 的隔离 CLI 探测 |
-| `src/cli-agents/agy-account-vault.ts` | 生产 Antigravity 多账号 RT 加密存储、受管 CLI 暂存验证与独立目录原子切换（支持切回原 Google 登录） |
+| `src/cli-agents/agy-account-vault.ts` | 官方档案登录控制器、切号及代理门禁内可取消后台校验；旧 RT 写入/切换生产禁用，保留测试兼容路径 |
+| `src/cli-agents/agy-acp-adapter.ts`、`agy-acp-errors.ts`、`agy-acp-session.ts` | ACP 适配、错误分类、会话身份与世代隔离 |
+| `src/cli-agents/agy-acp-candidate.ts`、`agy-acp-profile.ts` | 正式渠道与测试共用 ACP 装配、冻结启动票、独立档案目录及环境隔离 |
+| `src/cli-agents/agy-official-profile.ts`、`agy-official-store.ts`、`agy-login-hook.ts` | 官方协议登录判定、非敏感档案元数据与稳定目录、测试无头登录注入 |
+| `src/routes/agy-rt-import.ts`、`src/cli-agents/agy-quota.ts` | 官方登录/档案管理 HTTP 入口，旧 RT 操作 410；官方额度明确不可用，不调用内部接口 |
 | `src/cli-agents/agy-oauth-identity.ts` | Antigravity 私有凭据文件原子读写、JWT / Google UserInfo 身份读取与可选 OAuth 刷新校验 |
 | `src/cli-agents/agy-rt-import.ts`、`src/routes/agy-rt-import.ts` | Antigravity 本机账号管理：验证身份、添加与切换分离、暂存 CLI 验证和原子启用；没有受信适配器时不可用 |
 | `src/cli-agents/managed-env.ts` | 四家只借脑子渠道的私有环境，复用 native-env 强制覆盖 HOME / XDG；Antigravity 固定 AGY_CLI_DISABLE_AUTO_UPDATE=true |
@@ -497,6 +501,8 @@
 | `DeviceApproval.tsx` | 确认新设备配对 |
 
 ## `e2e/fixtures`
+
+`no-terminal-guard.mjs`：临时服务默认拒绝真实终端启动，登录测试须显式注入无头启动器。
 
 `channel-model-add.mjs`：已有渠道新增模型的临时服务、合成目录与回环测试夹具。`channel-model-add-directory-fetch.mjs`：仅测试使用，将指定网关请求限定到临时回环服务。
 

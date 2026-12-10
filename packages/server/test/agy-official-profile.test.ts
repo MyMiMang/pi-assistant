@@ -64,3 +64,27 @@ test("Pi 不读取、不复制官方凭据；元数据只含非敏感字段", as
 	assert.equal(statSync(tokenPath).mtimeMs, stamp, "Pi 不得改写官方凭据文件");
 	assert.deepEqual(listOfficialProfiles(dataDir).map(p => p.profileId), [id]);
 });
+
+test("官方切号后台校验：代理拒绝零探测，只有认证拒绝标失效", async () => {
+	const { createAgyAccountVault } = await import("../src/cli-agents/agy-account-vault.ts");
+	for (const mode of ["blocked", "auth", "network", "entitlement"]) {
+		const dataDir = dir(), id = "p_" + mode;
+		saveOfficialProfile(dataDir, { profileId: id, label: id, state: "ready", createdAt: 1, lastUsedAt: 1 });
+		let gates = 0, probes = 0, released = false;
+		const vault = createAgyAccountVault({ storage: () => null, dataDir: () => dataDir, command: () => process.execPath,
+			egress: async input => {
+				assert.equal(input.subject, id);
+				assert.equal(input.purpose, "cli");
+				if (++gates === 2 && mode === "blocked") { released = true; throw Error("proxy blocked"); }
+				return { enabled: true, env: { HTTPS_PROXY: "http://127.0.0.1:9" }, release: () => { if (gates === 2) released = true; } };
+			},
+			probeCli: async () => { probes++; throw Error(mode === "auth" ? "Authentication required" : mode === "network" ? "ECONNREFUSED" : "location is not supported"); },
+		});
+		await vault.mutate("switch-google", { subject: id }, new AbortController().signal);
+		for (let i = 0; i < 100 && !released; i++) await new Promise(resolve => setTimeout(resolve, 10));
+		await new Promise(resolve => setTimeout(resolve, 10));
+		assert.equal(gates, 2);
+		assert.equal(probes, mode === "blocked" ? 0 : 1);
+		assert.equal(listOfficialProfiles(dataDir)[0]?.state, mode === "auth" ? "invalid" : "ready");
+	}
+});

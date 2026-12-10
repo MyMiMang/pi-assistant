@@ -21,7 +21,16 @@ import { createAcpChannel } from "../src/pi-adapter/cli-models/acp.ts";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-agy-acp-lifecycle.mjs", import.meta.url));
 const dirs: string[] = [];
+// 渠道句柄统一收口：测试结束必须真的停掉子进程，否则残留句柄会让测试进程不退出。
+const channels: Array<{ disposeAll(): void }> = [];
 after(() => {
+	for (const c of channels) {
+		try {
+			c.disposeAll();
+		} catch {
+			/* 已停 */
+		}
+	}
 	for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
@@ -133,6 +142,7 @@ function rig(opts: { mode?: string; reply?: string } = {}) {
 		}
 	};
 	const trace = () => readTrace(traceFile);
+	channels.push(channel);
 	return { channel, run, trace, state, dir, exits };
 }
 
@@ -150,6 +160,7 @@ test("反重力 → Codex → 反重力：同一 Pi 聊天续用官方会话，�
 		{ profile: ACP_PROFILE(() => [FAKE, "--trace", join(r.dir, "codex.log")], join(r.dir, "codex-run")), name: "codex-acp", notFound: "x", resumeFailed: /$^/, errorStyle: { label: "Codex", loginCommand: "", notLoggedIn: /$^/ } },
 		{ dataDir: codexDir, command: () => process.execPath, commandArgs: () => [], extraEnv: () => ({ FAKE_ACP_REPLY: "C1 回答" }), bridgeBaseUrl: () => "http://127.0.0.1:9" },
 	);
+	channels.push(codex);
 	const cStream = codex.streamSimple(MODEL, normalizeContext({ messages: [u1, a1, { role: "user", content: [{ type: "text", text: "问 Codex" }], timestamp: 2 }], systemPrompt: "" }), { sessionId: "conv-1" } as never);
 	for await (const _ of cStream) {
 		/* 消费 */

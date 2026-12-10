@@ -24,6 +24,7 @@ import {
 } from "./agy-oauth-identity.ts";
 import { AgyRtError, type AgyAccount, type AgyAccountRow } from "./agy-rt-import.ts";
 import { terminalAuth } from "./terminal-auth.ts";
+import { agyLoginLaunch } from "./agy-login-hook.ts";
 import { classifyAgyFailure, failureCode } from "./agy-acp-errors.ts";
 import { classifyLoginFailure, createProfileId, listOfficialProfiles, nextProfileLabel, officialProfileDirs, probeOfficialLogin, removeOfficialProfile, saveOfficialProfile } from "./agy-official-profile.ts";
 import { agyAcpEnv } from "./agy-acp-profile.ts";
@@ -203,6 +204,7 @@ export function createAgyAccountVault({
 	let quotaRefreshing = 0;
 	/** 官方档案后台校验世代：新切号推进，旧校验结果一律作废。 */
 	let officialVerifyGen = 0;
+	let officialVerifyController: AbortController | null = null;
 	const defaultHome = () => managedCliHome(dataDir(), "antigravity");
 	const freshAccess = (file: ReturnType<typeof readAgyTokenFile>) => {
 		const value = file?.parsed;
@@ -215,6 +217,9 @@ export function createAgyAccountVault({
 	 */
 	let verifyController: AbortController | null = null;
 	function abortBackgroundVerify() {
+		officialVerifyController?.abort();
+		officialVerifyController = null;
+		officialVerifyGen++;
 		verifyController?.abort();
 		verifyController = null;
 	}
@@ -346,9 +351,9 @@ export function createAgyAccountVault({
 					const cmd = resolveCliCommand();
 					if (!cmd) throw new AgyRtError("import_unavailable");
 					await withEgress({ purpose: "login", proxyId: requestedProxy, signal: controller.signal }, async egress => {
-						const loginEnv = agyAcpEnv({ profile, baseEnv: process.env, egressEnv: egress.env });
+						const loginEnv = agyAcpEnv({ profile, baseEnv: process.env, egressEnv: egress.env, command: cmd });
 						if (loginCli) await loginCli(profile.home, controller.signal);
-						else await terminalAuth({ command: cmd, args: [...(commandArgs?.() ?? []), "acp", "--login"], env: loginEnv, root: profile.runsRoot, signal: controller.signal });
+						else await terminalAuth({ command: cmd, args: [...(commandArgs?.() ?? []), "acp", "--login"], env: loginEnv, root: profile.runsRoot, signal: controller.signal, launch: agyLoginLaunch() });
 						controller.signal.throwIfAborted();
 						// 只用官方 ACP 判定登录：不读令牌、不调 userinfo / 刷新接口。
 						const verdict = probeCli
@@ -368,7 +373,14 @@ export function createAgyAccountVault({
 						const label = verdict.email ?? nextProfileLabel(dataDir(), now);
 						saveOfficialProfile(dataDir(), { profileId, label, state: "ready", createdAt: now, lastUsedAt: now, ...(verdict.email ? { email: verdict.email } : {}) });
 						controller.signal.throwIfAborted();
-						onQuotaTargetChanged?.(profileId);
+						// 首次官方登录：当前没有「有效的官方档案」激活时自动激活并刷新模型列表，
+						// 否则用户点完登录、卡片还停在未登录。已有激活官方档案（加第二个号）不抢当前号。
+						const activeNow = activeAgyRtAccount();
+						const activeIsOfficial = !!activeNow && listOfficialProfiles(dataDir()).some(p => p.profileId === activeNow.subject);
+						if (!activeIsOfficial) {
+							setActiveAgyRtAccount({ subject: profileId, email: verdict.email ?? label, source: "google" } as AgyAccount);
+							onQuotaTargetChanged?.(profileId);
+						}
 						googleLogin = { state: "succeeded", email: label };
 						if (requestedProxy) onProxyBound?.(profileId, requestedProxy);
 					});
@@ -383,7 +395,10 @@ export function createAgyAccountVault({
 				} finally {
 					// 无论从哪一步退出都不留 running。
 					if (googleLogin?.state === "running") googleLogin = { state: controller.signal.aborted ? "cancelled" : "failed", code: "import_failed" };
-					if (googleLoginController === controller) googleLoginController = null;
+					if (googleLoginController === controller) {
+						googleLoginController = null;
+						if (googleLogin?.state === "succeeded") try { refreshInBackground?.(); } catch { /* 刷新失败不影响登录结果 */ }
+					}
 				}
 			})();
 			return { state: "running" as const };
@@ -408,7 +423,10 @@ export function createAgyAccountVault({
 			// 官方档案移除：只动新元数据；切换一律走 switch-google，不存在绕过门禁的旁路。
 			if (officialTarget && op === "remove") {
 				if (activeAgyRtAccount()?.subject === officialTarget.profileId) throw new AgyRtError("occupied");
+				abortBackgroundVerify();
 				removeOfficialProfile(dataDir(), officialTarget.profileId);
+				await rm(officialProfileDirs(dataDir(), officialTarget.profileId).root, { recursive: true, force: true }).catch(() => {});
+				onQuotaTargetChanged?.(officialTarget.profileId);
 				await onAccountChanged?.([]);
 				return { ok: true };
 			}
@@ -461,33 +479,34 @@ export function createAgyAccountVault({
 					notifyChanged = true;
 					refreshAfterRelease = true;
 					const gen = ++officialVerifyGen;
-					const verifyHome = officialProfileDirs(dataDir(), target.profileId).home;
+					const controller = new AbortController();
+					officialVerifyController = controller;
+					const profile = officialProfileDirs(dataDir(), target.profileId);
 					setTimeout(() => {
 						if (gen !== officialVerifyGen) return; // 期间又切了别的档案：旧校验作废，不污染新号
 						void (async () => {
 							try {
-								if (probeCli) await probeCli(verifyHome, new AbortController().signal);
-								else {
+								if (controller.signal.aborted) return;
+								const verdict = await withEgress({ purpose: "cli", subject: target.profileId, signal: controller.signal }, async egress => {
+									if (probeCli) {
+										try { await probeCli(profile.home, controller.signal); return { loggedIn: true }; }
+										catch (err) { return { loggedIn: false, reason: classifyLoginFailure(String(err)) }; }
+									}
 									const cmd = resolveCliCommand();
-									if (!cmd) return;
-									await probeOfficialLogin({
-										command: cmd, args: commandArgs?.() ?? [],
-										env: agyAcpEnv({ profile: officialProfileDirs(dataDir(), target.profileId), baseEnv: process.env }),
-										cwd: officialProfileDirs(dataDir(), target.profileId).workDir,
-										signal: new AbortController().signal,
-									});
-								}
-							} catch (err) {
-								// 只有官方明确认证失效才标 invalid；网络/代理/资格受限不改账号状态。
-								const kind = classifyLoginFailure(err instanceof Error ? err.message : String(err));
-								if (kind !== "auth_required") return;
+									if (!cmd) return { loggedIn: false };
+									return probeOfficialLogin({ command: cmd, args: commandArgs?.() ?? [],
+										env: agyAcpEnv({ profile, baseEnv: process.env, egressEnv: egress.env, command: cmd }),
+										cwd: profile.workDir, signal: controller.signal });
+								});
+								if (controller.signal.aborted || verdict.loggedIn || !("reason" in verdict) || verdict.reason !== "auth_required") return;
 								if (gen !== officialVerifyGen || activeAgyRtAccount()?.subject !== target.profileId) return;
 								const row = listOfficialProfiles(dataDir()).find(p => p.profileId === target.profileId);
 								if (!row) return;
 								saveOfficialProfile(dataDir(), { ...row, state: "invalid" });
 								onQuotaTargetChanged?.(target.profileId);
 								bus.emit({ type: "settings.changed" });
-							}
+							} catch { /* 代理拒绝或网络错误不改档案状态，绝不回落直连 */ }
+							finally { if (officialVerifyController === controller) officialVerifyController = null; }
 						})();
 					}, 0);
 					return { ok: true, email: target.label, subject: target.profileId, refreshing: true };

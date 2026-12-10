@@ -151,14 +151,14 @@ const antigravity = createCliChannelService({
 		if (agyOfficialLogin.peek?.()?.operation === "login") {
 			const installedVersion = nativeInstaller.installed("antigravity")?.version;
 			return { installed: !!command(), loggedIn: false, statusPending: true, operation: "login" as const,
-				...(installedVersion ? { version: installedVersion } : {}) };
+				...(installedVersion ? { version: installedVersion } : {}), ...(lastAgyLogin?.loggedIn ? { previousLoggedIn: true } : {}) };
 		}
 		const revision = agyManaged.busyRevision();
 		if (revision === undefined) return undefined;
 		return { installed: !!command(), loggedIn: false, statusPending: true,
 			previousLoggedIn: lastAgyLogin && lastAgyLogin.revision === revision - 1 ? lastAgyLogin.loggedIn : undefined };
 	},
-	extra: () => (antigravityFailure ? { reason: antigravityFailure.code, reasonMessage: antigravityFailure.message } : {}),
+	extra: () => ({ ...agyManaged.extra(), ...(antigravityFailure ? { reason: antigravityFailure.code, reasonMessage: antigravityFailure.message } : {}) }),
 	detect: (command) => probeManagedAgy(async () => {
 		// 官方 CLI 缺 ACP 能力：明确标记为需升级，绝不回落旧 CLI 通道。
 		if (command && !agySupportsAcp(command)) {
@@ -184,8 +184,9 @@ const antigravity = createCliChannelService({
 			accountScope: () => accountScope() ?? null,
 			scopeGeneration: () => agyAccountGate.readRevision() ?? 0,
 			/** 固定代理启用时必须拿到隔离出口环境，否则拒绝启动（不回落直连）。 */
-			launchEnv: async () => {
-				const prepared = await prepareAntigravityEgress({ purpose: "cli", subject: activeAgyRtAccount()?.subject });
+			launchEnv: async (req) => {
+				// 用宿主冻结的启动上下文里的账号（req.scope），不再异步回读可变的「当前账号」
+				const prepared = await prepareAntigravityEgress({ purpose: "cli", subject: req.scope ?? null });
 				if (!prepared.enabled) return null;
 				try {
 					if (!prepared.env) throw new Error("固定代理已启用，但无法保证反重力的隔离出口，已拒绝启动。");

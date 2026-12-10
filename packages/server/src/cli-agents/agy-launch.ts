@@ -10,7 +10,9 @@
 import { mkdirSync } from "node:fs";
 import { posix } from "node:path";
 import type { ClaudeEnvInput } from "./launch.ts";
-import { activeAgyRtHome } from "./agy-account-journal.ts";
+import { activeAgyRtAccount, agyRtHomeDir } from "./agy-account-journal.ts";
+import { agyAcpEnv } from "./agy-acp-profile.ts";
+import { officialProfileDirs, officialProfileOf } from "./agy-official-store.ts";
 import { managedCliEnv } from "./managed-env.ts";
 import { buildNativeAcpEnv } from "./native-env.ts";
 import { config } from "../config.ts";
@@ -23,10 +25,34 @@ const AGY_TOOL_PREFIX = "mcp_pia_pia_";
 /** 去掉前缀还原成 Pi 里的工具名；不是桥的工具（agy 残留的 list_resources 等）`mine` 为 false。 */
 export const fromAgyToolName = (name: string): { name: string; mine: boolean } => (name.startsWith(AGY_TOOL_PREFIX) ? { name: name.slice(AGY_TOOL_PREFIX.length), mine: true } : { name, mine: false });
 
-/** 检测、登录和运行共享私有 HOME；启用 RT 账号时切到该账号独立目录且不链接宿主钥匙串。 */
+const PROXY_KEYS = new Set(["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"]);
+
+/**
+ * 检测、登录和运行共享私有 HOME；启用 RT 账号时切到该账号独立目录且不链接宿主钥匙串。
+ *
+ * 官方档案走**唯一真源**：目录与环境都来自 `officialProfileDirs` / `agyAcpEnv`，
+ * 与登录、`agy models` 探测、正式 ACP 聊天逐字节相同（绝不落到 `rt-homes/` 或默认受管 HOME）。
+ */
 export function buildAgyEnv(input: ClaudeEnvInput & { dataDir?: string; homeOverride?: string } = {}): NodeJS.ProcessEnv {
+	input = { ...input, extra: Object.fromEntries(Object.entries(input.extra ?? {}).filter(([key]) => key !== "HOME" && !key.startsWith("XDG_") && key !== "TMPDIR" && key !== "AGY_CLI_DISABLE_AUTO_UPDATE")) };
 	const dataDir = input.dataDir ?? config.dataDir;
-	const rtHome = input.homeOverride ?? activeAgyRtHome(dataDir);
+	// 激活账号只属于本应用的数据目录：调用方传入别的 dataDir（隔离测试、临时目录）时，
+	// 或者传进来的 baseEnv.HOME 已经是本渠道的隔离目录（说明已经在隔离环境里二次构建），
+	// 都绝不能再让全局激活账号把 HOME 带偏。
+	const baseHome = typeof input.baseEnv?.HOME === "string" ? input.baseEnv.HOME : "";
+	const alreadyIsolated = baseHome.includes("/cli-agents/antigravity/") || baseHome.includes("/agy-acp/");
+	const active = !alreadyIsolated && dataDir === config.dataDir ? activeAgyRtAccount() : null;
+	const official = active ? officialProfileOf(dataDir, active.subject) : undefined;
+	if (!input.homeOverride && official) {
+		const profile = officialProfileDirs(dataDir, official.profileId);
+		const egressEnv = Object.fromEntries(
+			Object.entries(input.baseEnv ?? {}).filter(([key, value]) => PROXY_KEYS.has(key) && typeof value === "string"),
+		) as Record<string, string>;
+		const env = agyAcpEnv({ profile, baseEnv: process.env, egressEnv, platform: input.platform, command: input.command });
+		if (input.extra) Object.assign(env, Object.fromEntries(Object.entries(input.extra).filter(([key]) => key !== "SSH_CONNECTION" && !PROXY_KEYS.has(key))));
+		return env;
+	}
+	const rtHome = input.homeOverride ?? (active ? agyRtHomeDir(dataDir, active.subject) : null);
 	if (!rtHome) return managedCliEnv(dataDir, "antigravity", input);
 	try { mkdirSync(rtHome, { recursive: true, mode: 0o700 }); } catch {}
 	const fixed: Record<string, string> = {

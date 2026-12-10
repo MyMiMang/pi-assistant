@@ -19,10 +19,15 @@ import { agyAccountGate } from "../../cli-agents/agy-account-gate.ts";
 import { AgyProcess, type AgyExit, type AgyItem } from "../../cli-agents/agy-process.ts";
 import { acquireEgressSlot, prepareAntigravityEgress } from "../../egress/runtime.ts";
 
-/** 当前存活的长驻 agy 进程；换代理时必须全部停掉，避免继续走旧出口。 */
+/** 当前存活的长驻 agy 进程（旧 stream-json 通道）；换代理时必须全部停掉，避免继续走旧出口。 */
 const liveProcesses = new Set<AgyProcess>();
+/** 当前存活的正式 ACP 渠道；切号 / 换代理时同样必须停掉它里面的常驻进程。 */
+const liveAcpChannels = new Set<{ disposeAll(): void }>();
 export function disposeAntigravityProcesses() {
 	for (const proc of [...liveProcesses]) { try { proc.abort(); } catch { /* 单个进程收尾失败不影响其他 */ } }
+	for (const ch of [...liveAcpChannels]) {
+		try { ch.disposeAll(); } catch { /* 停机失败不能阻断其他渠道/整轮请求 */ }
+	}
 }
 import { agyThinkingMap, effortsOf, resolveAgyModel, resolveAgySelection, type AgyFamily } from "../../cli-agents/agy-models.ts";
 import { missingAgyUsage, type AgyUsage } from "../../cli-agents/agy-usage.ts";
@@ -234,10 +239,11 @@ export function agySupportsAcp(command: string | undefined): boolean {
 	if (hit !== undefined) return hit;
 	let ok = false;
 	try {
-		const out = spawnSync(command, ["--help"], { encoding: "utf8", timeout: 5_000, env: { ...process.env, NO_COLOR: "1" } });
+		const out = spawnSync(command, ["--help"], { encoding: "utf8", timeout: 5_000, env: { ...process.env, NO_COLOR: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
 		ok = /(^|\s)acp(\s|$)/m.test(`${out.stdout ?? ""}${out.stderr ?? ""}`);
 	} catch { ok = false; }
-	acpSupportCache.set(command, ok);
+	// 只缓存成功结果：安装动作发生前命令可能还不存在，此时探测失败不能永久判死。
+	if (ok) acpSupportCache.set(command, ok);
 	return ok;
 }
 
@@ -256,6 +262,7 @@ export function createAntigravityChannel(deps: AntigravityDeps) {
 			envName: "AGY_ACP_COMMAND",
 			name: "agy-acp",
 			args: () => ["acp"],
+			commandArgs: deps.commandArgs,
 			command: () => deps.command?.() ?? null,
 			dataDir: deps.dataDir,
 			bridgeBaseUrl: deps.bridgeBaseUrl,
@@ -267,9 +274,21 @@ export function createAntigravityChannel(deps: AntigravityDeps) {
 			retirePerTurn: deps.acp.retirePerTurn ?? true,
 			processHooks: undefined,
 			models: [],
+			// 家族 + 思考档位 → 官方 ACP 的模型 id（合并形态如 gemini-4-neon-xhigh；拆分形态原样返回家族）
+			resolveModel: (model, effort) => (state.families.length ? resolveAgyModel(state.families, model, effort) : model),
 			notFound: "还没在 Pi 里安装 Antigravity：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
 		});
-		return { ...acp.channel, setFamilies: (families: AgyFamily[]) => void (state.families = families) };
+		const registered = { disposeAll: () => acp.channel.disposeAll() };
+		liveAcpChannels.add(registered);
+		return {
+			...acp.channel,
+			setFamilies: (families: AgyFamily[]) => void (state.families = families),
+			// 渠道自身被丢弃时同步摘掉登记，避免登记表无限增长（停机仍由 disposeAll 负责）
+			disposeAll: () => {
+				liveAcpChannels.delete(registered);
+				acp.channel.disposeAll();
+			},
+		};
 	}
 	const core = createCliChannel(antigravityBackend(deps, state), deps.store ?? openChannelHandleStore({ dataDir: deps.dataDir, channel: "antigravity", legacyJson: join(deps.dataDir, "cli-models", "agy-conversations.json") }));
 	return { ...core, setFamilies: (families: AgyFamily[]) => void (state.families = families) };

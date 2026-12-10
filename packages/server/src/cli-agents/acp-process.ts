@@ -59,6 +59,12 @@ export interface AcpProfile {
 	runFiles(input: { systemPrompt: string | undefined }): AcpRunFile[];
 	/** `session/new` 的 `mcpServers`（工具桥） */
 	mcpServers(url: string, token: string): unknown[];
+	/**
+	 * 把 Pi 的模型 id 解析成命令行认识的模型 id（可选）。
+	 * 反重力用它把「家族 + 思考档位」拼成 `gemini-4-neon-xhigh` 这类合并 ID；
+	 * 不给就是原样使用，其他渠道行为不变。
+	 */
+	resolveModel?(model: string, effort: string | undefined): string;
 }
 
 /** 交给上层的条目：文字 / 思考增量、工具桥收到的调用、「调用收齐了」、一轮的结果 */
@@ -295,16 +301,19 @@ export class AcpProcess {
 	}
 
 	/** 把模型 / 思考强度切到想要的（和当前一样就不发）；模型切不过去是错误，思考强度切不过去不影响对话 */
-	private async configure(model: string, effort: string | undefined): Promise<void> {
+	private async configure(requested: string, effort: string | undefined): Promise<void> {
+		const model = this.opts.profile.resolveModel?.(requested, effort) ?? requested;
 		const c = this.client!;
 		if (this.opts.profile.mode === "native") {
-   if (!this.nativeOptions.some(o => o.category === "model") && this.legacyModels.includes(model) && this.cur.model !== model) {
-    await c.request("session/set_model", { sessionId: this.sessionId, modelId: model }, HANDSHAKE_TIMEOUT_MS);
-    this.cur.model = model;
+			const values = this.nativeOptions.find(o => o.category === "model")?.values ?? this.legacyModels;
+			const selected = values.includes(model) ? model : values.includes(requested) ? requested : model;
+   if (!this.nativeOptions.some(o => o.category === "model") && this.legacyModels.includes(selected) && this.cur.model !== selected) {
+    await c.request("session/set_model", { sessionId: this.sessionId, modelId: selected }, HANDSHAKE_TIMEOUT_MS);
+    this.cur.model = selected;
    }
 			for (const category of ["model", "thought_level"]) {
 				const o = this.nativeOptions.find((v) => v.category === category);
-				const want = category === "model" ? model : pickEffort(o?.values ?? [], effort);
+				const want = category === "model" ? selected : pickEffort(o?.values ?? [], effort);
 				if (!o || !want || !o.values.includes(want)) continue;
 				await c.request("session/set_config_option", { sessionId: this.sessionId, configId: o.id, value: want }, HANDSHAKE_TIMEOUT_MS);
 			}

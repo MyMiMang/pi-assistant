@@ -36,6 +36,8 @@ test("旧全局 Antigravity 默认模型：真实 HTTP + 假 agy argv", { timeou
 	const command = join(run.runDir, "fake-agy.cjs");
 	const fixture = join(root, "packages/server/test/fixtures/fake-agy.mjs");
 	const traceFile = join(run.runDir, "agy-trace.jsonl");
+	const modelFile = join(run.runDir, "models.json");
+	writeFileSync(modelFile, JSON.stringify(rows.map(row => row[0])));
 	const startup = join(run.runDir, "startup.json");
 	const trace = () => existsSync(traceFile) ? readFileSync(traceFile, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse) : [];
 	let server, db;
@@ -44,7 +46,7 @@ test("旧全局 Antigravity 默认模型：真实 HTTP + 假 agy argv", { timeou
 		writeFileSync(command, `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args[0] === 'models') process.stdout.write(${JSON.stringify(`Fetching available models...\n${rows.map(row => row.join("\t")).join("\n")}\n`)});
-else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(process.execPath)}, ${JSON.stringify(fixture)}, ...args], {...process.env, FAKE_AGY_SCENARIO:'text', FAKE_AGY_SCENARIO_FILE:'', FAKE_AGY_LOG:'', FAKE_AGY_TRACE:${JSON.stringify(traceFile)}});
+else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(process.execPath)}, ${JSON.stringify(fixture)}, ...args], {...process.env, PIA_FAKE_SKIP_AUTH_MARK:'1', FAKE_AGY_MODELS_FILE:${JSON.stringify(modelFile)}, FAKE_AGY_SCENARIO:'text', FAKE_AGY_SCENARIO_FILE:'', FAKE_AGY_LOG:'', FAKE_AGY_TRACE:${JSON.stringify(traceFile)}});
 `, { mode: 0o755 });
 		// agy 工具桥使用配置端口，不能把实际监听端口只留在 startup.json。
 		const port = await new Promise((resolve, reject) => {
@@ -106,13 +108,13 @@ else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(proce
 			const result = await send(id, text);
 			const fresh = trace().slice(before);
 			const launch = fresh.find(row => row.event === "launch");
-			const modelArgs = launch?.argv.flatMap((arg, i) => arg === "--model" ? [launch.argv[i + 1]] : []) ?? [];
+			const modelArgs = fresh.filter(row => row.event === "model").map(row => row.model);
 			const actual = { status: result.status, events: fresh.map(row => row.event), modelArgs, readModel: ref((await agent(id)).model), persisted: stored(id), reply: result.reply };
 			t.diagnostic(`${text}: ${JSON.stringify(actual)}`);
 			assert.ok(result.status >= 200 && result.status < 300 && result.reply.role === "assistant" && result.reply.status !== "error" && !result.reply.meta?.error && result.reply.content.includes(text), JSON.stringify(actual));
-			assert.deepEqual(actual.events, ["launch", "turn"]);
+			assert.deepEqual(actual.events, ["launch", "model", "turn"]);
 			assert.deepEqual(modelArgs, [legacy.id]);
-			assert.ok(fresh[1].text.includes(text) && fresh[1].pid === launch.pid && fresh[1].conversationId === launch.conversationId);
+			assert.ok(fresh[2].text.includes(text) && fresh[2].pid === launch.pid && fresh[2].conversationId === fresh[1].conversationId);
 		};
 		const reject = async (id, text, reason) => {
 			const before = trace();

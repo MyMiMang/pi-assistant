@@ -36,21 +36,25 @@ test('managed login: busy reads are observational; success, failure and cancella
   const fake = makeManagedAgyPreload(root, join(run.runDir, 'managed-agy'), fixture);
   const path = p => JSON.stringify(pathToFileURL(join(root, 'packages/server/src/cli-agents', p)).href);
   appendFileSync(fake.preload, `
-import {writeFileSync,mkdirSync} from 'node:fs';
-import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {agyAccountGate} from ${path('agy-account-gate.ts')};
-managedAuthRunner.login=async ({signal,dataDir})=>{
- if(agyAccountGate.start()!==null) throw Error('expected exclusive login lease');
- writeFileSync(${JSON.stringify(started)}, 'holding');
- while (!existsSync(${JSON.stringify(outcome)})) await delay(25, null, {signal});
- if(readFileSync(${JSON.stringify(outcome)},'utf8')==='failure')throw Error('synthetic login failed');
- const home=join(dataDir,'cli-agents','antigravity','home');
- mkdirSync(home,{recursive:true});
- writeFileSync(join(home,'fake-managed-login'),'fake');
-};
+setAgyLoginLaunchForTests(script=>{
+ const home=join(script,'..','..','..','home');
+ const control=script+'.control.mjs';
+ writeFileSync(control, \`import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+ import {setTimeout as delay} from 'node:timers/promises';
+ writeFileSync(${JSON.stringify(started)},'holding');
+ while(!existsSync(${JSON.stringify(outcome)}))await delay(25);
+ if(readFileSync(${JSON.stringify(outcome)},'utf8')==='failure')process.exit(1);
+ writeFileSync(\${JSON.stringify(join(home,'.test-official-auth'))},'fake');
+ writeFileSync(\${JSON.stringify(join(home,'.test-official-auth-done'))},'ok');
+ \`);
+ const wrapper=script+'.control.sh';
+ writeFileSync(wrapper, JSON.stringify(process.execPath)+' '+JSON.stringify(control)+' && /bin/sh '+JSON.stringify(script));
+ return {command:'/bin/sh',args:[wrapper]};
+});
 `);
-  server = startTempServer({ root, port, run, extra: { PIA_HOST: '127.0.0.1', NODE_OPTIONS: `--import tsx --import ${JSON.stringify(fake.preload)}` } });
+  server = startTempServer({ root, port, run, extra: { PIA_HOST: '127.0.0.1', PIA_TEST_PRELOAD: fake.preload } });
   const request = (path = route, method = 'GET') => fetch(`http://127.0.0.1:${port}${path}`, { method, signal: AbortSignal.timeout(5000) });
   const json = async (path, method) => { const r = await request(path, method); assert.equal(r.status, 200, server.logs()); return r.json(); };
   const status = () => json(route);
@@ -99,7 +103,10 @@ managedAuthRunner.login=async ({signal,dataDir})=>{
    assert.equal(done.loggedIn, true);
    assert.equal(done.registered, true);
    assert.ok(probes() > count, `${how}: detection resumed after release`);
-   if (how === 'failure') assert.match(done.error, /synthetic login failed/);
+   if (how === 'failure') {
+    const vault = await json('/api/agy-rt-import');
+    assert.equal(vault.googleLogin.state, 'failed');
+   }
    unlinkSync(started);
    if (existsSync(outcome)) unlinkSync(outcome);
   }

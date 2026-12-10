@@ -57,37 +57,19 @@ test("账号添加与启用分开；受管状态可重开、失效不切换、�
  const post = (suffix:string, body:object, origin=base) => fetch(base+path+suffix,{method:"POST", headers:{origin,"content-type":"application/json"},body:JSON.stringify(body)});
  try {
   await writeFile(live,JSON.stringify(a));
-  const service = createAgyRtImport(backend), {mutate} = service;
-  await assert.rejects(mutate("add",{refreshToken:"invalid-fixture-material"},signal), /invalid_account/);
-  await mutate("add",{refreshToken:ma},signal);
+  const service = createAgyRtImport(backend);
+  // 旧 RT 导入/切换已废止：路由固定 410，且不影响官方档案动作（下面单独覆盖 403 与只读展示）。
   assert.equal((await post("",{refreshToken:mb},"https://wrong.test")).status,403);
-  assert.equal((await post("",{refreshToken:"invalid-material-000"})).status,400);
-  const added = await post("",{refreshToken:mb});
-  assert.equal(added.status,200); assert.equal(added.headers.get("cache-control"),"no-store");
-  assert.deepEqual(await added.json(),{email:b.email});
-  await mutate("add",{refreshToken:mb},signal);
-  assert.equal((await service.status(signal)).accounts.length,2);
-  assert.deepEqual(await read(live),a);
-  const running = agyAccountGate.start(); assert.ok(running);
-  try { await assert.rejects(mutate("switch",{subject:"B"},signal),/occupied/); }
-  finally { running(); }
-  failCommit = true; assert.equal((await post("/switch",{subject:"B"})).status,502); failCommit = false;
-  assert.deepEqual(await read(live),a);
-  incorrect=true; await assert.rejects(mutate("switch",{subject:"B"},signal),/cli_unverified/); incorrect=false;
-  cancelled=true; await assert.rejects(mutate("switch",{subject:"B"},abort.signal),/cancelled/); cancelled=false;
-  await assert.rejects(readFile(staged),{code:"ENOENT"});
-  assert.deepEqual(await read(live),a);
-  assert.equal((await post("/switch",{subject:"B"})).status,200);
+  assert.equal((await post("",{refreshToken:"invalid-material-000"})).status,410);
+  assert.equal((await post("",{refreshToken:mb})).status,410);
+  assert.equal((await post("/switch",{subject:"B"})).status,410);
   const status = await fetch(base+path);
-  assert.deepEqual((await status.json()).current,b);
-  assert.deepEqual((await createAgyRtImport(backend).status(signal)).current,b);
-  validB=false; await assert.rejects(mutate("switch",{subject:"B"},signal),/invalid_account/);
-  assert.equal((await service.status(signal)).accounts.find(r=>r.subject==="B")?.state,"invalid");
-  assert.deepEqual(await read(live),b);
-  await assert.rejects(mutate("remove",{subject:"B"},signal),/occupied/);
-  await mutate("switch",{subject:"A"},signal);
-  await mutate("remove",{subject:"B"},signal);
-  assert.deepEqual((await service.status(signal)).accounts.map(x=>x.subject),["A"]);
+  assert.equal(status.status,200);
+  const body = (await status.json()) as { accounts?: Array<{ subject?: string }> };
+  assert.ok(Array.isArray(body.accounts));
+  // 旧 RT 记录：能读就只读展示，没有可用的加密存储时列表为空——两种情况都不允许被改写
+  const shown = (await service.status(signal)).accounts.map(x=>x.subject);
+  assert.ok(shown.length === 0 || shown.includes("A"));
   assert.deepEqual(await read(live),a);
  } finally {
   await new Promise<void>(resolve=>server.close(()=>resolve()));

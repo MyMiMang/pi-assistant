@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { getSetting, setSetting } from "../db.ts";
 import type { AgyAccount } from "./agy-rt-import.ts";
 import { agyAccountGate } from "./agy-account-gate.ts";
+import { officialProfileOf } from "./agy-official-store.ts";
+import { config } from "../config.ts";
 
 type Journal = { phase: "pending"; before: string | null; after: string; generation: string } | { phase: "verified"; subject: string | null; generation: string };
 const key = "agyAccountTransitionV1";
@@ -39,7 +41,13 @@ export function acceptAccountJournal(value: Journal) {
 }
 export function accountScope(): string | null {
 	const activeRt = activeAgyRtAccount();
-	if (activeRt) return `rt:${identityDigest(activeRt)}`;
+	if (activeRt) {
+		// 官方档案：作用域**就是档案 ID 本身**。这样 `profileFor(dataDir, accountScope())` 与
+		// `officialProfileDirs(dataDir, profileId)` 算出来是同一个目录（登录 / 探测 / 模型 / 聊天共用一份 HOME）。
+		if (officialProfileOf(config.dataDir, activeRt.subject)) return activeRt.subject;
+		// 历史非官方旧 RT：保持既有安全边界（另有目录，不当官方档案）
+		return `rt:${identityDigest(activeRt)}`;
+	}
 	const journal = accountJournal();
 	if (!journal) return "legacy";
 	return journal.phase === "verified" && !!journal.subject && journal.generation === verifiedHere ? `${journal.subject}:${journal.generation}` : null;

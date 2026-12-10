@@ -1,12 +1,12 @@
 /**
- * 反重力 ACP 候选渠道（隔离测试专用注入点，不接默认生产入口）。
+ * 反重力 ACP 渠道装配（正式入口与隔离测试共用）。
  *
  * 复用通用 ACP 渠道（`pi-adapter/cli-models/acp.ts`）：会话映射、进程池、上下文增量交接都由它负责，
  * 这里只提供反重力这一家的启动配置，并把两样东西接到原入口：
  * - 账号档案：`accountScope()` 决定会话映射 / 进程池的隔离键，切换档案必须换进程；
  * - 启动票：`launchEnv()` 每次启动前取一次环境（代理门禁），抛错即拒绝启动，绝不回落到直连。
  *
- * 测试里用 `PIA_AGY_ACP_COMMAND` / `PIA_CODEX_SIM_COMMAND` 指向假命令；生产迁移前不允许覆盖。
+ * 隔离测试用 `PIA_AGY_ACP_COMMAND` / `PIA_CODEX_SIM_COMMAND` 指向假命令。
  */
 import { readFileSync } from "node:fs";
 import { delimiter, dirname } from "node:path";
@@ -35,8 +35,10 @@ export interface AgyAcpCandidateOptions {
 	envName: string;
 	/** 数据目录下的前缀：对照表 `<name>-sessions.json`、运行目录 `<name>-runs` */
 	name: string;
-	/** 假命令的标识参数（真命令这里是 `["acp"]`） */
+	/** 子命令参数（真命令就是 `["acp"]`） */
 	args: () => string[];
+	/** 前置参数（来自渠道装配，如测试指定假命令的行为开关）；会被拼在子命令之前，不得重复包含子命令 */
+	commandArgs?: () => string[];
 	command: () => string | null;
 	dataDir: string;
 	bridgeBaseUrl: () => string;
@@ -56,6 +58,8 @@ export interface AgyAcpCandidateOptions {
 	processHooks?: AcpDeps["processHooks"];
 	models: CliModelSpec[];
 	notFound: string;
+	/** Pi 模型 id → 官方 ACP 认识的模型 id（家族 + 思考档位合并成变体 ID） */
+	resolveModel?: (model: string, effort: string | undefined) => string;
 }
 
 export interface AgyAcpCandidate {
@@ -82,7 +86,7 @@ export function agyAcpToolGate(o: Pick<AgyAcpCandidateOptions, "accountScope" | 
 }
 
 /** 启动票：每次启动独立算好隔离目录与完整环境，经返回值直接交给对应的 AcpProcess。 */
-export type AgyLaunchKitOptions = Pick<AgyAcpCandidateOptions, "dataDir" | "accountScope" | "launchEnv" | "extraEnv" | "args">;
+export type AgyLaunchKitOptions = Pick<AgyAcpCandidateOptions, "dataDir" | "accountScope" | "launchEnv" | "extraEnv" | "args" | "resolveModel">;
 
 export function agyAcpLaunchKit(o: AgyLaunchKitOptions) {
 	/**
@@ -128,6 +132,7 @@ export function agyAcpLaunchKit(o: AgyLaunchKitOptions) {
 			return env;
 		},
 		runFiles: () => [],
+		...(o.resolveModel ? { resolveModel: o.resolveModel } : {}),
 		mcpServers: (url, token) => [{ name: "pia", type: "http", url, headers: { Authorization: `Bearer ${token}` } }],
 	};
 	return { profile, launchEnv };
@@ -159,7 +164,8 @@ export function createAgyAcpCandidate(o: AgyAcpCandidateOptions): AgyAcpCandidat
 			processHooks: o.processHooks,
 			bridgeBaseUrl: o.bridgeBaseUrl,
 			command: o.command,
-			commandArgs: () => o.args(),
+			// 前置参数与子命令分开：acp.ts 最终拼 `[...commandArgs, ...profile.args]`，两边都别带 "acp" 重复
+			commandArgs: () => o.commandArgs?.() ?? [],
 			extraEnv: o.extraEnv,
 		},
 	);

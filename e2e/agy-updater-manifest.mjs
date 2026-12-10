@@ -53,7 +53,7 @@ async function managed(chooseDigests, verify) {
   const start = `http://127.0.0.1:${port}`;
   server = startTempServer({ root, port, run, extra: {
    PIA_HOST: "127.0.0.1", PIA_CLAUDE_COMMAND: "", PIA_CODEX_COMMAND: "", PIA_OPENCODE_COMMAND: "",
-   NODE_OPTIONS: `--import tsx --import ${JSON.stringify(fake.preload)}`,
+   PIA_TEST_PRELOAD: fake.preload,
   } });
   const request = (path = "", method = "GET") => fetch(start + route + path, { method, signal: AbortSignal.timeout(5000) });
   const json = async (path, method) => {
@@ -71,19 +71,25 @@ async function managed(chooseDigests, verify) {
   assert.equal((await post("/install")).started, true);
   assert.equal((await idle()).version, "1.0.0");
   assert.equal((await post("/login")).started, true);
-  assert.equal((await idle()).loggedIn, true);
+  const loginState = await waitFor(status, s => !s.operation && s.loggedIn, "官方登录完成并刷新状态");
+  assert.equal(loginState.loggedIn, true, JSON.stringify(loginState) + "\n" + server.logs());
   const managedRoot = join(run.data, "cli-agents", "antigravity");
   const pointer = () => readFileSync(join(managedRoot, "current.json"), "utf8");
   const oldPointer = pointer();
   const home = join(managedRoot, "home");
-  const login = () => readFileSync(join(home, "fake-managed-login"), "utf8");
+  const profileHomes = () => {
+   const envs = readFileSync(fake.capture, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+   assert.equal(envs.filter((e) => e.args.join(" ") === "acp --login").length, 1, "登录只拉起一次官方 CLI");
+   assert.ok(envs.every((e) => e.autoUpdate === "true"), "全程禁用官方自更新");
+   assert.ok(envs.every((e) => e.args.join(" ") === "--help" || e.home === home || /\/agy-acp\/[0-9a-f]+\/home$/.test(e.home)), "只允许管理目录或官方档案目录");
+   return envs.filter((e) => e.args.join(" ") === "acp --login").map((e) => e.home);
+  };
   const assertLogin = (state) => {
    assert.equal(state.loggedIn, true);
-   assert.equal(login(), "fake");
-   assert.ok(!existsSync(join(run.home, "fake-managed-login")));
-   const envs = readFileSync(fake.capture, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-   assert.equal(envs.filter((e) => e.args.join(" ") === "acp --login").length, 1);
-   assert.ok(envs.every((e) => e.home === home && e.autoUpdate === "true"));
+   const homes = profileHomes();
+   assert.equal(homes.length, 1);
+   assert.ok(existsSync(join(homes[0], ".test-official-auth-done")), "登录落在官方档案目录");
+   assert.ok(!existsSync(join(run.home, "fake-managed-login")), "不在用户家目录留标记");
   };
   const checked = async () => {
    const before = requests();

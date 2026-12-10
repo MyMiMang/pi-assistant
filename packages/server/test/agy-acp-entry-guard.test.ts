@@ -1,11 +1,43 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { createAntigravityChannel } from "../src/pi-adapter/cli-models/antigravity.ts";
+import { registerNativeSessionContext, releaseNativeSessionContext } from "../src/pi-adapter/cli-models/session-context.ts";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import { createAntigravityChannel, disposeAntigravityProcesses } from "../src/pi-adapter/cli-models/antigravity.ts";
 import { classifyAgyFailure, failureCode, needsRelogin } from "../src/cli-agents/agy-acp-errors.ts";
+
+test("持久 ACP 渠道连续两次全局停机均回收进程，永久释放后不再登记", async () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "agy-stop-twice-"));
+	const trace = path.join(dir, "trace"), command = path.join(dir, "agy");
+	const fake = fileURLToPath(new URL("./fixtures/fake-agy-acp-lifecycle.mjs", import.meta.url));
+	writeFileSync(command, "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo ' acp '; exit 0; fi\nexec " + JSON.stringify(process.execPath) + " " + JSON.stringify(fake) + " --trace " + JSON.stringify(trace) + "\n", { mode: 0o755 });
+	const channel = createAntigravityChannel({ dataDir: dir, command: () => command, bridgeBaseUrl: () => "http://127.0.0.1:9",
+		acp: { accountScope: () => "a", launchEnv: async () => ({}), retirePerTurn: false } });
+	const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+	try {
+		for (let n = 0; n < 2; n++) {
+			registerNativeSessionContext("stop-" + n, { workspace: dir, requestPermission: async () => "once", isPaused: () => false, cancelPending: () => {}, onPause: () => () => {} });
+			const context = normalizeContext({ messages: [
+				{ role: "system", content: "", timestamp: 0, toolsAdded: [{ name: "pia_read", description: "read", parameters: { type: "object", properties: {} } }] },
+				{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: n + 1 },
+			] as never, systemPrompt: "" });
+			const stream = channel.streamSimple({ id: "test", provider: "antigravity", api: "antigravity", input: ["text"] } as never, context, { sessionId: "stop-" + n } as never);
+			for await (const _ of stream) {}
+			const result = await stream.result();
+			assert.notEqual(result.stopReason, "error", JSON.stringify(result));
+			const pid = Number(readFileSync(trace, "utf8").trim().split("\n").at(-1)!.split(" ")[0]);
+			assert.ok(alive(pid));
+			disposeAntigravityProcesses();
+			for (let i = 0; i < 100 && alive(pid); i++) await new Promise(resolve => setTimeout(resolve, 20));
+			assert.equal(alive(pid), false, "第 " + (n + 1) + " 次应停掉真实假进程");
+		}
+		channel.disposeAll();
+		disposeAntigravityProcesses();
+	} finally { releaseNativeSessionContext("stop-0"); releaseNativeSessionContext("stop-1"); channel.disposeAll(); rmSync(dir, { recursive: true, force: true }); }
+});
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-agy-capability.mjs");
 

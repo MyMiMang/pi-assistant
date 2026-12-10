@@ -23,6 +23,16 @@ import type { CredentialStore } from "@earendil-works/pi-ai";
 
 // 在任何产品模块加载前覆盖继承值，扩展配置也不得触及系统钥匙串。
 process.env.PIA_SECRETS = "file";
+// fail-closed：测试进程默认拒绝打开真实终端；需要无头登录的用例必须在 preload 里显式覆盖。
+{
+	const { agyLoginLaunch, setAgyLoginLaunchForTests } = await import("../src/cli-agents/agy-login-hook.ts");
+	// 已由 preload 注入无头启动器时保留它；否则 fail-closed，绝不开真实终端。
+	if (!agyLoginLaunch()) {
+		setAgyLoginLaunchForTests(() => {
+			throw new Error("[test-guard] 禁止在测试中打开真实 macOS Terminal");
+		});
+	}
+}
 const statusFile = process.env.PIA_TEST_STARTUP_FILE;
 
 /** 规范化到真实路径（跟随 macOS `/tmp` → `/private/tmp` 这类符号链接）；不存在时用最近的存在祖先。 */

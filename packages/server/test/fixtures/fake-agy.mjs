@@ -9,7 +9,7 @@
 //   | usage-{steps,missing,no-done,error,result-only}（合成对话累计用量）
 // 另外支持 `--version`、`models`（FAKE_AGY_LOGGED_IN=0 或脚本旁有 agy-logged-out 文件时模拟未登录，退出码 1）。FAKE_AGY_LOG=<文件> 时每次启动追加一行 JSON。
 // FAKE_AGY_TRACE=<文件>：独立 JSONL 观测（launch / turn，含实际 conversationId、pid、seq、完整输入）；不改变旧启动日志与回复。
-import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { appendFileSync, writeFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -18,20 +18,42 @@ const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 if (argv[0] === "--version") {
-	console.log("1.4.7");
+	console.log(process.env.FAKE_AGY_VERSION || "1.4.7");
 	process.exit(0);
 }
 if (argv[0] === "--help" || argv[0] === "-h") {
 	console.log("agy <command>");
-	console.log("  acp        Start the Agent Client Protocol server");
+	if (!existsSync(join(process.env.PIA_DATA_DIR ?? "", "fake-no-acp")))
+		console.log("  acp        Start the Agent Client Protocol server");
 	console.log("  models     List available models");
 	process.exit(0);
 }
 if (argv[0] === "acp") {
+	if (argv.includes("--login")) {
+		// 终端登录替身：真实 agy 会停在「等你在浏览器授权」，这里同样保持存活直到被取消。
+		// 登录模式也要记启动日志（下面的统一日志块会因阻塞而到不了）。
+		{
+			const lp = process.env.FAKE_AGY_LOG || (process.env.HOME ? join(process.env.HOME, "agy-starts.log") : "");
+			if (process.env.HOME) writeFileSync(join(process.env.HOME, ".test-official-auth"), "ok");
+			if (lp) appendFileSync(lp, `${JSON.stringify({ pid: process.pid, argv, home: process.env.HOME, login: true })}\n`);
+		}
+		process.stderr.write("[fake] 等待授权（测试替身，不联网）\n");
+		// 无头 runner 的 stdin 是 /dev/null，一到 EOF 就结束会让「登录进行中」瞬间消失；
+		// 这里只有收到取消信号（SIGTERM/SIGINT，默认行为即退出）才结束，普通 acp 路径的 stdin 语义不变。
+		// 受控事件模拟「用户在浏览器完成授权」：测试创建该文件后替身以 0 退出；
+		// 不依赖 stdin（无头 runner 的 stdin 是 /dev/null）。
+		const doneFlag = process.env.HOME ? join(process.env.HOME, ".test-official-auth-done") : "";
+		setInterval(() => { if (doneFlag && existsSync(doneFlag)) process.exit(0); }, 100);
+		// 真正停在这里：不继续执行下面的 ACP/MCP 分支（登录模式不需要工具桥）。
+		await new Promise(() => {});
+	} else {
 	// 最小 ACP：只做协议往返，不联网、不读凭据（测试专用）
 	const rl = createInterface({ input: process.stdin });
 	let seq = 0;
 	const sessions = new Set();
+	const modelIds = process.env.FAKE_AGY_MODELS_FILE ? JSON.parse(readFileSync(process.env.FAKE_AGY_MODELS_FILE, "utf8")) : [];
+	const configOptions = modelIds.length ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: modelIds[0], options: modelIds.map(value => ({ value, name: value })) }] : [];
+	const acpTrace = (event, fields) => { if (process.env.FAKE_AGY_TRACE) appendFileSync(process.env.FAKE_AGY_TRACE, JSON.stringify({ event, pid: process.pid, ...fields }) + "\n"); };
 	rl.on("line", (line) => {
 		let msg;
 		try { msg = JSON.parse(line); } catch { return; }
@@ -46,9 +68,15 @@ if (argv[0] === "acp") {
 			return;
 		}
 		if (method === "session/new") {
+			// 官方档案一致性：只有在该档案自己的 HOME 里由登录写下标记之后才允许建会话。
+			// 目录算错（拿到空目录）时这里会明确拒绝，而不是静默"登录成功"。
+			if (!process.env.PIA_FAKE_SKIP_AUTH_MARK && !existsSync(join(process.env.HOME ?? "/nonexistent", ".test-official-auth"))) {
+				out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required" } });
+				return;
+			}
 			const sid = `fake-acp-${++seq}`;
 			sessions.add(sid);
-			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } });
+			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions } });
 			return;
 		}
 		if (method === "session/load" || method === "session/resume") {
@@ -57,7 +85,15 @@ if (argv[0] === "acp") {
 			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } });
 			return;
 		}
+		if (method === "session/set_config_option" || method === "session/set_model") {
+			acpTrace("model", { model: msg.params.value ?? msg.params.modelId, conversationId: msg.params.sessionId });
+			out({ jsonrpc: "2.0", id: msg.id, result: { configOptions } });
+			return;
+		}
 		if (method === "session/prompt") {
+			const text = (msg.params.prompt ?? []).filter(p => p.type === "text").map(p => p.text).join("\n");
+			acpTrace("turn", { text, conversationId: msg.params.sessionId });
+			out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
 			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
 			return;
 		}
@@ -68,6 +104,7 @@ if (argv[0] === "acp") {
 		out({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `unknown method ${method}` } });
 	});
 	rl.on("close", () => process.exit(0));
+	}
 } else
 if (argv[0] === "models") {
 	// 服务进程的环境白名单会挡掉自定义变量：也认「脚本旁边有 agy-logged-out 文件」
@@ -101,19 +138,28 @@ const scenarioOf = () => {
 	}
 	return process.env.FAKE_AGY_SCENARIO ?? "text";
 };
-if (process.env.FAKE_AGY_LOG) appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify({ pid: process.pid, argv, conversation: conversationArg, model: flag("--model") })}\n`);
+// 启动日志：优先 FAKE_AGY_LOG；否则写到当前 HOME（隔离档案目录内，天然按本次运行/账号分开，便于并发测试各自计数）。
+const logPath = process.env.FAKE_AGY_LOG || (process.env.HOME ? join(process.env.HOME, "agy-starts.log") : "");
+if (logPath) appendFileSync(logPath, `${JSON.stringify({ pid: process.pid, argv, home: process.env.HOME, conversation: conversationArg, model: flag("--model") })}\n`);
 const trace = (event, fields = {}) => {
 	if (process.env.FAKE_AGY_TRACE) appendFileSync(process.env.FAKE_AGY_TRACE, `${JSON.stringify({ event, pid: process.pid, conversationId, ...fields })}\n`);
 };
 trace("launch", { argv, conversation: conversationArg, model: flag("--model") });
 
 const cfgPath = join(process.cwd(), ".agents", "plugins", "pia", "mcp_config.json");
-const cfg = JSON.parse(readFileSync(cfgPath, "utf8")); // 真的 agy 也是读文件：令牌不放命令行
-const bridge = cfg.mcpServers.pia;
+// 只有带工具的会话才需要工具桥配置；登录/模型列表等路径不应因为没有该文件而崩掉。
+let bridge = null;
+try {
+	const cfg = JSON.parse(readFileSync(cfgPath, "utf8")); // 真的 agy 也是读文件：令牌不放命令行
+	bridge = cfg.mcpServers?.pia ?? null;
+} catch {
+	bridge = null;
+}
 
 // ---- MCP（streamable HTTP，POST）
 let rpcId = 0;
 async function rpc(method, params, { id, expectError } = {}) {
+	if (!bridge) throw new Error("fake-agy: 缺少 mcp_config.json（该路径不涉及工具调用）");
 	const body = id === null ? { jsonrpc: "2.0", method, params } : { jsonrpc: "2.0", id: id ?? ++rpcId, method, params };
 	const res = await fetch(bridge.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...bridge.headers }, body: JSON.stringify(body) });
 	if (res.status === 202) return null;
@@ -121,6 +167,8 @@ async function rpc(method, params, { id, expectError } = {}) {
 	return res.json();
 }
 async function handshake() {
+	// 没有工具桥配置（登录探测、纯对话）时不需要握手：真实 agy 也不会因此崩掉。
+	if (!bridge) return [];
 	await rpc("server/discover", {}, { expectError: true }); // 非标准请求：桥回「方法不存在」，不影响后面
 	await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "antigravity-client", version: "v1.0.0" } });
 	await rpc("notifications/initialized", undefined, { id: null });

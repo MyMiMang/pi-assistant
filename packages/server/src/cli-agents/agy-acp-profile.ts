@@ -13,7 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join, dirname, delimiter, sep } from "node:path";
 
 export class AgyIsolationError extends Error {}
 
@@ -90,6 +90,10 @@ export interface AgyEnvInput {
 	baseEnv?: NodeJS.ProcessEnv | Record<string, string | undefined>;
 	/** 代理门禁给出的环境（启用专属代理时包含指向本地桥的代理变量）；未启用代理时不给 */
 	egressEnv?: Record<string, string>;
+	/** 平台（默认当前）；测试可注入以验证 macOS 专属环境 */
+	platform?: NodeJS.Platform;
+	/** 命令绝对路径：同目录会补进 PATH（`#!/usr/bin/env node` 的脚本要在同目录找到 node） */
+	command?: string;
 }
 
 /**
@@ -114,6 +118,17 @@ export function agyAcpEnv(input: AgyEnvInput): Record<string, string> {
 	env.XDG_STATE_HOME = join(input.profile.home, ".local", "state");
 	env.TMPDIR = input.profile.tmpDir;
 	env.PIA_AGY_PROFILE_ID = input.profile.profileId;
+	// 禁自更新：隔离 HOME 下升级会动官方自己的二进制；升级应走 Pi 的安装入口。
+	env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+	// macOS：agy 1.5.x 在无钥匙串链接 + SSH 环境下直接读写 $HOME/.gemini/…/antigravity-oauth-token，不碰系统钥匙串（与 agy-launch 的既有实证一致）。
+	if ((input.platform ?? process.platform) === "darwin") env.SSH_CONNECTION = "127.0.0.1 1 127.0.0.1 22";
+	// 明确不继承会话总线（Linux 桌面会话才需要它，隔离环境里接了会串到宿主服务）
+	delete env.DBUS_SESSION_BUS_ADDRESS;
+	if (input.command) {
+		const dir = dirname(input.command);
+		const parts = String(env.PATH ?? "").split(delimiter).filter((p) => p && p !== dir);
+		env.PATH = [dir, ...parts].join(delimiter);
+	}
 	return env;
 }
 

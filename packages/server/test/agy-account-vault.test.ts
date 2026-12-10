@@ -28,6 +28,9 @@ async function worker(dir: string, phase: string) {
 	const { EncryptedCredentialStore } = await import("../src/secrets.ts");
 	const { agyAccountGate } = await import("../src/cli-agents/agy-account-gate.ts");
 	const { createAgyAccountVault } = await import("../src/cli-agents/agy-account-vault.ts");
+	const { setAgyLoginLaunchForTests } = await import("../src/cli-agents/agy-login-hook.ts");
+	// 安全红线：测试一律无头启动登录脚本，绝不拉起真实 macOS Terminal。
+	setAgyLoginLaunchForTests((script) => ({ command: "/bin/sh", args: [script] }));
 	const { activeAgyRtAccount } = await import("../src/cli-agents/agy-account-journal.ts");
 	const { officialProfileDirs } = await import("../src/cli-agents/agy-official-profile.ts");
 	const { buildAgyEnv } = await import("../src/cli-agents/agy-launch.ts");
@@ -112,12 +115,21 @@ async function worker(dir: string, phase: string) {
 			// 2) 官方登录两次：无令牌复制、无 userinfo、邮箱用可辨识标签
 			let loginStartedCount = 0;
 			loginStarted = () => { loginStartedCount++; };
+			let firstActive: string | null = null;
 			for (const mode of ["C", "D"] as const) {
 				loginMode = mode;
 				assert.equal((await post("/google-login/start", {})).status, 200);
 				const after = await waitForGoogleLogin();
 				assert.equal(after.googleLogin?.state, "succeeded");
 				assert.match(String(after.googleLogin?.email), /^账号 \d+ · \d+月\d+日$/);
+				// 首登必须自动激活（否则卡片会一直停在未登录）；第二次登录不得抢走当前号。
+				const nowActive = (await status()).current?.subject ?? null;
+				if (firstActive === null) {
+					assert.ok(nowActive, "首次官方登录应自动激活该档案");
+					firstActive = nowActive;
+				} else {
+					assert.equal(nowActive, firstActive, "添加第二个官方账号不得切走当前号");
+				}
 			}
 			s = await status();
 			const officials = s.accounts.filter((x: { source: string }) => x.source === "google");
@@ -128,7 +140,7 @@ async function worker(dir: string, phase: string) {
 			for (const row of officials) {
 				assert.equal(existsSync(agyTokenFilePath(officialProfileDirs(dir, row.subject).home)), false, "Pi 不复制官方凭据");
 			}
-			assert.equal((await status()).current, null, "登录不改当前账号");
+			assert.equal((await status()).current?.subject, firstActive, "首登自动激活，二登保持当前号不变");
 
 			// 3) 官方切换 / 移除真正操作新元数据
 			const [c, d] = officials;
@@ -379,7 +391,7 @@ if (process.argv[2] === "--vault-worker") {
 		assert.equal(fast.loginHomeMatches, true, "登录目录就是该档案的稳定目录");
 		assert.equal(fast.probeHomeMatchesA, true, "后台校验用的是同一档案目录");
 		assert.equal(fast.stopDelta, 3, "每次切号都同步停旧进程");
-		assert.equal(fast.egressSwitchDelta, 3, "每次切号都过固定代理门禁");
+		assert.equal(fast.egressSwitchDelta, 6, "三次切号及其后台校验各自通过固定代理门禁");
 		assert.equal(fast.egressLoginDelta, 2, "登录各自过一次门禁");
 		assert.equal(fast.probeDelta, 3, "每轮切号后台校验一次");
 		assert.equal(fast.stateA, "ready");

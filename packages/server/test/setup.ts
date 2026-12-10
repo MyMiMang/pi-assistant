@@ -18,6 +18,9 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve, sep } from "node:path";
 
+const { agyLoginLaunch, setAgyLoginLaunchForTests } = await import("../src/cli-agents/agy-login-hook.ts");
+if (!agyLoginLaunch()) setAgyLoginLaunchForTests(() => { throw new Error("测试禁止打开真实终端，请注入无头启动器"); });
+
 const dataDir = mkdtempSync(join(tmpdir(), "pia-test-"));
 process.env.PIA_DATA_DIR = dataDir;
 process.env.PIA_WORKSPACE = join(dataDir, "workspace");

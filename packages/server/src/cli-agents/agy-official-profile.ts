@@ -1,89 +1,22 @@
 /**
- * 官方账号档案：真实生命周期（不透明 id、稳定私有目录、只存非敏感元数据）
+ * 官方账号档案：登录探测（真实协议，不解析令牌）。
  *
- * 硬约束：
- * - Pi 不读取、不复制、不迁移 OAuth 令牌；不调用 userinfo / 刷新接口；
- * - 登录 / 探测 / models / 聊天使用同一个档案目录（与 ACP 候选同源）；
- * - 只有官方 ACP 对 session/new 返回有效 sessionId 才算已登录；
- * - 任何 error、空 result、未知 id、握手异常都判失败，并按认证/资格/网络分类。
+ * 存取与目录解析拆到 `agy-official-store.ts`（轻量、无 ACP 依赖，供 accountScope 使用），这里只保留探测。
  */
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-import { join } from "node:path";
 import { classifyAgyAcpError } from "./agy-acp-adapter.ts";
-import { prepareAgyAcpProfile, type AgyAcpProfile } from "./agy-acp-profile.ts";
 
-export interface AgyOfficialProfile {
-	profileId: string;
-	label: string;
-	state: "ready" | "invalid";
-	createdAt: number;
-	lastUsedAt: number;
-	/** 官方 CLI 自己报出的邮箱（没有就省略），绝不由令牌推导。 */
-	email?: string;
-}
-
-interface ProfileFile {
-	version: 1;
-	profiles: AgyOfficialProfile[];
-}
-
-const FILE = "official-profiles.json";
-
-export function createProfileId(): string {
-	return `p_${randomBytes(9).toString("hex")}`;
-}
-
-export function defaultProfileLabel(createdAt: number, ordinal: number): string {
-	const d = new Date(createdAt);
-	return `账号 ${ordinal} · ${d.getMonth() + 1}月${d.getDate()}日`;
-}
-
-function filePath(dataDir: string): string {
-	return join(dataDir, "cli-agents", "antigravity", FILE);
-}
-
-/** 官方档案与聊天候选共用的隔离目录（同一份计算，避免两套路径漂移）。 */
-export function officialProfileDirs(dataDir: string, profileId: string): AgyAcpProfile {
-	return prepareAgyAcpProfile(dataDir, profileId);
-}
-
-export function listOfficialProfiles(dataDir: string): AgyOfficialProfile[] {
-	try {
-		const raw = JSON.parse(readFileSync(filePath(dataDir), "utf8")) as ProfileFile;
-		if (raw?.version !== 1 || !Array.isArray(raw.profiles)) return [];
-		return raw.profiles.filter(p => typeof p?.profileId === "string" && p.profileId.length > 0);
-	} catch {
-		return [];
-	}
-}
-
-function writeAll(dataDir: string, profiles: AgyOfficialProfile[]): void {
-	const dir = join(dataDir, "cli-agents", "antigravity");
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const target = filePath(dataDir);
-	const tmp = `${target}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify({ version: 1, profiles } satisfies ProfileFile), { mode: 0o600 });
-	renameSync(tmp, target);
-	try {
-		chmodSync(target, 0o600);
-	} catch {
-		/* 文件系统不支持时忽略 */
-	}
-}
-
-export function saveOfficialProfile(dataDir: string, profile: AgyOfficialProfile): void {
-	writeAll(dataDir, [...listOfficialProfiles(dataDir).filter(p => p.profileId !== profile.profileId), profile]);
-}
-
-export function removeOfficialProfile(dataDir: string, profileId: string): void {
-	writeAll(dataDir, listOfficialProfiles(dataDir).filter(p => p.profileId !== profileId));
-}
-
-export function nextProfileLabel(dataDir: string, now: number): string {
-	return defaultProfileLabel(now, listOfficialProfiles(dataDir).length + 1);
-}
+export {
+	createProfileId,
+	defaultProfileLabel,
+	listOfficialProfiles,
+	nextProfileLabel,
+	officialProfileDirs,
+	officialProfileOf,
+	removeOfficialProfile,
+	saveOfficialProfile,
+	type AgyOfficialProfile,
+} from "./agy-official-store.ts";
 
 export type OfficialLoginReason = "auth_required" | "entitlement_restricted" | "network" | "handshake_failed" | "cancelled";
 

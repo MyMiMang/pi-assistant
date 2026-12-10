@@ -90,7 +90,7 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
   extra: () => ({ ...(nativeInstaller.installed(id)?.version ? { version: nativeInstaller.installed(id)!.version } : {}), ...(operation ? { operation } : {}), ...(error ? { error } : {}), latestVersion: latest?.version, updateBlocked: latest?.updateBlocked, updateAvailable: updateAvailable(), untestedVersion: !!nativeInstaller.installed(id) && nativeInstaller.installed(id)?.version !== releaseFor(id === "claude-code" ? "@anthropic-ai/claude-code" : id === "codex" ? "@openai/codex" : id === "antigravity" ? "antigravity-cli" : "opencode-ai").version }),
   actions: {
    install: () => start("install"), login: () => start("login"), update: () => start("update"),
-   "check-update": async () => { if (operation || agyOfficialLogin.peek?.()?.operation === "login") throw new Error("请等当前操作完成"); latest = undefined; latest = await nativeInstaller.checkUpdate(id); return { ok: true }; },
+   "check-update": async () => { if (operation || (id === "antigravity" && agyOfficialLogin.peek?.()?.operation === "login")) throw new Error("请等当前操作完成"); latest = undefined; latest = await nativeInstaller.checkUpdate(id); return { ok: true }; },
    cancel: () => {
     if (id === "antigravity") agyOfficialLogin.cancel?.();
     controller?.abort(); nativeInstaller.cancel(id); return { ok: true };
