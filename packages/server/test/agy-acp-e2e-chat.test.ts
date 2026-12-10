@@ -209,9 +209,9 @@ test("同一 Pi 会话：反重力 → 模拟 Codex → 反重力，A → B → 
 		await promptSession(session, "第三问：切回反重力");
 		await settle(session);
 		assert.equal(lastAssistantText(session), "反重力回答", "切回反重力有正文");
-		// 同进程续用第二轮：Pi 的 MCP 桥在这条路径上把新调用判为不执行（HTTP 200、宿主零执行），
-		// 见 test/manual/agy-acp-known-gaps.md 缺口 4。这里只断言"历史工具没有被重跑"这个安全性质。
-		assert.equal(probeRuns.length, 2, "历史工具结果只作数据，没有被重跑");
+		// 常驻进程续用：这一轮的新工具调用必须真正执行一次（不是重放、也不是被当成重复调用拒掉）
+		assert.equal(probeRuns.length, 3, "同进程后续轮次的新工具调用真正执行一次");
+		assert.deepEqual(probeRuns, ["lifecycle", "lifecycle", "lifecycle"], "历史工具没有被重跑，本轮新调用只执行一次");
 		const back = trace(traceAgy).filter((l) => l.method === "prompt");
 		const last = back[back.length - 1]!;
 		assert.equal(last.pid, agyPidA, "同账号续用同一进程");
@@ -241,9 +241,20 @@ test("同一 Pi 会话：反重力 → 模拟 Codex → 反重力，A → B → 
 		const lastA = backLines.filter((l) => l.method === "prompt").pop()!;
 		assert.equal(lastA.sid, agySidA);
 		assert.match(lastA.text ?? "", /第四问|B 账号/, "只补 B 期间的增量");
-		// B 与切回 A 都是新进程（B 新开会话、A 走 load），首轮工具调用正常执行；合计 4 次，
-		// 即每次都是新进程的第一轮，没有任何历史工具被重跑。
-		assert.deepEqual(probeRuns, ["lifecycle", "lifecycle", "lifecycle", "lifecycle"], "来回切换没有重跑历史工具");
+		// 五次宿主调用 = 反重力首轮 + Codex + 同进程续轮 + B 新进程 + 切回 A 的恢复轮；每轮各一次，没有重跑历史工具
+		assert.deepEqual(probeRuns, ["lifecycle", "lifecycle", "lifecycle", "lifecycle", "lifecycle"], "来回切换没有重跑历史工具");
+		// 桥的应答必须是真执行结果，不能是「已取消」这种 HTTP 200 的假成功
+		const statuses = trace(traceAgy).filter((l) => l.method === "tool-status").map((l) => l.sid ?? "");
+		// 反重力侧共 4 轮（首轮、同进程续轮、B、切回 A）；Codex 那轮的应答记在它自己的 trace 里
+		assert.equal(statuses.length, 4, "每次反重力工具调用都有一次桥应答");
+		for (const raw of statuses) {
+			assert.match(raw, /^200 /, "桥应答 HTTP 200");
+			assert.doesNotMatch(raw, /已取消/, "HTTP 200 不等于执行成功：不能回「已取消」");
+			assert.match(raw, /probe:lifecycle/, "桥回的是真执行结果");
+		}
+		// 同进程续轮的调用落在原 PID 上，切号后的调用落在新 PID 上
+		const promptPids = trace(traceAgy).filter((l) => l.method === "prompt").map((l) => l.pid);
+		assert.equal(new Set(promptPids).size, 3, "A 首轮/续轮同 PID，B 与切回 A 各一个新 PID");
 	} finally {
 		await session.dispose?.();
 	}

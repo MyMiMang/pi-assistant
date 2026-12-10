@@ -133,6 +133,19 @@ export class BridgeRun {
 	}
 
 	/** 取消所有还没回的调用（挂起的返回「已取消」，没配上对的先到结果也作废） */
+	/**
+	 * 新一轮开始：清掉上一轮的去重记录。
+	 * 去重键是命令行给的工具调用 id，只在**一轮之内**唯一；常驻进程被复用跑下一轮时，
+	 * 同一 id 会再次出现，若沿用上一轮的 done 记录，合法调用会被当成重复调用直接回「已取消」。
+	 * 恢复重放期间的去重仍然由本轮记录保证。
+	 */
+	beginTurn(): void {
+		if (this.closed) return;
+		for (const e of this.entries.values()) if (e.state === "waiting") e.resolve?.(cancelledResult());
+		this.entries.clear();
+		this.rpcToUse.clear();
+	}
+
 	cancelAll(): void {
 		for (const e of this.entries.values()) {
 			if (e.state === "waiting") e.resolve?.(cancelledResult());

@@ -343,6 +343,8 @@ export class AcpProcess {
 		if (this.dead || !this.client || (this.opts.profile.mode === "native" && (this.promptRunning || this.opts.isPaused?.()))) return false;
 		clearTimeout(this.idleTimer);
 		this.turn = { acpIds: new Set(), acp: 0, bridge: 0, collecting: false };
+		// 常驻进程复用：上一轮的工具去重记录必须清掉，否则同 id 的新调用会被当成重复而回「已取消」
+		this.bridgeRun.beginTurn();
 		this.promptRunning = true;
 		const c = this.client;
 		this.ready = this.ready
