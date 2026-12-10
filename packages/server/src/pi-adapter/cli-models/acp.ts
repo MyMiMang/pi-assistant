@@ -102,7 +102,7 @@ interface AcpLive extends CliLive {
 
 type AcpBackend = CliBackend<AcpLive> & {
 	/** 停掉其他账号档案的常驻进程（切号前先停旧进程）；返回停掉的个数 */
-	stopAccount?: (keepScope?: string | null) => Promise<number>;
+	stopAccount?: (keepScope?: string | null, keepGeneration?: number) => Promise<number>;
 };
 
 /** replace 模式：环境必须由启动票完整给出；拿不到就拒绝启动，绝不落回宿主 baseEnv。 */
@@ -110,14 +110,25 @@ export function requireLaunchEnv(envMode: "merge" | "replace" | undefined, extra
 	if (envMode === "replace" && !extra) throw new Error(`${label} 缺少本次启动的环境（启动票未返回），已拒绝启动`);
 }
 
+export interface LaunchCtx { scope: string | null; gen: number }
+
+/** 同一份启动上下文：档案 + 单调世代都相同才算没变（A→B→A 回到同一档案也算变） */
+export function sameLaunchCtx(a: LaunchCtx, b: LaunchCtx): boolean {
+	return a.scope === b.scope && a.gen === b.gen;
+}
+
 function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	const label = cfg.profile.label;
 	const pool = new ProcessPool<AcpProcess>();
 	// 进程 → 启动时的账号档案（不按“当前”账号判定，避免切号后误认）
-	interface LaunchCtx { scope: string | null; gen: number }
 	const scopes = new Map<AcpProcess, LaunchCtx>();
 	const readCtx = (): LaunchCtx => ({ scope: deps.accountScope?.() ?? null, gen: deps.scopeGeneration?.() ?? 0 });
-	const sameCtx = (a: LaunchCtx, b: LaunchCtx) => a.scope === b.scope && a.gen === b.gen;
+	const sameCtx = sameLaunchCtx;
+	/** 进程是否已过期（按它自己启动时的档案 + 世代判定，不看“当前”） */
+	const staleProc = (proc: AcpProcess) => {
+		const c = scopes.get(proc);
+		return !!c && !sameCtx(c, readCtx());
+	};
 	/** 同一进程的退出只上报一次：新起与续用两条路径都要能结清，但不能重复结清 */
 	const exitReported = new WeakSet<object>();
 	/** 因切号被主动停掉的进程：这一轮的对照表要留着，下一轮按同一档案 session/load 续用 */
@@ -143,14 +154,18 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	return {
 		label,
 		accountScope: deps.accountScope,
-		async stopAccount(keepScope?: string | null): Promise<number> {
+		async stopAccount(keepScope?: string | null, keepGeneration?: number): Promise<number> {
 			const keep = keepScope === undefined ? (deps.accountScope?.() ?? null) : keepScope;
+			const keepGen = keepGeneration === undefined ? undefined : keepGeneration;
 			return pool.stopWhere((p) => {
-				const stale = (scopes.get(p)?.scope ?? null) !== keep;
+				const c = scopes.get(p);
+				const stale = (c?.scope ?? null) !== keep || (keepGen !== undefined && c?.gen !== keepGen);
 				if (stale) suspended.add(p);
 				return stale;
 			});
 		},
+		launchContext: (): LaunchCtx => readCtx(),
+		contextChanged: (ctx: LaunchCtx): boolean => !sameCtx(readCtx(), ctx),
 		// 切号停机不算失败：保留（Pi 会话，账号档案）对照表，切回这一档案时原样 session/load 续用
 		keepHandle: (l) => suspended.has((l as AcpLive).proc),
 		checkContinuationComposite: native,
@@ -176,7 +191,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			let initialInput = req.input;
 			// 账号档案在启动开始那一刻冻结：await 期间切号不得把新档案绑定到旧进程上
 			// 一次启动 = 一份不可变上下文（档案 + 单调世代）：环境、复用、最终校验、桥、退出结清都用它
-			const launchCtx = readCtx();
+			const launchCtx = req.ctx ?? readCtx();
 			const launchScope = launchCtx.scope;
 			const scopeChanged = () => !sameCtx(readCtx(), launchCtx);
 			if (deps.retirePerTurn) {
@@ -198,7 +213,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 				requireLaunchEnv(deps.envMode, extra, label);
 				const fresh = new AcpProcess({
 					profile: { ...cfg.profile, ...(native ? { mode: "native" as const } : {}), args: dir => [...(deps.commandArgs?.() ?? []), ...cfg.profile.args(dir)] },
-					requestPermission: context ? (params) => context.requestPermission(params) : undefined,
+					requestPermission: context ? (params) => (staleProc(fresh) ? Promise.resolve(undefined) : context.requestPermission(params)) : undefined,
 					isPaused: context ? () => context.isPaused() : undefined,
 					isWaitingForApproval: context ? () => context.isWaitingForApproval?.() ?? false : undefined,
 					command,
@@ -253,7 +268,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			const l: AcpLive = { key: req.key, accountScope: launchScope ?? undefined, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, thinking: false, cleanEnd: false, cancelPending: context ? () => context.cancelPending?.() : undefined };
 			l.offs.push(
 				proc.attach({
-					onItem: (i) => queue.push(i),
+					onItem: (i) => { if (staleProc(proc)) return; queue.push(i); },
 					onExit: (exit) => {
 						// 续用/池里复用的进程也要按身份结清（新起的那条已由 done 上报，这里会去重）
 						reportExit(proc, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted });

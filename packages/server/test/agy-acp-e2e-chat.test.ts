@@ -36,7 +36,9 @@ const dataDir = join(root, "data");
 mkdirSync(dataDir, { recursive: true });
 mkdirSync(config.agentsDir, { recursive: true });
 
-const scope = (v: string) => writeFileSync(scopeFile, v);
+// 单调世代：每次切号（含 A→B→A 回到同一档案）都推进，宿主据此识别“同一档案的新一代”
+let scopeGen = 0;
+const scope = (v: string) => { writeFileSync(scopeFile, v); scopeGen += 1; };
 scope("A");
 
 let server: ReturnType<typeof serve>;
@@ -57,6 +59,7 @@ function makeOptions(id: string, name: string, trace: string, reply: string) {
 		dataDir,
 		bridgeBaseUrl: () => baseUrl,
 		accountScope: () => (existsSync(scopeFile) ? readFileSync(scopeFile, "utf8").trim() || null : null),
+		scopeGeneration: () => scopeGen,
 		// 白名单环境不会继承任意变量：假程序的开关走显式注入的 extraEnv
 		extraEnv: () => ({ FAKE_ACP_REPLY: reply }),
 		launchEnv: async () => null,
@@ -351,4 +354,50 @@ test("每轮独立桥：轮次结束即退役进程；旧桥被拒、新轮工�
 	} finally {
 		candidate.disposeAll();
 	}
+});
+
+test("onPayload 暂停期间切 A→B→A：旧轮不启动、不发 prompt、对照表不坏；新一轮正常", async () => {
+	const session = await makeSession("e2e-onpayload-switch");
+	await promptSession(session, "第一问：建立会话");
+	await settle(session);
+	assert.match(lastAssistantText(session), /反重力回答/, "第一轮有正文");
+	const promptsBefore = trace(traceAgy).filter((l) => l.method === "prompt").length;
+	const initsBefore = trace(traceAgy).filter((l) => l.method === "initialize").length;
+
+	// 用 Pi 公开的 onPayload 钩子在真正发请求前停住
+	let release!: () => void;
+	const gate = new Promise<void>((r) => { release = r; });
+	let hits = 0;
+	const agent = (session as unknown as { agent: { onPayload?: (payload: unknown, model: unknown) => unknown } }).agent;
+	const prev = agent.onPayload;
+	agent.onPayload = async (payload, model) => {
+		if (hits++ === 0) await gate;
+		return prev ? prev(payload, model) : payload;
+	};
+
+	const paused = promptSession(session, "第二问：暂停中切号");
+	for (let i = 0; i < 200 && hits === 0; i++) await sleep(10);
+	assert.equal(hits, 1, "旧轮已经进入 onPayload 暂停点");
+
+	// 旧轮还挂着时切 A→B→A（回到同一档案，但世代已推进两代）
+	scope("B");
+	scope("A");
+	release();
+	await paused;
+	await settle(session);
+
+	const afterSwitch = trace(traceAgy);
+	assert.equal(afterSwitch.filter((l) => l.method === "prompt").length, promptsBefore, "旧轮被取消：没有发出任何 prompt");
+	assert.equal(afterSwitch.filter((l) => l.method === "initialize").length, initsBefore, "旧轮被取消：没有为它新起进程");
+
+	// 对照表没坏：同一聊天继续对话，照常走 A 的会话并拿到正文
+	agent.onPayload = prev;
+	await promptSession(session, "第三问：切回后继续");
+	await settle(session);
+	assert.match(lastAssistantText(session), /反重力回答/, "新一轮正常拿到正文");
+	const promptsAfter = trace(traceAgy).filter((l) => l.method === "prompt");
+	assert.equal(promptsAfter.length, promptsBefore + 1, "只有新一轮这一次 prompt");
+	const last = promptsAfter.at(-1)!;
+	// 旧轮被取消时一个字都没发；第二轮的用户文本会作为 Pi 历史的一部分随下一轮增量补发（正常语义）
+	assert.ok((last.text ?? "").includes("第三问"), "新一轮的输入确实到达官方会话");
 });

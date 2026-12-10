@@ -36,6 +36,8 @@ export interface LaunchRequest {
 	/** 续用的会话 / 线程 id；没有 = 新开 */
 	resumeSessionId?: string;
 	input: CliInput;
+	/** 宿主冻结的启动上下文（档案 + 单调世代）；后端消费同一份，不自己重冻 */
+	ctx?: { scope: string | null; gen: number };
 	/** native 协商后无法 load 时的新会话完整输入；不用于任意错误重试。 */
 	freshInput: CliInput;
 	/** Validate additional backend framing before a protected request can enter RPC. */
@@ -101,6 +103,10 @@ export interface CliBackend<L extends CliLive> {
 	composite(modelId: string, tools: Tool[], systemPrompt: string | undefined, key?: string, sandbox?: CliFrameOptions['piaSandbox']): string;
 	/** 启动 / 续用并发出首条输入；失败抛错（message 就是给用户看的中文说明） */
 	launch(req: LaunchRequest): Promise<L>;
+	/** 宿主在查 handle 那一刻捕获的不可变启动上下文（档案 + 单调世代） */
+	launchContext?(): { scope: string | null; gen: number };
+	/** 跨异步后复核：与捕获的那份是否已不同（A→B→A 也算不同） */
+	contextChanged?(ctx: { scope: string | null; gen: number }): boolean;
 	/** Pi 执行完工具回来：先交插话，再把结果回给挂着的那几个调用（`ids` = 之前挂着的 toolCall id） */
 	resume(live: L, cont: Continuation, ids: string[], checkFramed?: LaunchRequest["checkFramed"]): Promise<void>;
 	/** 打断运行（结束进程 / `turn/interrupt`），尽力而为；不负责从表里删 */
@@ -249,7 +255,10 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 	function prepare(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined) {
 		const piTools = getCurrentTools(context.messages);
 		const account = backend.accountScope?.();
-		const scope = account && account !== "legacy" ? account : "";
+		// 宿主在查 handle 的那一刻捕获一份不可变上下文（档案 + 单调世代）：后续读/写对照表、
+		// 构造请求、跨 onPayload 异步复核，以及 backend 内部都用这一份，不再重读“当前”。
+		const launchCtx = backend.launchContext?.() ?? { scope: account ?? null, gen: 0 };
+		const scope = launchCtx.scope && launchCtx.scope !== "legacy" ? launchCtx.scope : "";
 		const messages = conversationOf(context.messages);
 		const oneShot = piTools.length === 0;
 		const key = oneShot ? undefined : (options?.sessionId ?? `h:${messages[0] ? messageHash(messages[0]) : "empty"}`);
@@ -261,7 +270,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
 		const intent = options;
 		const recovery = intent?.piaContextRecovery;
-		const previous = key ? store.get(key, scope) : undefined;
+		const previous = key ? store.get(key, launchCtx.scope ?? undefined) : undefined;
 		const summaryHash = capabilities.tracksCompactionEntry ? channelSummaryHash(messages, intent?.piaCompactionEntry) : undefined;
 		const hasSummary = !!summaryOf(messages);
 		const summaryChanged = Boolean(summaryHash && summaryHash !== previous?.summaryHash);
@@ -307,7 +316,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				if (inputChars(input) > backend.freshInputMaxChars) return input;
 			}
 		};
-		return { deferred, tightenFresh, gateway, piTools, account, scope, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
+		return { launchCtx, deferred, tightenFresh, gateway, piTools, account, scope, messages, oneShot, key, tools, systemPrompt, intent, recovery, previous, summaryHash, hasSummary, existing, composite, toolPackHandoff, cont, protectedSend, freshInput, project, choosePlan, payloadFor, oversizedFresh, leading };
 	}
 
 	function predictFrame(model: Model<Api>, context: TranscriptContext, options?: CliFrameOptions): CliFramePrediction | undefined {
@@ -402,7 +411,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			let l: L;
 			let freshHashes: TurnStateBaseline | undefined;
 			try {
-				if (account !== backend.accountScope?.()) return b.fail("error", "Antigravity 账号已变化，请重新发送。");
+				if (backend.contextChanged?.(p.launchCtx)) return b.fail("error", "Antigravity 账号已变化，请重新发送。");
 				const fresh = freshInput();
 				if (payload.resumeSessionId && backend.checkContinuationComposite) freshHashes = projectCliTurnState(fresh, leading).hashes;
 				intent?.piaModelSelection?.throwIfAborted();
@@ -424,7 +433,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						memory: before.memory === after.memory ? before.memory : null,
 					} : unknownTurnState);
 				}
-				l = await backend.launch({ signal: options?.signal && intent?.piaModelSelection ? AbortSignal.any([options.signal, intent.piaModelSelection]) : options?.signal ?? intent?.piaModelSelection, key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
+				l = await backend.launch({ ctx: p.launchCtx, signal: options?.signal && intent?.piaModelSelection ? AbortSignal.any([options.signal, intent.piaModelSelection]) : options?.signal ?? intent?.piaModelSelection, key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);
