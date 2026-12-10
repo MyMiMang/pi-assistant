@@ -159,7 +159,7 @@ async function worker(dir: string, phase: string) {
 }
 
 
-type FastMode = "fast" | "fast-invalid" | "sync-fail" | "proxy-cut" | "skip-userinfo" | "switch-google" | "chain";
+type FastMode = "fast" | "fast-invalid" | "sync-fail" | "proxy-cut" | "skip-userinfo" | "switch-google" | "chain" | "busy";
 type FastResult = Record<string, unknown>;
 
 async function fastWorker(dir: string, mode: FastMode) {
@@ -171,7 +171,7 @@ async function fastWorker(dir: string, mode: FastMode) {
 	const { listOfficialProfiles, officialProfileDirs } = await import("../src/cli-agents/agy-official-profile.ts");
 
 	const storage = new EncryptedCredentialStore();
-	const counts = { probe: 0, stopOld: 0, refresh: 0, changed: 0, egressSwitch: 0, egressLogin: 0, settingsChanged: 0 };
+	const counts = { probe: 0, stopOld: 0, refresh: 0, changed: 0, egressSwitch: 0, egressLogin: 0, settingsChanged: 0, proxyBound: 0 };
 	const probeHomes: string[] = [];
 	let probeFails = false;
 	let holdProbe = false;
@@ -210,6 +210,7 @@ async function fastWorker(dir: string, mode: FastMode) {
 		},
 		loginCli,
 		probeCli,
+		onProxyBound: () => { counts.proxyBound++; },
 	});
 	const signal = new AbortController().signal;
 	const snapshot = () => ({ ...counts });
@@ -232,6 +233,34 @@ async function fastWorker(dir: string, mode: FastMode) {
 
 	let out: Record<string, unknown> = {};
 	try {
+		if (mode === "busy") {
+			// 登录进行中：状态只读、报告忙态，不触发探测；取消后迟到结果不得写元数据或绑定代理。
+			holdProbe = true;
+			const beforeIds = new Set(listOfficialProfiles(dir).map(p => p.profileId));
+			assert.deepEqual(await vault.startGoogleLogin({ proxyId: "proxy-1" }), { state: "running" });
+			const s1 = await vault.status();
+			const s1b = await vault.status();
+			const probeBase = counts.probe;
+			const s1c = await vault.status();
+			out.operation = s1.operation;
+			out.pending = s1.statusPending;
+			out.busy = s1.busy;
+			// 忙态读状态不得新增探测：以后续读取的增量为准（登录自身的探测不在此列）。
+			out.probeDuringStatus = counts.probe - probeBase;
+			out.secondReadSame = s1b.operation === s1.operation && s1c.operation === s1.operation;
+			vault.cancelGoogleLogin();
+			for (const g of gates.splice(0)) g();
+			await delay(60);
+			const s2 = await vault.status();
+			out.state = s2.googleLogin?.state ?? null;
+			out.newProfiles = listOfficialProfiles(dir).filter(p => !beforeIds.has(p.profileId)).length;
+			out.proxyBound = counts.proxyBound;
+			out.operationAfter = s2.operation;
+			holdProbe = false;
+			writeFileSync(join(dir, "fast-result.json"), JSON.stringify(out));
+			return;
+		}
+
 		const a = await login();
 		const b = await login();
 		const loginHomes = [...probeHomes];
@@ -362,6 +391,17 @@ if (process.argv[2] === "--vault-worker") {
 		assert.ok((invalid.settingsChanged as number) >= 1, "认证失效要通知设置页");
 		assert.equal(invalid.stateB, "ready", "只影响失效的那个档案");
 
+
+		const busy = await run("busy");
+		assert.equal(busy.operation, "login", "登录进行中状态报告 operation=login");
+		assert.equal(busy.pending, true, "登录进行中 statusPending=true");
+		assert.equal(busy.busy, true, "登录进行中 busy=true");
+		assert.equal(busy.probeDuringStatus, 0, "忙态读状态不得触发探测");
+		assert.equal(busy.secondReadSame, true, "连续两次读取仍是同一忙态");
+		assert.equal(busy.state, "cancelled", "取消后进入 cancelled，不留 running");
+		assert.equal(busy.newProfiles, 0, "取消后的迟到探测结果不得写元数据");
+		assert.equal(busy.proxyBound, 0, "取消后不得绑定代理");
+		assert.equal(busy.operationAfter, null, "结束后忙态清空");
 		const cut = await run("proxy-cut");
 		assert.equal(cut.code, "proxy_unreachable", "代理不可用要带明确错误码");
 		assert.equal(cut.currentBefore, cut.active, "代理失败后当前账号不变");

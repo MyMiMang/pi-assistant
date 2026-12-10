@@ -295,12 +295,17 @@ export function createAgyAccountVault({
 			const hasCli = !!probeCli || !!resolveCliCommand();
 			const hasGoogleLogin = !!s && (!!loginCli || !!resolveCliCommand()) && hasCli;
 			const current = activeAgyRtAccount();
+			// 忙态只读：不触发任何探测/刷新，只报告当前占用方，供前端禁用入口。
+			const busyNow = !!googleLoginController || busy || quotaRefreshing;
 			return {
 				available: !!s,
 				canAdd: !!s && hasCli,
 				canSwitch: !!s && hasCli,
 				canGoogleLogin: hasGoogleLogin,
 				googleLogin,
+				busy: busyNow,
+				operation: googleLoginController ? ("login" as const) : quotaRefreshing ? ("quota" as const) : busy ? ("switch" as const) : null,
+				statusPending: googleLogin?.state === "running" || busyNow,
 				current,
 				// 官方档案：只暴露非敏感元数据；旧 RT 记录只读展示且一律禁用。
 				accounts: [
@@ -325,52 +330,50 @@ export function createAgyAccountVault({
 			googleLoginController = controller;
 			googleLogin = { state: "running" };
 			void (async () => {
-				// 第一步就落在最终稳定档案目录：官方状态可能绑定路径，登录 / 探测 / models / 聊天共用同一处。
-				const profileId = createProfileId();
-				let dirs: ReturnType<typeof officialProfileDirs>;
 				try {
-					dirs = officialProfileDirs(dataDir(), profileId);
-				} catch (err) {
-					throw err instanceof AgyRtError ? err : new AgyRtError("import_unavailable");
-				}
-				const cmd = resolveCliCommand();
-				if (!cmd) throw new AgyRtError("import_unavailable");
-				try {
+					// 第一步就落在最终稳定档案目录：官方状态可能绑定路径，登录 / 探测 / models / 聊天共用同一处。
+					const profileId = createProfileId();
+					const profile = officialProfileDirs(dataDir(), profileId);
+					const cmd = resolveCliCommand();
+					if (!cmd) throw new AgyRtError("import_unavailable");
 					await withEgress({ purpose: "login", proxyId: requestedProxy, signal: controller.signal }, async egress => {
-						const loginEnv = agyAcpEnv({ profile: dirs, baseEnv: process.env, egressEnv: egress.env });
-						if (loginCli) await loginCli(dirs.home, controller.signal);
-						else await terminalAuth({ command: cmd, args: [...(commandArgs?.() ?? []), "acp", "--login"], env: loginEnv, root: dirs.runsRoot, signal: controller.signal });
+						const loginEnv = agyAcpEnv({ profile, baseEnv: process.env, egressEnv: egress.env });
+						if (loginCli) await loginCli(profile.home, controller.signal);
+						else await terminalAuth({ command: cmd, args: [...(commandArgs?.() ?? []), "acp", "--login"], env: loginEnv, root: profile.runsRoot, signal: controller.signal });
 						controller.signal.throwIfAborted();
 						// 只用官方 ACP 判定登录：不读令牌、不调 userinfo / 刷新接口。
-						// 测试替身沿用既有 probeCli 注入位；真实路径只用官方 ACP 探测。
 						const verdict = probeCli
 							? await (async (): Promise<{ loggedIn: boolean; email?: string; reason?: string }> => {
 									try {
-										await probeCli(dirs.home, controller.signal);
+										await probeCli(profile.home, controller.signal);
 										return { loggedIn: true };
 									} catch (err) {
 										return { loggedIn: false, reason: classifyLoginFailure(err instanceof Error ? err.message : String(err)) };
 									}
 								})()
-							: await probeOfficialLogin({ command: cmd, args: commandArgs?.() ?? [], env: loginEnv, cwd: dirs.workDir, signal: controller.signal });
+							: await probeOfficialLogin({ command: cmd, args: commandArgs?.() ?? [], env: loginEnv, cwd: profile.workDir, signal: controller.signal });
+						// 探测返回后、落盘前再确认一次：取消后的迟到结果不得写元数据或绑定代理。
+						controller.signal.throwIfAborted();
 						if (!verdict.loggedIn) throw new AgyRtError(verdict.reason === "auth_required" ? "cli_unverified" : "import_failed");
 						const now = Date.now();
 						const label = verdict.email ?? nextProfileLabel(dataDir(), now);
 						saveOfficialProfile(dataDir(), { profileId, label, state: "ready", createdAt: now, lastUsedAt: now, ...(verdict.email ? { email: verdict.email } : {}) });
+						controller.signal.throwIfAborted();
 						onQuotaTargetChanged?.(profileId);
 						googleLogin = { state: "succeeded", email: label };
 						if (requestedProxy) onProxyBound?.(profileId, requestedProxy);
-				});
+					});
 				} catch (err) {
 					// 取消 / 失败都不删除档案目录：既有账号不受影响，新档案留待重试。
 					if (controller.signal.aborted) googleLogin = { state: "cancelled" };
 					else if (err instanceof AgyRtError) googleLogin = { state: "failed", code: err.code };
 					else {
-						// 只有官方明确认证拒绝才需要重新登录；网络/代理/资格受限分别给码，不误标账号失效。
 						const kind = classifyAgyFailure(err instanceof Error ? err.message : String(err));
 						googleLogin = { state: "failed", code: kind === "unknown" ? "import_failed" : failureCode(kind) };
 					}
 				} finally {
+					// 无论从哪一步退出都不留 running。
+					if (googleLogin?.state === "running") googleLogin = { state: controller.signal.aborted ? "cancelled" : "failed", code: "import_failed" };
 					if (googleLoginController === controller) googleLoginController = null;
 				}
 			})();
