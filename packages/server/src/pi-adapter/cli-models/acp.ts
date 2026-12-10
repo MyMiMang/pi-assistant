@@ -61,6 +61,8 @@ export interface AcpDeps {
 	scopeGeneration?: () => number;
 	/** 子进程环境策略：merge（默认，沿用现状）| replace（启动票给的就是完整环境，不合并宿主 baseEnv） */
 	envMode?: "merge" | "replace";
+	/** 每轮独立桥：不跨轮复用进程，一轮结束同步撤销旧桥受理并退役，下一轮启动前等旧进程退出 */
+	retirePerTurn?: boolean;
 	/** 进程身份生命周期：宿主据 scope + key + pid 结清，不按全局当前轮 */
 	processHooks?: {
 		started?: (info: AcpProcessInfo) => void;
@@ -103,6 +105,11 @@ type AcpBackend = CliBackend<AcpLive> & {
 	stopAccount?: (keepScope?: string | null) => Promise<number>;
 };
 
+/** replace 模式：环境必须由启动票完整给出；拿不到就拒绝启动，绝不落回宿主 baseEnv。 */
+export function requireLaunchEnv(envMode: "merge" | "replace" | undefined, extra: NodeJS.ProcessEnv | null | undefined, label: string): void {
+	if (envMode === "replace" && !extra) throw new Error(`${label} 缺少本次启动的环境（启动票未返回），已拒绝启动`);
+}
+
 function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	const label = cfg.profile.label;
 	const pool = new ProcessPool<AcpProcess>();
@@ -115,6 +122,8 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	const exitReported = new WeakSet<object>();
 	/** 因切号被主动停掉的进程：这一轮的对照表要留着，下一轮按同一档案 session/load 续用 */
 	const suspended = new WeakSet<AcpProcess>();
+	/** 每轮独立桥模式下正在退出的进程：下一轮启动前必须等它真正退出 */
+	const dying = new Map<string, Promise<void>>();
 	const reportExit = (proc: AcpProcess, key: string | undefined, exit: { code: number | null; signal: string | null; aborted: boolean }, ctx = scopes.get(proc) ?? null) => {
 		const scope = ctx?.scope ?? null;
 		if (exitReported.has(proc)) return;
@@ -170,7 +179,12 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			const launchCtx = readCtx();
 			const launchScope = launchCtx.scope;
 			const scopeChanged = () => !sameCtx(readCtx(), launchCtx);
-			let proc = await pool.take(req.key, req.composite, (p) => { const c = scopes.get(p); return !!c && sameCtx(c, launchCtx) && !!req.resumeSessionId && p.sessionId === req.resumeSessionId; });
+			if (deps.retirePerTurn) {
+				// 每轮独立桥：不复用旧进程，且必须等旧 PID 真正退出（同一 Pi 会话仍按档案 session/load 续用）
+				const pending = dying.get(req.key ?? "");
+				if (pending) await pending;
+			}
+			let proc = deps.retirePerTurn ? undefined : await pool.take(req.key, req.composite, (p) => { const c = scopes.get(p); return !!c && sameCtx(c, launchCtx) && !!req.resumeSessionId && p.sessionId === req.resumeSessionId; });
 			if (proc && scopeChanged()) {
 				proc.shutdown();
 				throw new Error(`${label} 的账号在续用过程中已切换，本次启动已取消`);
@@ -179,8 +193,9 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			if (!proc) {
 				const dir = join(deps.dataDir, "cli-models");
 				// 本次启动的环境（含代理门禁结果）一次性取好；拒绝就抛错，不降级直连
-				const extra = (await deps.launchEnv?.({ ...req, generation: launchCtx.gen })) ?? null;
+				const extra = (await deps.launchEnv?.({ ...req, scope: launchCtx.scope, generation: launchCtx.gen })) ?? null;
 				if (scopeChanged()) throw new Error(`${label} 的账号在启动过程中已切换，本次启动已取消`);
+				requireLaunchEnv(deps.envMode, extra, label);
 				const fresh = new AcpProcess({
 					profile: { ...cfg.profile, ...(native ? { mode: "native" as const } : {}), args: dir => [...(deps.commandArgs?.() ?? []), ...cfg.profile.args(dir)] },
 					requestPermission: context ? (params) => context.requestPermission(params) : undefined,
@@ -197,14 +212,21 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					collectMs: deps.collectMs,
 					settleMs: deps.settleMs,
 					idleMs: deps.idleMs,
+					retireAfterTurn: deps.retirePerTurn,
 					baseEnv: extra ? (deps.envMode === "replace" ? extra : { ...deps.baseEnv, ...extra }) : deps.baseEnv,
 					extraEnv: deps.extraEnv?.(),
 					bridge: deps.bridge ?? toolBridge,
 					toolGate: deps.toolGate,
 					scope: launchScope,
+					generation: launchCtx.gen,
 					key: req.key,
 				});
 				fresh.start();
+				if (deps.retirePerTurn) {
+					const k = req.key ?? "";
+					const done = fresh.done.then(() => { if (dying.get(k) === done) dying.delete(k); });
+					dying.set(k, done);
+				}
 				scopes.set(fresh, launchCtx);
 				deps.processHooks?.started?.(info(fresh, req.key));
 				const started = fresh;

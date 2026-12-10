@@ -71,10 +71,12 @@ export function profileFor(dataDir: string, scope: string | null) {
 }
 
 /** 默认闸门：只按「本进程启动时冻结的档案」判定，切号后旧进程的调用一律拦下。 */
-export function agyAcpToolGate(o: Pick<AgyAcpCandidateOptions, "accountScope">) {
-	return (call: { toolUseId: string; name: string; args: unknown }, ctx: { pid: number | undefined; scope: string | null; key: string }) => {
+export function agyAcpToolGate(o: Pick<AgyAcpCandidateOptions, "accountScope" | "scopeGeneration">) {
+	return (call: { toolUseId: string; name: string; args: unknown }, ctx: { pid: number | undefined; scope: string | null; key: string; generation?: number }) => {
 		const current = o.accountScope();
-		if (ctx.scope === current) return null;
+		// 档案相同还不够：A→B→A 回到同一档案时世代已变，旧 A 的进程不能被重新放行
+		const sameGen = o.scopeGeneration ? ctx.generation === o.scopeGeneration() : true;
+		if (ctx.scope === current && sameGen) return null;
 		return { content: [{ type: "text" as const, text: "已取消（账号已切换）" }], isError: true };
 	};
 }
@@ -90,7 +92,9 @@ export function agyAcpLaunchKit(o: AgyLaunchKitOptions) {
 	 */
 	const launchEnv = async (req: { key?: string; scope?: string | null; generation?: number }) => {
 		// 启动上下文由通用层冻结后传入；没有就按当前读一次（独立调用场景）
-		const scope = req.scope === undefined ? o.accountScope() : req.scope;
+		// 只认通用层冻结后传进来的档案；缺了就是调用方用错，绝不回读“当前账号”
+		if (req.scope === undefined) throw new Error("反重力 ACP 启动缺少冻结的账号档案（launchEnv 必须由通用层传入 scope）");
+		const scope = req.scope;
 		const profile = profileFor(o.dataDir, scope);
 		const gateEnv = (await o.launchEnv({ key: req.key ?? "", scope, generation: req.generation })) ?? null;
 		// 门禁只允许给出代理变量，别的一概不采信
@@ -149,8 +153,8 @@ export function createAgyAcpCandidate(o: AgyAcpCandidateOptions): AgyAcpCandidat
 			launchEnv: kit.launchEnv,
 			envMode: "replace",
 			baseEnv: o.baseEnv?.(),
-			// 每轮独立桥：一轮结束后立刻空闲退出，下一轮必然是新进程 + 新桥凭据（异常 / 取消同样退役）
-			...(o.retirePerTurn ? { idleMs: 1 } : {}),
+			// 每轮独立桥：禁复用、一轮结束同步撤桥并退役、下一轮等旧 PID 退出（异常 / 取消同样退役）
+			...(o.retirePerTurn ? { retirePerTurn: true } : {}),
 			toolGate: o.toolGate ?? agyAcpToolGate(o),
 			processHooks: o.processHooks,
 			bridgeBaseUrl: o.bridgeBaseUrl,

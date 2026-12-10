@@ -96,6 +96,8 @@ export interface AcpProcessOptions {
 	collectMs?: number;
 	settleMs?: number;
 	idleMs?: number;
+	/** 每轮独立桥：一轮结束（正常 / 取消）同步撤销桥受理并让进程退役，不跨轮复用 */
+	retireAfterTurn?: boolean;
 	baseEnv?: NodeJS.ProcessEnv;
 	extraEnv?: Record<string, string>;
 	/**
@@ -105,7 +107,9 @@ export interface AcpProcessOptions {
 	 */
 	envOverride?: (input: { baseEnv?: NodeJS.ProcessEnv; command: string; dataDir: string; runDir: string; extra?: Record<string, string> }) => NodeJS.ProcessEnv;
 	/** 调用前闸门（按进程身份判定，宿主用它拦旧账号/旧进程的调用） */
-	toolGate?: (call: BridgeCall, ctx: { pid: number | undefined; scope: string | null; key: string }) => CallToolResult | null;
+	toolGate?: (call: BridgeCall, ctx: { pid: number | undefined; scope: string | null; key: string; generation?: number }) => CallToolResult | null;
+	/** 启动世代（与 scope 一起构成进程身份；A→B→A 时同一档案也是新世代） */
+	generation?: number;
 	/** 本进程启动时冻结的账号档案（只读，不随后续切号变化） */
 	scope?: string | null;
 	/** 会话键（宿主侧标识，闸门据此判定归属） */
@@ -185,7 +189,7 @@ export class AcpProcess {
 			callKey: () => undefined,
 			onCall: (c) => this.onBridgeCall(c),
 			// 调用前闸门按「进程身份」判定：本进程启动时冻结的档案 + 当前 pid + 会话键
-			onToolCallGate: opts.toolGate ? (call) => opts.toolGate!(call, { pid: this.client?.pid, scope: opts.scope ?? null, key: opts.key ?? "" }) : undefined,
+			onToolCallGate: opts.toolGate ? (call) => opts.toolGate!(call, { pid: this.client?.pid, scope: opts.scope ?? null, key: opts.key ?? "", generation: opts.generation }) : undefined,
 		});
 		this.done = new Promise((resolve) => {
 			this.resolveDone = resolve;
@@ -504,7 +508,14 @@ export class AcpProcess {
 		return () => {
 			if (this.sink !== sink) return;
 			this.sink = undefined;
-			if (!this.dead) this.armIdle();
+			if (this.dead) return;
+			if (this.opts.retireAfterTurn) {
+				// 先同步撤销旧桥受理（在途调用立刻失败），再让进程退役；下一轮由上层等旧 PID 退出后新起
+				this.bridgeRun.cancelAll();
+				this.shutdown();
+				return;
+			}
+			this.armIdle();
 		};
 	}
 

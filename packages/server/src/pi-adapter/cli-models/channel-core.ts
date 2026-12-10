@@ -41,6 +41,8 @@ export interface LaunchRequest {
 	/** Validate additional backend framing before a protected request can enter RPC. */
 	checkFramed?: (input: CliInput, value: unknown) => void;
 	tools: Tool[];
+	/** 启动时冻结的账号档案（与 generation 一起绑定一次启动；launchEnv 用它，不再回读当前） */
+	scope?: string | null;
 	/** 账号档案的单调世代（同一档案切走再切回也会变），启动冻结与最终校验用它识别 A→B→A */
 	generation?: number;
 	oneShot: boolean;

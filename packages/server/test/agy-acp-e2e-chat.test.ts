@@ -317,9 +317,8 @@ test("每轮独立桥：轮次结束即退役进程；旧桥被拒、新轮工�
 		assert.ok(envLine, "子进程报告了环境探针");
 		assert.match(envLine!.sid ?? "", /PIA_HOST_SENTINEL=absent/, "宿主基础环境的哨兵值没有进入子进程");
 		const pid1 = trace(t4).filter((l) => l.method === "prompt")[0]!.pid;
-		for (let i = 0; i < 200 && alive(pid1); i++) await sleep(20);
-		assert.equal(alive(pid1), false, "一轮结束后进程已退役，旧桥随之失效");
 
+		// 不等旧 PID 退出就直接提交第二轮：新进程必须由「等待旧进程退出」保证，而不是靠测试 sleep
 		await promptSession(session, "第二轮：还需要工具");
 		await settle(session);
 		assert.equal(lastAssistantText(session), "每轮独立回答");
@@ -327,15 +326,28 @@ test("每轮独立桥：轮次结束即退役进程；旧桥被拒、新轮工�
 		const prompts = trace(t4).filter((l) => l.method === "prompt");
 		assert.equal(prompts.length, 2);
 		assert.notEqual(prompts[1]!.pid, pid1, "第二轮用新进程与新桥凭据");
-		assert.equal(alive(pid1), false, "旧进程仍然不在");
+		assert.equal(alive(pid1), false, "第二轮启动前旧 PID 已真正退出");
 
-		// 取消同样要退役：取消后下一轮必须是新进程
+		// 取消：第三轮必须真的拿到 PID 并进入 prompt，再取消；之后第三 PID 与它的桥都失效，下一轮正常
 		const pid2 = prompts[1]!.pid;
-		await promptSession(session, "第三轮：马上取消");
+		const third = promptSession(session, "第三轮：马上取消").catch(() => {});
+		for (let i = 0; i < 200 && trace(t4).filter((l) => l.method === "prompt").length < 3; i++) await sleep(20);
+		const pid3 = trace(t4).filter((l) => l.method === "prompt")[2]?.pid;
+		assert.ok(pid3 && pid3 !== pid2, "第三轮已实际取得新 PID 并进入 prompt");
+		assert.equal(alive(pid3!), true, "取消前第三轮进程仍在");
 		abortSession(session);
+		await third;
 		await settle(session);
-		for (let i = 0; i < 200 && alive(pid2); i++) await sleep(20);
-		assert.equal(alive(pid2), false, "取消后进程同样退役");
+		for (let i = 0; i < 200 && alive(pid3!); i++) await sleep(20);
+		assert.equal(alive(pid3!), false, "取消后第三轮进程同样退役，旧桥随之失效");
+
+		await promptSession(session, "第四轮：取消之后仍要正常");
+		await settle(session);
+		assert.equal(lastAssistantText(session), "每轮独立回答");
+		const prompts4 = trace(t4).filter((l) => l.method === "prompt");
+		assert.equal(prompts4.length, 4);
+		assert.notEqual(prompts4[3]!.pid, pid3, "取消后的下一轮用新进程与新桥凭据");
+		assert.deepEqual(probeRuns, ["lifecycle", "lifecycle", "lifecycle"], "取消那一轮没有执行工具，第四轮只执行一次");
 	} finally {
 		candidate.disposeAll();
 	}
