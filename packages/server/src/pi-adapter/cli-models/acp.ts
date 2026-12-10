@@ -57,6 +57,10 @@ export interface AcpDeps {
 	accountScope?: () => string | null;
 	/** 每次启动前取本次环境（含代理门禁）；抛错即拒绝启动，返回 null = 不带额外环境 */
 	launchEnv?: (req: LaunchRequest) => Promise<NodeJS.ProcessEnv | null>;
+	/** 账号档案的单调世代：同一档案切走再切回也会变，用于识别 A→B→A（不给 = 只比档案） */
+	scopeGeneration?: () => number;
+	/** 子进程环境策略：merge（默认，沿用现状）| replace（启动票给的就是完整环境，不合并宿主 baseEnv） */
+	envMode?: "merge" | "replace";
 	/** 进程身份生命周期：宿主据 scope + key + pid 结清，不按全局当前轮 */
 	processHooks?: {
 		started?: (info: AcpProcessInfo) => void;
@@ -103,17 +107,21 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	const label = cfg.profile.label;
 	const pool = new ProcessPool<AcpProcess>();
 	// 进程 → 启动时的账号档案（不按“当前”账号判定，避免切号后误认）
-	const scopes = new Map<AcpProcess, string | null>();
+	interface LaunchCtx { scope: string | null; gen: number }
+	const scopes = new Map<AcpProcess, LaunchCtx>();
+	const readCtx = (): LaunchCtx => ({ scope: deps.accountScope?.() ?? null, gen: deps.scopeGeneration?.() ?? 0 });
+	const sameCtx = (a: LaunchCtx, b: LaunchCtx) => a.scope === b.scope && a.gen === b.gen;
 	/** 同一进程的退出只上报一次：新起与续用两条路径都要能结清，但不能重复结清 */
 	const exitReported = new WeakSet<object>();
 	/** 因切号被主动停掉的进程：这一轮的对照表要留着，下一轮按同一档案 session/load 续用 */
 	const suspended = new WeakSet<AcpProcess>();
-	const reportExit = (proc: AcpProcess, key: string | undefined, exit: { code: number | null; signal: string | null; aborted: boolean }, scope = scopes.get(proc) ?? null) => {
+	const reportExit = (proc: AcpProcess, key: string | undefined, exit: { code: number | null; signal: string | null; aborted: boolean }, ctx = scopes.get(proc) ?? null) => {
+		const scope = ctx?.scope ?? null;
 		if (exitReported.has(proc)) return;
 		exitReported.add(proc);
 		deps.processHooks?.exited?.({ ...info(proc, key), scope, exit });
 	};
-	const info = (proc: AcpProcess, key: string | undefined): AcpProcessInfo => ({ scope: scopes.get(proc) ?? null, key, pid: proc.pid, sessionId: proc.sessionId });
+	const info = (proc: AcpProcess, key: string | undefined): AcpProcessInfo => ({ scope: scopes.get(proc)?.scope ?? null, key, pid: proc.pid, sessionId: proc.sessionId });
 	const native = cfg.mode === "native";
 	const nativeContext = (key: string | undefined) => {
 		const context = getNativeSessionContext(key);
@@ -129,7 +137,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 		async stopAccount(keepScope?: string | null): Promise<number> {
 			const keep = keepScope === undefined ? (deps.accountScope?.() ?? null) : keepScope;
 			return pool.stopWhere((p) => {
-				const stale = (scopes.get(p) ?? null) !== keep;
+				const stale = (scopes.get(p)?.scope ?? null) !== keep;
 				if (stale) suspended.add(p);
 				return stale;
 			});
@@ -158,9 +166,11 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			check();
 			let initialInput = req.input;
 			// 账号档案在启动开始那一刻冻结：await 期间切号不得把新档案绑定到旧进程上
-			const launchScope = deps.accountScope?.() ?? null;
-			const scopeChanged = () => (deps.accountScope?.() ?? null) !== launchScope;
-			let proc = await pool.take(req.key, req.composite, (p) => (scopes.get(p) ?? null) === launchScope && !!req.resumeSessionId && p.sessionId === req.resumeSessionId);
+			// 一次启动 = 一份不可变上下文（档案 + 单调世代）：环境、复用、最终校验、桥、退出结清都用它
+			const launchCtx = readCtx();
+			const launchScope = launchCtx.scope;
+			const scopeChanged = () => !sameCtx(readCtx(), launchCtx);
+			let proc = await pool.take(req.key, req.composite, (p) => { const c = scopes.get(p); return !!c && sameCtx(c, launchCtx) && !!req.resumeSessionId && p.sessionId === req.resumeSessionId; });
 			if (proc && scopeChanged()) {
 				proc.shutdown();
 				throw new Error(`${label} 的账号在续用过程中已切换，本次启动已取消`);
@@ -169,7 +179,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			if (!proc) {
 				const dir = join(deps.dataDir, "cli-models");
 				// 本次启动的环境（含代理门禁结果）一次性取好；拒绝就抛错，不降级直连
-				const extra = (await deps.launchEnv?.(req)) ?? null;
+				const extra = (await deps.launchEnv?.({ ...req, generation: launchCtx.gen })) ?? null;
 				if (scopeChanged()) throw new Error(`${label} 的账号在启动过程中已切换，本次启动已取消`);
 				const fresh = new AcpProcess({
 					profile: { ...cfg.profile, ...(native ? { mode: "native" as const } : {}), args: dir => [...(deps.commandArgs?.() ?? []), ...cfg.profile.args(dir)] },
@@ -187,7 +197,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					collectMs: deps.collectMs,
 					settleMs: deps.settleMs,
 					idleMs: deps.idleMs,
-					baseEnv: extra ? { ...deps.baseEnv, ...extra } : deps.baseEnv,
+					baseEnv: extra ? (deps.envMode === "replace" ? extra : { ...deps.baseEnv, ...extra }) : deps.baseEnv,
 					extraEnv: deps.extraEnv?.(),
 					bridge: deps.bridge ?? toolBridge,
 					toolGate: deps.toolGate,
@@ -195,14 +205,14 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					key: req.key,
 				});
 				fresh.start();
-				scopes.set(fresh, launchScope);
+				scopes.set(fresh, launchCtx);
 				deps.processHooks?.started?.(info(fresh, req.key));
 				const started = fresh;
 				void fresh.done.then((exit) => {
 					// 先取启动时的档案，再出表：idle exit 也要带着启动档案上报
-					const doneScope = scopes.get(started) ?? launchScope;
+					const doneCtx = scopes.get(started) ?? launchCtx;
 					scopes.delete(started);
-					reportExit(started, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted }, doneScope);
+					reportExit(started, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted }, doneCtx);
 				});
 				if (context) {
 					const off = context.onPause(() => { context.cancelPending?.(); fresh.abort(); });

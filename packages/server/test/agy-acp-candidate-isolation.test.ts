@@ -110,3 +110,29 @@ test("调用前闸门：切号后旧进程的调用被拦，同档案放行", ()
 	assert.match(blocked!.content[0]!.text, /已取消/);
 	assert.equal(gate(call, { pid: 200, scope: "acct-b", key: "chat-1" }), null, "新档案放行");
 });
+
+test("启动上下文：冻结的档案与单调世代显式传入，A→B→A 可区分；环境走显式替换", async () => {
+	const dataDir = tmp();
+	const seen: Array<{ scope?: string | null; generation?: number }> = [];
+	const kit = agyAcpLaunchKit({
+		dataDir,
+		accountScope: () => "acct-a",
+		launchEnv: async (req) => {
+			seen.push({ scope: req.scope, generation: req.generation });
+			return null;
+		},
+		args: () => [],
+	});
+	const envA1 = await kit.launchEnv({ key: "chat", scope: "acct-a", generation: 1 });
+	const envB = await kit.launchEnv({ key: "chat", scope: "acct-b", generation: 2 });
+	const envA2 = await kit.launchEnv({ key: "chat", scope: "acct-a", generation: 3 });
+	assert.deepEqual(seen.map((s) => s.generation), [1, 2, 3], "通用层冻结的世代原样传入");
+	assert.deepEqual(seen.map((s) => s.scope), ["acct-a", "acct-b", "acct-a"], "档案也按冻结值传入，不重读当前");
+	assert.equal(envA1.HOME, envA2.HOME, "同一档案的 HOME 稳定（resume 用稳定档案键）");
+	assert.notEqual(envA1.HOME, envB.HOME);
+	// profile.env 只补 PATH（通用层 replace 模式下 baseEnv 就是启动票给的那份环境）
+	const path = ["/opt/bin", "/usr/bin"].join(process.platform === "win32" ? ";" : ":");
+	const out = kit.profile.env({ baseEnv: { PATH: path }, cwd: dataDir, home: envA1.HOME ?? "", workDir: dataDir } as never);
+	assert.match(String(out.PATH), /\/opt\/bin/, "PATH 原条目保留");
+	assert.ok(String(out.PATH).includes(process.platform === "win32" ? ";" : ":"), "PATH 用平台分隔符");
+});

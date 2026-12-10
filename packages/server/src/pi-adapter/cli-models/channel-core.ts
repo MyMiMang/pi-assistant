@@ -41,6 +41,8 @@ export interface LaunchRequest {
 	/** Validate additional backend framing before a protected request can enter RPC. */
 	checkFramed?: (input: CliInput, value: unknown) => void;
 	tools: Tool[];
+	/** 账号档案的单调世代（同一档案切走再切回也会变），启动冻结与最终校验用它识别 A→B→A */
+	generation?: number;
 	oneShot: boolean;
 	sandbox?: CliFrameOptions['piaSandbox'];
 	/** 这一轮开始时「模型 + 工具集 + 系统提示」的指纹，结束时写对照表用 */

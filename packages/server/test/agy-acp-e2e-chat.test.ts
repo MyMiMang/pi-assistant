@@ -23,7 +23,7 @@ import { config } from "../src/config.ts";
 import { createAgyAcpCandidate, registerAgyAcpCandidate, type AgyAcpCandidate } from "../src/cli-agents/agy-acp-candidate.ts";
 import type { Env } from "../src/routes/common.ts";
 import { mountToolBridgeRoutes } from "../src/routes/tool-bridge.ts";
-import { createPiSession, defineTool, lastAssistantText, PiModels, promptSession, Type } from "../src/pi-adapter/index.ts";
+import { abortSession, createPiSession, defineTool, lastAssistantText, PiModels, promptSession, Type } from "../src/pi-adapter/index.ts";
 import { registerNativeSessionContext } from "../src/pi-adapter/cli-models/session-context.ts";
 import { memoryCredentialStore } from "./in-memory-credentials.ts";
 
@@ -142,7 +142,7 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwA
 
 let probeRuns: string[] = [];
 
-async function makeSession(id: string) {
+async function makeSession(id: string, provider = "agy-acp-sim") {
 	probeRuns = [];
 	const ws = join(root, "ws", id);
 	mkdirSync(ws, { recursive: true });
@@ -161,7 +161,7 @@ async function makeSession(id: string) {
 		cwd: ws,
 		agentDir: join(config.agentsDir, id),
 		sessionDir: join(config.agentsDir, id, "sessions"),
-		model: { provider: "agy-acp-sim", id: MODEL.id },
+		model: { provider, id: MODEL.id },
 		thinking: "off",
 		systemPromptAppend: ["你是测试助理。"],
 		extensions: [],
@@ -292,4 +292,51 @@ test("网络故障与官方明确认证拒绝分开归类", { timeout: 60_000 },
 	const authMsg = await errOf("agy-acp-auth");
 	assert.doesNotMatch(netMsg, /登录|sign in|Authentication/i, `网络故障不能当成需要登录：${netMsg}`);
 	assert.match(authMsg, /登录|sign in|Authentication/i, `官方明确认证拒绝要提示登录：${authMsg}`);
+});
+
+test("每轮独立桥：轮次结束即退役进程；旧桥被拒、新轮工具各执行一次；宿主基础环境不进入子进程", { timeout: 120_000 }, async () => {
+	const t4 = join(root, "trace-retire.log");
+	const opts = {
+		...makeOptions("agy-acp-retire", "反重力每轮独立", t4, "每轮独立回答"),
+		args: () => ["--trace", t4, "--tool-call", "--trace-env", "PIA_HOST_SENTINEL"],
+		// 宿主基础环境里放哨兵值：候选走显式替换，哨兵不能出现在子进程里
+		baseEnv: () => ({ PIA_HOST_SENTINEL: "leak", PATH: process.env.PATH }),
+		retirePerTurn: true,
+		scopeGeneration: () => 1,
+	};
+	const candidate = createAgyAcpCandidate(opts);
+	candidates.push(candidate);
+	await registerAgyAcpCandidate(models, opts, candidate);
+	const session = await makeSession("e2e-retire", "agy-acp-retire");
+	try {
+		await promptSession(session, "第一轮：需要工具");
+		await settle(session);
+		assert.equal(lastAssistantText(session), "每轮独立回答");
+		assert.deepEqual(probeRuns, ["lifecycle"], "第一轮工具执行一次");
+		const envLine = trace(t4).find((l) => l.method === "env");
+		assert.ok(envLine, "子进程报告了环境探针");
+		assert.match(envLine!.sid ?? "", /PIA_HOST_SENTINEL=absent/, "宿主基础环境的哨兵值没有进入子进程");
+		const pid1 = trace(t4).filter((l) => l.method === "prompt")[0]!.pid;
+		for (let i = 0; i < 200 && alive(pid1); i++) await sleep(20);
+		assert.equal(alive(pid1), false, "一轮结束后进程已退役，旧桥随之失效");
+
+		await promptSession(session, "第二轮：还需要工具");
+		await settle(session);
+		assert.equal(lastAssistantText(session), "每轮独立回答");
+		assert.deepEqual(probeRuns, ["lifecycle", "lifecycle"], "第二轮工具只再执行一次");
+		const prompts = trace(t4).filter((l) => l.method === "prompt");
+		assert.equal(prompts.length, 2);
+		assert.notEqual(prompts[1]!.pid, pid1, "第二轮用新进程与新桥凭据");
+		assert.equal(alive(pid1), false, "旧进程仍然不在");
+
+		// 取消同样要退役：取消后下一轮必须是新进程
+		const pid2 = prompts[1]!.pid;
+		await promptSession(session, "第三轮：马上取消");
+		abortSession(session);
+		await settle(session);
+		for (let i = 0; i < 200 && alive(pid2); i++) await sleep(20);
+		assert.equal(alive(pid2), false, "取消后进程同样退役");
+	} finally {
+		candidate.disposeAll();
+	}
 });

@@ -18,6 +18,7 @@ const value = (name) => {
 	return i >= 0 ? argv[i + 1] : undefined;
 };
 const TRACE = value("--trace");
+const TRACE_ENV = value("--trace-env");
 const TOOL_CALL = flag("--tool-call");
 /** 测试可控的回包文案 / 故障模式（不改协议，只改这一轮的结果） */
 const REPLY = process.env.FAKE_ACP_REPLY ?? "ok";
@@ -32,6 +33,11 @@ const trace = (method, sid) => {
 		/* 追踪失败不影响协议 */
 	}
 };
+
+if (TRACE_ENV) {
+	const pairs = TRACE_ENV.split(",").map((n) => `${n}=${process.env[n] === undefined ? "absent" : "present"}`);
+	trace(`env ${pairs.join(" ")}`);
+}
 
 const write = (payload) => process.stdout.write(`${JSON.stringify(payload)}\n`);
 const respond = (id, result) => write({ jsonrpc: "2.0", id, result });

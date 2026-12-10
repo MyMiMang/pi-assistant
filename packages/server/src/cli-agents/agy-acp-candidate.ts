@@ -9,7 +9,7 @@
  * 测试里用 `PIA_AGY_ACP_COMMAND` / `PIA_CODEX_SIM_COMMAND` 指向假命令；生产迁移前不允许覆盖。
  */
 import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { delimiter, dirname } from "node:path";
 import type { AcpDeps } from "../pi-adapter/cli-models/acp.ts";
 import { createAcpChannel } from "../pi-adapter/cli-models/acp.ts";
 import type { AcpProfile } from "./acp-process.ts";
@@ -43,7 +43,13 @@ export interface AgyAcpCandidateOptions {
 	/** 账号档案；切号时它变，进程池与会话映射随之隔离 */
 	accountScope: () => string | null;
 	/** 每次启动前的环境（代理门禁在这里，抛错 = 拒绝启动） */
-	launchEnv: (req: { key: string | undefined; scope: string | null }) => Promise<NodeJS.ProcessEnv | null>;
+	launchEnv: (req: { key: string | undefined; scope: string | null; generation?: number }) => Promise<NodeJS.ProcessEnv | null>;
+	/** 账号档案的单调世代：同一档案切走再切回也要变（识别 A→B→A）；不给 = 只比档案 */
+	scopeGeneration?: () => number;
+	/** 宿主基础环境（真实入口传入；候选用显式替换，不合并，避免未覆盖的凭据变量漏进子进程） */
+	baseEnv?: () => NodeJS.ProcessEnv;
+	/** 每轮结束即退役进程与桥凭据（同进程内旧请求没有轮次凭据的替代方案） */
+	retirePerTurn?: boolean;
 	extraEnv?: () => Record<string, string>;
 	/** 调用前闸门（按进程身份判定）；不给 = 只拦旧账号进程 */
 	toolGate?: (call: { toolUseId: string; name: string; args: unknown }, ctx: { pid: number | undefined; scope: string | null; key: string }) => { content: Array<{ type: "text"; text: string }>; isError?: boolean } | null;
@@ -82,10 +88,11 @@ export function agyAcpLaunchKit(o: AgyLaunchKitOptions) {
 	 * 账号档案只在这里读一次，隔离目录按它建好，环境按它算好，随 `baseEnv` 传给同一个 AcpProcess。
 	 * 并发启动各算各的，完成顺序不影响结果；门禁抛错直接失败，不留任何可被别的启动取走的状态。
 	 */
-	const launchEnv = async (req: { key?: string }) => {
-		const scope = o.accountScope();
+	const launchEnv = async (req: { key?: string; scope?: string | null; generation?: number }) => {
+		// 启动上下文由通用层冻结后传入；没有就按当前读一次（独立调用场景）
+		const scope = req.scope === undefined ? o.accountScope() : req.scope;
 		const profile = profileFor(o.dataDir, scope);
-		const gateEnv = (await o.launchEnv({ key: req.key ?? "", scope })) ?? null;
+		const gateEnv = (await o.launchEnv({ key: req.key ?? "", scope, generation: req.generation })) ?? null;
 		// 门禁只允许给出代理变量，别的一概不采信
 		const egressEnv = Object.fromEntries(
 			PROXY_VARS.filter((k) => typeof gateEnv?.[k] === "string").map((k) => [k, gateEnv![k]!]),
@@ -95,8 +102,8 @@ export function agyAcpLaunchKit(o: AgyLaunchKitOptions) {
 		if (blocked.length) throw new Error(`测试注入不允许覆盖隔离或代理变量：${blocked.join(", ")}`);
 		const env = { ...agyAcpEnv({ profile, baseEnv: undefined, egressEnv }), ...extra };
 		const nodeDir = dirname(process.execPath);
-		const parts = String(env.PATH ?? "").split(":").filter((x) => x && x !== nodeDir);
-		env.PATH = [nodeDir, ...parts].join(":");
+		const parts = String(env.PATH ?? "").split(delimiter).filter((x) => x && x !== nodeDir);
+		env.PATH = [nodeDir, ...parts].join(delimiter);
 		return env;
 	};
 
@@ -107,12 +114,13 @@ export function agyAcpLaunchKit(o: AgyLaunchKitOptions) {
 		// 目录已在 launchEnv 里按本次冻结档案建好；这里不再读任何账号状态
 		prepare: () => {},
 		args: () => o.args(),
-		// 环境由 launchEnv 一次性给出（已并入 baseEnv）；这里只补齐命令要用的 PATH，纯函数、可重复调用
+		// 环境由 launchEnv 一次性给出（envMode: replace，baseEnv 就是那份完整环境，不合并宿主变量）；
+		// 这里只补命令要用的 PATH，纯函数、可重复调用
 		env: ({ baseEnv }) => {
 			const env = { ...(baseEnv ?? {}) };
 			const nodeDir = dirname(process.execPath);
-			const parts = String(env.PATH ?? "").split(":").filter((x) => x && x !== nodeDir);
-			env.PATH = [nodeDir, ...parts].join(":");
+			const parts = String(env.PATH ?? "").split(delimiter).filter((x) => x && x !== nodeDir);
+			env.PATH = [nodeDir, ...parts].join(delimiter);
 			return env;
 		},
 		runFiles: () => [],
@@ -137,7 +145,12 @@ export function createAgyAcpCandidate(o: AgyAcpCandidateOptions): AgyAcpCandidat
 		{
 			dataDir: o.dataDir,
 			accountScope: o.accountScope,
+			scopeGeneration: o.scopeGeneration,
 			launchEnv: kit.launchEnv,
+			envMode: "replace",
+			baseEnv: o.baseEnv?.(),
+			// 每轮独立桥：一轮结束后立刻空闲退出，下一轮必然是新进程 + 新桥凭据（异常 / 取消同样退役）
+			...(o.retirePerTurn ? { idleMs: 1 } : {}),
 			toolGate: o.toolGate ?? agyAcpToolGate(o),
 			processHooks: o.processHooks,
 			bridgeBaseUrl: o.bridgeBaseUrl,
