@@ -1,7 +1,7 @@
 /**
  * Antigravity（反重力）专属固定代理与防泄露配置面板（挂在 CliAgentCard kind="antigravity" 中）：
  * - 基于 EgressChannelSection + IsolatedBrowserCard 接入统一固定代理池与反重力专属隔离浏览器；
- * - 开启专属代理时提示：反重力对话、模型列表、RT 刷新、后台查额度与账号核验均已锁死至所选代理，断连不退回本机。
+ * - 开启专属代理时提示：反重力对话、模型列表、官方登录、查额度与账号核验均已锁死至所选代理，断连不退回本机。
  */
 import { ShieldCheck } from "lucide-react";
 import {
@@ -48,7 +48,7 @@ export function AgyEgressSection({ disabled = false, onChanged }: AgyEgressSecti
 			channel="antigravity"
 			testIdPrefix="agy-egress"
 			sectionTitle="反重力专属固定代理与防泄露"
-			sectionHelp="为反重力指定默认固定代理 IP，并支持在下方多账号列表里为单个账号单独绑 IP；开启后所有对话、模型列表、RT 刷新、查额度与账号核验全部强制走所选代理。"
+			sectionHelp="为反重力指定默认固定代理 IP，并支持为多账号单独绑 IP；开启后所有对话、模型列表、官方登录授权与账号核验全部强制走所选代理。"
 			enableTitle="启用反重力专属固定代理"
 			enableDesc="强制反重力全链路走固定代理；代理断连或 IP 漂移立即熔断，不回退直接连接"
 			selectLabel="反重力默认固定代理 IP"
@@ -73,7 +73,7 @@ export function AgyEgressSection({ disabled = false, onChanged }: AgyEgressSecti
 			renderLockedNotice={(proxyReady) => proxyReady ? (
 				<div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-emerald-800 dark:text-emerald-200" data-testid="agy-egress-locked-notice">
 					<ShieldCheck size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-					<span>反重力对话、模型列表、RT 刷新、后台查额度与账号核验均已锁死至所选代理，断连不退回本机</span>
+					<span>反重力对话、模型列表、官方登录授权与账号核验均已锁死至所选代理，断连不退回本机</span>
 				</div>
 			) : null}
 			renderBrowserCard={(cardProps) => (

@@ -1,6 +1,7 @@
 /**
- * Antigravity（反重力）多账号实时额度展示与按需刷新（消费 /api/agy-rt-import/quota 与 /refresh）。
- * 严禁定时轮询；仅在挂载展开、账号变更及用户手动点刷新时按需请求，且仅限本机页面调用。
+ * Antigravity（反重力）账号实时额度展示与按需刷新：
+ * - 严禁定时轮询；仅在启用、账号变更及用户手动点刷新时按需请求，且仅限本机页面调用；
+ * - 兼容服务端返回 { available: false, reason: "official-unsupported" } 与旧接口 410/404 降级，不残留旧缓存。
  */
 import type { AgyAccountQuota, AgyQuotaBucket, AgyQuotaGroup, AgyQuotaMapResponse } from "@pi-assistant/shared";
 import { RefreshCw } from "lucide-react";
@@ -11,6 +12,39 @@ import { Button, cx } from "./ui";
 
 export const AGY_ACCOUNTS_URL = "/api/agy-rt-import";
 export const AGY_DEFAULT_QUOTA_KEY = "__default__";
+export const OFFICIAL_QUOTA_UNSUPPORTED_TEXT = "官方暂未提供额度（官方未提供额度查询）";
+
+export function isOfficialUnsupportedReason(reason?: string | null): boolean {
+	return reason === "official_unsupported" || reason === "official-unsupported";
+}
+
+export function agyQuotaUnsupportedMessage(reason?: string | null): string {
+	if (isOfficialUnsupportedReason(reason)) return OFFICIAL_QUOTA_UNSUPPORTED_TEXT;
+	if (reason === "import_unavailable") return "额度服务未启用，暂无法查询额度。";
+	if (reason === "needs-login" || reason === "not-logged-in") return "账号需要重新登录。";
+	if (reason === "proxy-blocked" || reason === "network-blocked") return "网络或固定代理阻塞，暂无法读取额度。";
+	return "当前暂不支持查询实时额度。";
+}
+
+export function isImportUnavailableApiError(error: unknown): boolean {
+	if (!(error instanceof ApiError)) return false;
+	const code = error.data && typeof error.data === "object" ? (error.data as { error?: unknown }).error : undefined;
+	return error.status === 503 || code === "import_unavailable" || error.message === "import_unavailable";
+}
+
+/** 清理 Antigravity 文本中的登录 URL、OAuth 回调参数与令牌，避免进入界面或日志。 */
+export function sanitizeAntigravityText(raw?: string | null): string {
+	if (!raw) return "";
+	let text = String(raw);
+	text = text.replace(/https?:\/\/[^\s"'<>]+/gi, "[已隐藏链接]");
+	text = text.replace(/([?&])(code|state|scope|id_token|access_token|refresh_token|token)=[^&\s"'<>]+/gi, "$1$2=[已隐藏]");
+	text = text.replace(/"(?:refresh_?token|access_?token|id_?token)"\s*:\s*"[^"]*"/gi, "[已隐藏凭证]");
+	text = text.replace(/\b(?:refresh_?token|access_?token|id_?token)\s*[:=]\s*[^\s,;]+/gi, "[已隐藏凭证]");
+	text = text.replace(/\brt:[A-Za-z0-9._:/-]{4,}/gi, "[已隐藏凭证]");
+	text = text.replace(/\b(?:1\/\/|ya29\.|AIza)[A-Za-z0-9._-]{8,}/g, "[已隐藏凭证]");
+	text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]+/g, "[已隐藏凭证]");
+	return text.trim();
+}
 
 export function isLocalAgyPage() {
 	return (getActivePeerId() ? !!useStore.getState().system?.local : !base()) && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
@@ -89,10 +123,15 @@ export interface AgyQuotaController {
 	refreshing: string | null;
 	notice: string;
 	requestError: string;
+	unsupportedReason: string | null;
 	reload: () => Promise<void>;
 	refreshCurrent: () => Promise<void>;
 	refreshSubject: (subject: string) => Promise<void>;
 	refreshAll: () => Promise<void>;
+}
+
+function isQuotaUnavailablePayload(x: unknown): x is { available: false; reason?: string | null } {
+	return Boolean(x && typeof x === "object" && (x as { available?: unknown }).available === false);
 }
 
 /** 按需读取并手动刷新 Antigravity 额度（无任何自动轮询定时器）。 */
@@ -102,6 +141,7 @@ export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaControll
 	const [refreshing, setRefreshing] = useState<string | null>(null);
 	const [notice, setNotice] = useState("");
 	const [requestError, setRequestError] = useState("");
+	const [unsupportedReason, setUnsupportedReason] = useState<string | null>(null);
 	const dataSeq = useRef(0);
 	const readSeq = useRef(0);
 	const refreshSeq = useRef(0);
@@ -124,15 +164,28 @@ export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaControll
 		const rId = ++readSeq.current;
 		setLoading(true);
 		try {
-			const res = await agyQuotaApi<AgyQuotaMapResponse>("/quota", undefined, signal);
+			const res = await agyQuotaApi<AgyQuotaMapResponse | { available: false; reason?: string | null }>("/quota", undefined, signal);
 			if (!signal?.aborted && dId === dataSeq.current) {
+				if (isQuotaUnavailablePayload(res) || !res || typeof res !== "object" || !("quotas" in res)) {
+					setData(null);
+					setRequestError("");
+					setUnsupportedReason(isQuotaUnavailablePayload(res) ? (res.reason || "official-unsupported") : null);
+					return;
+				}
+				setUnsupportedReason(null);
 				setData(res);
 				setRequestError("");
 			}
 		} catch (e) {
 			if (!signal?.aborted && dId === dataSeq.current) {
-				if (e instanceof ApiError && [403, 404, 501, 503].includes(e.status)) {
+				if (isImportUnavailableApiError(e)) {
+					setData(null);
 					setRequestError("");
+					setUnsupportedReason("import_unavailable");
+				} else if (e instanceof ApiError && [403, 404, 410, 501].includes(e.status)) {
+					setData(null);
+					setRequestError("");
+					setUnsupportedReason(e.status === 410 ? "official_unsupported" : null);
 				} else {
 					setRequestError("暂未能读取实时额度，请稍后重试。");
 				}
@@ -143,7 +196,15 @@ export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaControll
 	}, []);
 
 	useEffect(() => {
-		if (!enabled) return;
+		if (!enabled) {
+			// 关闭或切为官方不支持额度时立即清空旧数据，避免残留上个账号的额度缓存
+			dataSeq.current++;
+			setData(null);
+			setLoading(false);
+			setRequestError("");
+			setUnsupportedReason(null);
+			return;
+		}
 		const controller = new AbortController();
 		void fetchReadonly(controller.signal);
 		return () => controller.abort();
@@ -157,8 +218,14 @@ export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaControll
 		setRefreshing(tag);
 		setRequestError("");
 		try {
-			const res = await agyQuotaApi<AgyQuotaMapResponse>("/quota/refresh", payload);
+			const res = await agyQuotaApi<AgyQuotaMapResponse | { available: false; reason?: string | null }>("/quota/refresh", payload);
 			if (dId !== dataSeq.current) return;
+			if (isQuotaUnavailablePayload(res) || !res || typeof res !== "object" || !("quotas" in res)) {
+				setData(null);
+				setUnsupportedReason(isQuotaUnavailablePayload(res) ? (res.reason || "official-unsupported") : "official-unsupported");
+				return;
+			}
+			setUnsupportedReason(null);
 			setData(res);
 			const key = targetKey ?? res.activeKey ?? AGY_DEFAULT_QUOTA_KEY;
 			if (tag === "all") {
@@ -167,8 +234,18 @@ export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaControll
 			} else if (res.quotas[key]?.cached) {
 				showNotice("刚刚已刷新");
 			}
-		} catch {
-			if (dId === dataSeq.current) setRequestError("刷新额度失败，请检查网络后重试。");
+		} catch (e) {
+			if (dId === dataSeq.current) {
+				if (isImportUnavailableApiError(e)) {
+					setData(null);
+					setUnsupportedReason("import_unavailable");
+				} else if (e instanceof ApiError && [403, 404, 410, 501].includes(e.status)) {
+					setData(null);
+					setUnsupportedReason("official_unsupported");
+				} else {
+					setRequestError("刷新额度失败，请检查网络后重试。");
+				}
+			}
 		} finally {
 			if (fId === refreshSeq.current) {
 				refreshingRef.current = null;
@@ -177,14 +254,14 @@ export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaControll
 		}
 	}, [showNotice]);
 
-	const reload = useCallback(() => fetchReadonly(), [fetchReadonly]);
-	const refreshCurrent = useCallback(() => runRefresh("current", {}), [runRefresh]);
-	const refreshSubject = useCallback((subject: string) => runRefresh(subject, { subject }, subject), [runRefresh]);
-	const refreshAll = useCallback(() => runRefresh("all", { all: true }), [runRefresh]);
+	const reload = useCallback(() => (enabled ? fetchReadonly() : Promise.resolve()), [enabled, fetchReadonly]);
+	const refreshCurrent = useCallback(() => (enabled ? runRefresh("current", {}) : Promise.resolve()), [enabled, runRefresh]);
+	const refreshSubject = useCallback((subject: string) => (enabled ? runRefresh(subject, { subject }, subject) : Promise.resolve()), [enabled, runRefresh]);
+	const refreshAll = useCallback(() => (enabled ? runRefresh("all", { all: true }) : Promise.resolve()), [enabled, runRefresh]);
 
 	return useMemo(
-		() => ({ data, loading, refreshing, notice, requestError, reload, refreshCurrent, refreshSubject, refreshAll }),
-		[data, loading, refreshing, notice, requestError, reload, refreshCurrent, refreshSubject, refreshAll],
+		() => ({ data, loading, refreshing, notice, requestError, unsupportedReason, reload, refreshCurrent, refreshSubject, refreshAll }),
+		[data, loading, refreshing, notice, requestError, unsupportedReason, reload, refreshCurrent, refreshSubject, refreshAll],
 	);
 }
 
@@ -228,6 +305,14 @@ export function TierTag({ tier }: { tier?: string | null }) {
 
 /** Antigravity 卡片本体上的当前激活账号实时额度摘要。 */
 export function AgyQuotaSummary({ quota, currentSubject, disabled }: { quota: AgyQuotaController; currentSubject?: string | null; disabled?: boolean }) {
+	if (quota.unsupportedReason) {
+		return (
+			<div className="space-y-1 border-t border-line pt-2.5 text-xs" data-testid="agy-quota-summary" data-status="unavailable" data-reason={quota.unsupportedReason}>
+				<div className="text-[11.5px] font-medium text-mut">实时额度</div>
+				<div className="text-[11.5px] text-mut2">{agyQuotaUnsupportedMessage(quota.unsupportedReason)}</div>
+			</div>
+		);
+	}
 	const key = quota.data?.activeKey ?? currentSubject ?? AGY_DEFAULT_QUOTA_KEY;
 	const item = quota.data?.quotas[key];
 	const busy = quota.refreshing !== null;
@@ -240,7 +325,7 @@ export function AgyQuotaSummary({ quota, currentSubject, disabled }: { quota: Ag
 					{quota.notice && <span role="status" className="text-[11px] text-mut2">{quota.notice}</span>}
 				</div>
 				<Button size="sm" variant="ghost" className="h-6 px-2 text-[11.5px]" disabled={disabled || busy} onClick={() => void quota.refreshCurrent()} data-testid="agy-quota-refresh">
-					<RefreshCw size={12} className={quota.refreshing === "current" ? "animate-spin" : undefined} />
+					<RefreshCw size={12} className={quota.refreshing === "current" ? "animate-spin motion-reduce:animate-none" : undefined} />
 					<span>{quota.refreshing === "current" ? "刷新中…" : "刷新额度"}</span>
 				</Button>
 			</div>
@@ -268,6 +353,7 @@ export function AgyAccountQuotaCard({
 	disabled,
 	onRefresh,
 	label,
+	unsupportedReason,
 }: {
 	item?: AgyAccountQuota;
 	loading?: boolean;
@@ -275,7 +361,15 @@ export function AgyAccountQuotaCard({
 	disabled?: boolean;
 	onRefresh?: () => void;
 	label?: string;
+	unsupportedReason?: string | null;
 }) {
+	if (unsupportedReason) {
+		return (
+			<div className="mt-2 w-full border-t border-line/70 pt-2 text-[11px] text-mut2" data-testid="agy-account-quota" data-status="unavailable" data-reason={unsupportedReason}>
+				{agyQuotaUnsupportedMessage(unsupportedReason)}
+			</div>
+		);
+	}
 	return (
 		<div className="mt-2 w-full space-y-1.5 border-t border-line/70 pt-2 text-xs" data-testid="agy-account-quota">
 			<div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -291,7 +385,7 @@ export function AgyAccountQuotaCard({
 						onClick={onRefresh}
 						className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-mut hover:bg-hover hover:text-fg disabled:opacity-50"
 					>
-						<RefreshCw size={11} className={refreshing ? "animate-spin" : undefined} />
+						<RefreshCw size={11} className={refreshing ? "animate-spin motion-reduce:animate-none" : undefined} />
 						<span>{refreshing ? "刷新中…" : "刷新"}</span>
 					</button>
 				) : (

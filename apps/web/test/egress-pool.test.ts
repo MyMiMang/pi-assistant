@@ -195,7 +195,7 @@ test("真实浏览器端到端：统一代理池 CRUD/体检/锁定/409拦截 + 
 
 			const noopQuota = {
 				data: { activeKey: "sub_1", quotas: {} },
-				loading: false, refreshing: null, notice: "", requestError: "",
+				loading: false, refreshing: null, notice: "", requestError: "", unsupportedReason: null,
 				reload: async () => {}, refreshCurrent: async () => {}, refreshSubject: async () => {}, refreshAll: async () => {},
 			};
 
@@ -354,15 +354,13 @@ test("真实浏览器端到端：统一代理池 CRUD/体检/锁定/409拦截 + 
 				return sendJson(200, { ok: true, browser: state.agyBrowser });
 			}
 			if (url === "/api/agy-rt-import" && method === "GET") {
-				return sendJson(200, { available: true, canAdd: true, canSwitch: true, canGoogleLogin: true, current: state.accounts[0], accounts: state.accounts, googleLogin: null });
+				return sendJson(200, { available: true, current: state.accounts[0].subject, accounts: state.accounts, googleLogin: null, addReason: null });
 			}
 			if (url === "/api/agy-rt-import" && method === "POST") {
-				state.accounts.push({ subject: "sub_3", email: "user3@fixture.test", state: "ready", source: "rt" });
-				if (parsedBody.proxyId) state.antigravity.accountProxyIds.sub_3 = parsedBody.proxyId;
-				return sendJson(200, { email: "user3@fixture.test" });
+				return sendJson(410, { error: "rt_import_deprecated" });
 			}
 			if (url === "/api/agy-rt-import/google-login/start" && method === "POST") {
-				return sendJson(200, { started: true });
+				return sendJson(200, { state: "running" });
 			}
 		}
 		res.writeHead(404).end();
@@ -422,7 +420,7 @@ test("真实浏览器端到端：统一代理池 CRUD/体检/锁定/409拦截 + 
 		await page.getByTestId("agy-egress-enabled").click();
 		await page.getByTestId("agy-egress-save").click();
 		await page.getByTestId("agy-egress-locked-notice").waitFor();
-		assert.match(await page.getByTestId("agy-egress-locked-notice").innerText(), /反重力对话、模型列表、RT 刷新、后台查额度与账号核验均已锁死至所选代理，断连不退回本机/);
+		assert.match(await page.getByTestId("agy-egress-locked-notice").innerText(), /反重力对话、模型列表、官方登录授权与账号核验均已锁死至所选代理，断连不退回本机/);
 
 		// 5. 在代理池删除正在使用的 px_1：行内二次确认 + 409 中文告警 + window.confirm = 0
 		await page.evaluate(() => (window as any).__emitEgressChanged());
@@ -455,7 +453,7 @@ test("真实浏览器端到端：统一代理池 CRUD/体检/锁定/409拦截 + 
 		// 7. AgyAccountsSection 多账号单号绑 IP + Google 提示 + RT/Google 添加传 proxyId
 		await page.evaluate(() => (window as any).__emitEgressChanged());
 		await page.getByTestId("agy-google-login-egress-tip").waitFor();
-		assert.match(await page.getByTestId("agy-google-login-egress-tip").innerText(), /建议在上方专属隔离浏览器中打开授权链接，避免串到日常浏览器和电脑梯子/);
+		assert.match(await page.getByTestId("agy-google-login-egress-tip").innerText(), /建议在上方专属隔离浏览器中完成 Google 授权，避免串到日常浏览器和电脑梯子/);
 
 		await page.getByTestId("agy-account-proxy-sub_1").click();
 		await page.getByRole("option", { name: /新加坡备用节点/ }).click();
@@ -468,12 +466,10 @@ test("真实浏览器端到端：统一代理池 CRUD/体检/锁定/409拦截 + 
 		const googleStartReq = state.requests.find((r) => r.url === "/api/agy-rt-import/google-login/start");
 		assert.equal(googleStartReq?.body?.proxyId, "px_2");
 
-		await page.getByRole("button", { name: "用 RT 导入账号" }).click();
-		await page.getByLabel("刷新令牌（RT）").fill("rt-test-token-value");
-		await page.getByRole("button", { name: "添加账号" }).click();
-		await page.getByText("user3@fixture.test").waitFor();
-		const rtAddReq = state.requests.find((r) => r.url === "/api/agy-rt-import" && r.method === "POST");
-		assert.equal(rtAddReq?.body?.proxyId, "px_2");
+		// 已停用 RT 导入入口：页面无 RT 按钮与令牌输入框，旧 RT 账号仅只读展示
+		assert.equal(await page.getByRole("button", { name: "用 RT 导入账号" }).count(), 0);
+		assert.equal(await page.getByLabel("刷新令牌（RT）").count(), 0);
+		await page.getByTestId("agy-rt-readonly-sub_2").waitFor();
 
 		// 8. 390px 暗色模式无水平溢出
 		await page.setViewportSize({ width: 390, height: 844 });

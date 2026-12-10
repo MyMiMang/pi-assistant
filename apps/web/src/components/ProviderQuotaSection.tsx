@@ -8,8 +8,9 @@
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, getActivePeerId } from "../api";
+import { useStore } from "../store";
 import type { ProviderQuotaSnapshot, ProviderQuotaWindow } from "../types";
-import { formatQuotaResetTime, formatQuotaUpdatedAt, quotaBarColor, quotaPeriodRank, TierTag, toQuotaPercent } from "./AgyQuotaPanel";
+import { agyQuotaUnsupportedMessage, formatQuotaResetTime, formatQuotaUpdatedAt, isImportUnavailableApiError, isOfficialUnsupportedReason, quotaBarColor, quotaPeriodRank, sanitizeAntigravityText, TierTag, toQuotaPercent } from "./AgyQuotaPanel";
 import { Button, cx } from "./ui";
 
 export interface ProviderQuotaSectionProps {
@@ -22,7 +23,8 @@ export interface ProviderQuotaSectionProps {
 const QUOTA_CACHE_LIMIT = 32;
 const ACTIVE_QUOTA_PROVIDERS = new Set(["antigravity", "codex"]);
 const PASSIVE_QUOTA_PROVIDERS = new Set(["openai-codex", "anthropic", "claude-code"]);
-const quotaCache = new Map<string, ProviderQuotaSnapshot>();
+type QuotaCacheEntry = { snapshot: ProviderQuotaSnapshot; settingsVersion: number };
+const quotaCache = new Map<string, QuotaCacheEntry>();
 
 export function knownQuotaMode(provider: string): "active" | "passive" | null {
 	if (ACTIVE_QUOTA_PROVIDERS.has(provider)) return "active";
@@ -36,7 +38,13 @@ function quotaCacheKey(provider: string, modelId?: string | null): string {
 
 export function readCachedProviderQuota(provider: string, modelId?: string | null): ProviderQuotaSnapshot | null {
 	if (!provider) return null;
-	return quotaCache.get(quotaCacheKey(provider, modelId)) ?? null;
+	const entry = quotaCache.get(quotaCacheKey(provider, modelId));
+	if (!entry) return null;
+	if (provider === "antigravity" && entry.settingsVersion !== useStore.getState().settingsVersion) {
+		deleteCachedProviderQuota("antigravity");
+		return null;
+	}
+	return entry.snapshot;
 }
 
 function touchCachedProviderQuota(provider: string, modelId?: string | null): void {
@@ -48,10 +56,10 @@ function touchCachedProviderQuota(provider: string, modelId?: string | null): vo
 }
 
 export function writeCachedProviderQuota(provider: string, modelId: string | null | undefined, snapshot: ProviderQuotaSnapshot): void {
-	if (!provider || snapshot.mode === "unsupported") return;
+	if (!provider || snapshot.mode === "unsupported" || snapshot.status === "unavailable") return;
 	const key = quotaCacheKey(provider, modelId);
 	if (quotaCache.has(key)) quotaCache.delete(key);
-	quotaCache.set(key, snapshot);
+	quotaCache.set(key, { snapshot, settingsVersion: useStore.getState().settingsVersion });
 	while (quotaCache.size > QUOTA_CACHE_LIMIT) {
 		const oldest = quotaCache.keys().next().value;
 		if (oldest === undefined) break;
@@ -105,6 +113,10 @@ export function sortProviderQuotaWindows(windows?: readonly ProviderQuotaWindow[
 	});
 }
 
+function isQuotaAvailableFalse(x: unknown): x is { available: false; reason?: string | null } {
+	return Boolean(x && typeof x === "object" && (x as { available?: unknown }).available === false);
+}
+
 function isValidSnapshot(x: unknown): x is ProviderQuotaSnapshot {
 	if (!x || typeof x !== "object") return false;
 	const o = x as Partial<ProviderQuotaSnapshot>;
@@ -112,7 +124,7 @@ function isValidSnapshot(x: unknown): x is ProviderQuotaSnapshot {
 }
 
 function statusFallbackMessage(s: ProviderQuotaSnapshot): string {
-	if (s.message?.trim()) return s.message.trim();
+	if (s.message?.trim()) return s.provider === "antigravity" ? sanitizeAntigravityText(s.message) : s.message.trim();
 	if (s.mode === "passive") {
 		if (s.status === "expired") return "账号登录已过期，请前往设置重新登录。";
 		if (s.status === "unavailable") return "当前渠道暂不支持限额显示。";
@@ -169,10 +181,12 @@ export function QuotaWindowRow({ w, showCurrentBadge }: { w: ProviderQuotaWindow
 export function ProviderQuotaSection({ provider, modelId, active = true, compact = true }: ProviderQuotaSectionProps) {
 	const knownMode = active && provider ? knownQuotaMode(provider) : null;
 	const requestKey = active && provider ? quotaCacheKey(provider, modelId) : "";
+	const settingsVersion = useStore((s) => s.settingsVersion);
 	const [prevKey, setPrevKey] = useState(requestKey);
 	const [snapshot, setSnapshot] = useState<ProviderQuotaSnapshot | null>(() =>
 		active && provider ? readCachedProviderQuota(provider, modelId) : null,
 	);
+	const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
 	const [loading, setLoading] = useState<boolean>(() =>
 		Boolean(active && provider && !readCachedProviderQuota(provider, modelId) && knownMode),
 	);
@@ -180,20 +194,37 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 	const [expanded, setExpanded] = useState(false);
 	const [notice, setNotice] = useState("");
 	const [reqErr, setReqErr] = useState("");
+	const [reloadNonce, setReloadNonce] = useState(0);
 	const seqRef = useRef(0);
 	const refreshCtrlRef = useRef<AbortController | null>(null);
 	const noticeTimerRef = useRef<number | null>(null);
+	const initialSettingsVerRef = useRef(settingsVersion);
 
 	if (prevKey !== requestKey) {
 		const nextCached = active && provider ? readCachedProviderQuota(provider, modelId) : null;
 		setPrevKey(requestKey);
 		setSnapshot(nextCached);
+		setUnavailableReason(null);
 		setLoading(Boolean(active && provider && !nextCached && knownMode));
 		setExpanded(false);
 		setRefreshing(false);
 		setNotice("");
 		setReqErr("");
 	}
+
+	useEffect(() => {
+		if (settingsVersion === initialSettingsVerRef.current) return;
+		initialSettingsVerRef.current = settingsVersion;
+		if (!active || provider !== "antigravity") return;
+		// 反重力配置/账号/登录变化时立刻作废旧缓存，绝不跨账号残留旧额度（不影响 Codex）
+		deleteCachedProviderQuota("antigravity");
+		setUnavailableReason(null);
+		setSnapshot(null);
+		setLoading(Boolean(knownMode));
+		setReqErr("");
+		setNotice("");
+		setReloadNonce((n) => n + 1);
+	}, [settingsVersion, active, provider, knownMode]);
 
 	const showNotice = useCallback((text: string) => {
 		setNotice(text);
@@ -206,6 +237,74 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 		refreshCtrlRef.current?.abort();
 	}, []);
 
+	const applyQuotaResponse = useCallback((res: unknown, fromRefresh: boolean): void => {
+		if (isQuotaAvailableFalse(res)) {
+			deleteCachedProviderQuota(provider);
+			const reason = typeof res.reason === "string" && res.reason ? res.reason : "official_unsupported";
+			setUnavailableReason(reason);
+			setSnapshot({
+				provider,
+				mode: knownMode ?? "active",
+				status: reason === "needs-login" || reason === "not-logged-in" ? "expired" : "unavailable",
+				fetchedAt: null,
+				cached: false,
+				windows: [],
+				message: agyQuotaUnsupportedMessage(reason),
+			});
+			return;
+		}
+		const typed = res as ProviderQuotaSnapshot & { reason?: unknown };
+		if (isValidSnapshot(typed) && typed.mode === "unsupported" && typeof typed.reason === "string" && isOfficialUnsupportedReason(typed.reason)) {
+			deleteCachedProviderQuota(provider);
+			setUnavailableReason(typed.reason);
+			setSnapshot({
+				provider,
+				mode: knownMode ?? "active",
+				status: "unavailable",
+				fetchedAt: null,
+				cached: false,
+				windows: [],
+				message: agyQuotaUnsupportedMessage(typed.reason),
+			});
+			return;
+		}
+		if (!isValidSnapshot(typed) || typed.mode === "unsupported") {
+			deleteCachedProviderQuota(provider);
+			setUnavailableReason(null);
+			setSnapshot(null);
+			return;
+		}
+		setUnavailableReason(null);
+		if (typed.status !== "error" && typed.status !== "unavailable") writeCachedProviderQuota(provider, modelId, typed);
+		else deleteCachedProviderQuota(provider, modelId ?? null);
+		setSnapshot(typed);
+		if (fromRefresh && typed.cached) showNotice("刚刚刷新过");
+	}, [provider, modelId, knownMode, showNotice]);
+
+	const handleKnownUnavailableError = useCallback((e: unknown): boolean => {
+		if (provider === "antigravity" && isImportUnavailableApiError(e)) {
+			deleteCachedProviderQuota(provider);
+			setUnavailableReason("import_unavailable");
+			setSnapshot({
+				provider,
+				mode: knownMode ?? "active",
+				status: "unavailable",
+				fetchedAt: null,
+				cached: false,
+				windows: [],
+				message: agyQuotaUnsupportedMessage("import_unavailable"),
+			});
+			return true;
+		}
+		if (e instanceof ApiError && [403, 404, 501].includes(e.status)) {
+			deleteCachedProviderQuota(provider);
+			setUnavailableReason(null);
+			setSnapshot(null);
+			return true;
+		}
+		return false;
+	}, [provider, knownMode]);
+
 	useEffect(() => {
 		refreshCtrlRef.current?.abort();
 		if (!active || !provider) return;
@@ -215,28 +314,18 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 		if (cachedAtStart) touchCachedProviderQuota(provider, modelId);
 		const q = new URLSearchParams({ provider });
 		if (modelId) q.set("model", modelId);
-		void api<ProviderQuotaSnapshot>(`/api/quota?${q.toString()}`, { signal: ctrl.signal, cache: "no-store" })
+		void api<unknown>(`/api/quota?${q.toString()}`, { signal: ctrl.signal, cache: "no-store" })
 			.then((res) => {
 				if (ctrl.signal.aborted || id !== seqRef.current) return;
 				setLoading(false);
-				if (!isValidSnapshot(res) || res.mode === "unsupported") {
-					deleteCachedProviderQuota(provider);
-					setSnapshot(null);
-					return;
-				}
-				if (res.status !== "error") writeCachedProviderQuota(provider, modelId, res);
-				else deleteCachedProviderQuota(provider, modelId ?? null);
-				setSnapshot(res);
+				applyQuotaResponse(res, false);
 			})
 			.catch((e) => {
 				if (ctrl.signal.aborted || id !== seqRef.current) return;
 				setLoading(false);
-				if (e instanceof ApiError && [403, 404, 501].includes(e.status)) {
-					deleteCachedProviderQuota(provider);
-					setSnapshot(null);
-					return;
-				}
+				if (handleKnownUnavailableError(e)) return;
 				if (cachedAtStart) return;
+				setUnavailableReason(null);
 				setSnapshot({
 					provider,
 					mode: knownMode ?? "active",
@@ -248,7 +337,7 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 				});
 			});
 		return () => ctrl.abort();
-	}, [active, provider, modelId, knownMode]);
+	}, [active, provider, modelId, knownMode, reloadNonce, applyQuotaResponse, handleKnownUnavailableError]);
 
 	const handleRefresh = useCallback(async () => {
 		if (!active || !provider || refreshing) return;
@@ -260,37 +349,22 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 		setReqErr("");
 		setNotice("");
 		try {
-			const res = await api<ProviderQuotaSnapshot>("/api/quota/refresh", {
+			const res = await api<unknown>("/api/quota/refresh", {
 				method: "POST",
 				json: modelId ? { provider, model: modelId } : { provider },
 				signal: ctrl.signal,
 				cache: "no-store",
 			});
 			if (ctrl.signal.aborted || id !== seqRef.current) return;
-			if (isValidSnapshot(res)) {
-				if (res.mode === "unsupported") {
-					deleteCachedProviderQuota(provider);
-					setSnapshot(null);
-					return;
-				}
-				if (res.status !== "error") writeCachedProviderQuota(provider, modelId, res);
-				else deleteCachedProviderQuota(provider, modelId ?? null);
-				setSnapshot(res);
-				if (res.cached) showNotice("刚刚刷新过");
-			}
+			applyQuotaResponse(res, true);
 		} catch (e) {
-			if (!ctrl.signal.aborted && id === seqRef.current) {
-				if (e instanceof ApiError && [403, 404, 501].includes(e.status)) {
-					deleteCachedProviderQuota(provider);
-					setSnapshot(null);
-					return;
-				}
+			if (!ctrl.signal.aborted && id === seqRef.current && !handleKnownUnavailableError(e)) {
 				setReqErr("刷新额度失败，请稍后重试。");
 			}
 		} finally {
 			if (!ctrl.signal.aborted && id === seqRef.current) setRefreshing(false);
 		}
-	}, [active, provider, modelId, refreshing, showNotice]);
+	}, [active, provider, modelId, refreshing, applyQuotaResponse, handleKnownUnavailableError]);
 
 	const sortedWindows = useMemo(() => sortProviderQuotaWindows(snapshot?.windows), [snapshot?.windows]);
 
@@ -334,6 +408,7 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 			data-testid="context-quota-section"
 			data-mode={snapshot.mode}
 			data-status={snapshot.status}
+			data-reason={unavailableReason ?? undefined}
 			data-provider={provider}
 		>
 			<div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -348,7 +423,7 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 						<span className="text-[11px] text-mut2">缓存</span>
 					)}
 				</div>
-				{snapshot.mode === "active" ? (
+				{snapshot.mode === "active" && !unavailableReason ? (
 					<Button
 						size="sm"
 						variant="ghost"
@@ -357,7 +432,7 @@ export function ProviderQuotaSection({ provider, modelId, active = true, compact
 						onClick={() => void handleRefresh()}
 						data-testid="context-quota-refresh"
 					>
-						<RefreshCw size={12} className={refreshing ? "animate-spin" : undefined} />
+						<RefreshCw size={12} className={refreshing ? "animate-spin motion-reduce:animate-none" : undefined} />
 						<span>{refreshing ? "刷新中…" : "刷新"}</span>
 					</Button>
 				) : (
