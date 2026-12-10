@@ -33,6 +33,8 @@ const rows = [
 const command = join(run.runDir, "fake-agy.cjs");
 const fixture = join(root, "packages/server/test/fixtures/fake-agy.mjs");
 const traceFile = join(run.runDir, "agy-trace.jsonl");
+const modelFile = join(run.runDir, "models.json");
+writeFileSync(modelFile, JSON.stringify(rows.map(r => r[0])));
 const trace = () => existsSync(traceFile) ? readFileSync(traceFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 const wait = async (fn, label, ms = 30_000) => {
 	const end = Date.now() + ms;
@@ -49,7 +51,7 @@ try {
 	writeFileSync(command, `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args[0] === 'models') process.stdout.write(${JSON.stringify(`Fetching available models...\n${rows.map(row => row.join("\t")).join("\n")}\n`)});
-else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(process.execPath)}, ${JSON.stringify(fixture)}, ...args], {...process.env, FAKE_AGY_SCENARIO:'text', FAKE_AGY_SCENARIO_FILE:'', FAKE_AGY_LOG:'', FAKE_AGY_TRACE:${JSON.stringify(traceFile)}});
+else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(process.execPath)}, ${JSON.stringify(fixture)}, ...args], {...process.env, FAKE_AGY_MODELS_FILE:${JSON.stringify(modelFile)}, FAKE_AGY_SCENARIO:'text', FAKE_AGY_SCENARIO_FILE:'', FAKE_AGY_LOG:'', FAKE_AGY_TRACE:${JSON.stringify(traceFile)}});
 `, { mode: 0o755 });
 	const port = await new Promise((resolve, reject) => {
 		const socket = createServer();
@@ -125,19 +127,20 @@ else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(proce
 		await box.fill(text);
 		await box.press("Enter");
 	};
-	const sendOk = async (target, text, model, newProcess) => {
+	const sendOk = async (target, text, model) => {
 		const before = trace();
 		const snapshot = new Set((await messages(target.id)).map(m => m.id));
 		await sendFromBrowser(text);
 		await wait(async () => (await agentNow(target.id)).status === "idle" && (await messages(target.id)).some(m => !snapshot.has(m.id) && m.role === "assistant" && m.content.includes(text) && !m.meta?.error), `浏览器发消息并收到假 agy 回复：${text}`);
 		const fresh = trace().slice(before.length);
-		assert.deepEqual(fresh.map(row => row.event), newProcess ? ["launch", "turn"] : ["turn"], text);
+		assert.deepEqual(fresh.map(row => row.event), ["launch", "model", "turn"], text);
+		assert.equal(fresh[1].model, model, `${text} ACP 模型必须精确匹配`);
 		const turn = fresh.at(-1);
 		assert.ok(turn.text.includes(text), text);
-		const launch = trace().find(row => row.event === "launch" && row.pid === turn.pid && row.conversationId === turn.conversationId);
+		const launch = trace().find(row => row.event === "launch" && row.pid === turn.pid);
 		assert.ok(launch, `${text} 缺少对应的真实启动记录`);
-		assert.equal(launch.argv.filter(arg => arg === "--model").length, 1);
-		assert.equal(launch.argv[launch.argv.indexOf("--model") + 1], model, `${text} 实际 --model 必须精确匹配`);
+		assert.equal(launch.argv[0], "acp");
+		assert.equal(fresh[1].conversationId, turn.conversationId);
 		return { launch, turn };
 	};
 
@@ -157,15 +160,16 @@ else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(proce
 	assert.ok(conversation, "应建立 Pi 对话");
 	await pick(await openCompact(page), "high");
 	const explicitHigh = await sendOk(agent, "AGY_NEON_HIGH_02", `${neon}-high`, true);
-	assert.equal(explicitHigh.launch.conversation, low.turn.conversationId);
+	assert.equal(explicitHigh.turn.conversationId, low.turn.conversationId);
+	assert.notEqual(explicitHigh.turn.pid, low.turn.pid);
 	await pick(await openCompact(page), "xhigh");
 	const high = await sendOk(agent, "AGY_NEON_XHIGH_02", `${neon}-xhigh`, true);
 	assert.notEqual(high.turn.pid, explicitHigh.turn.pid, "换档不能复用旧档位进程");
-	assert.equal(high.launch.conversation, explicitHigh.turn.conversationId, "换档应续用 agy 对话");
+	assert.equal(high.turn.conversationId, explicitHigh.turn.conversationId, "换档应续用 agy 对话");
 	assert.equal(high.turn.conversationId, low.turn.conversationId);
 	const again = await sendOk(agent, "AGY_NEON_XHIGH_03", `${neon}-xhigh`, false);
-	assert.equal(again.turn.pid, high.turn.pid, "同档复用进程");
-	assert.equal(again.turn.seq, high.turn.seq + 1);
+	assert.notEqual(again.turn.pid, high.turn.pid, "同档每轮也独立进程");
+	assert.equal(again.turn.conversationId, high.turn.conversationId);
 	assert.equal((await agentNow()).conversation_id, conversation, "换档与复用始终在同一 Pi 对话");
 
 	const checkFresh = async (name, id, levels, effort, actualModel) => {
@@ -229,7 +233,7 @@ else process.execve(${JSON.stringify(process.execPath)}, [${JSON.stringify(proce
 		assert.equal((await agentNow(target.id)).thinkingSetting, level, "拒绝不得偷偷改掉用户原档位");
 	}
 	assert.deepEqual(errors, [], `页面报错：${errors.join("|")}`);
-	console.log(`✅ agy-exact-effort-ui：精确目录、保存刷新、argv、拒绝与同会话续用；证据：${out}`);
+	console.log(`✅ agy-exact-effort-ui：精确目录、保存刷新、ACP 模型、拒绝与同会话续用；证据：${out}`);
 } catch (error) {
 	await page?.screenshot({ path: join(out, "failure.png") }).catch(() => {});
 	throw error;

@@ -17,6 +17,16 @@ const argv = process.argv.slice(2);
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const scenarioOf = () => {
+	const f = process.env.FAKE_AGY_SCENARIO_FILE;
+	if (f) {
+		try {
+			return readFileSync(f, "utf8").trim() || "text";
+		} catch {}
+	}
+	return process.env.FAKE_AGY_SCENARIO ?? "text";
+};
+
 if (argv[0] === "--version") {
 	console.log(process.env.FAKE_AGY_VERSION || "1.4.7");
 	process.exit(0);
@@ -54,7 +64,7 @@ if (argv[0] === "acp") {
 	const modelIds = process.env.FAKE_AGY_MODELS_FILE ? JSON.parse(readFileSync(process.env.FAKE_AGY_MODELS_FILE, "utf8")) : [];
 	const configOptions = modelIds.length ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: modelIds[0], options: modelIds.map(value => ({ value, name: value })) }] : [];
 	const acpTrace = (event, fields) => { if (process.env.FAKE_AGY_TRACE) appendFileSync(process.env.FAKE_AGY_TRACE, JSON.stringify({ event, pid: process.pid, ...fields }) + "\n"); };
-	rl.on("line", (line) => {
+	rl.on("line", async (line) => {
 		let msg;
 		try { msg = JSON.parse(line); } catch { return; }
 		if (msg.id === undefined) return;
@@ -70,7 +80,8 @@ if (argv[0] === "acp") {
 		if (method === "session/new") {
 			// 官方档案一致性：只有在该档案自己的 HOME 里由登录写下标记之后才允许建会话。
 			// 目录算错（拿到空目录）时这里会明确拒绝，而不是静默"登录成功"。
-			if (!process.env.PIA_FAKE_SKIP_AUTH_MARK && !existsSync(join(process.env.HOME ?? "/nonexistent", ".test-official-auth"))) {
+			if (process.env.FAKE_AGY_LOGGED_IN === "0" || existsSync(join(dirname(process.argv[1]), "agy-logged-out")) ||
+				(/^p_/.test(process.env.PIA_AGY_PROFILE_ID ?? "") && !process.env.PIA_FAKE_SKIP_AUTH_MARK && !existsSync(join(process.env.HOME ?? "/nonexistent", ".test-official-auth")))) {
 				out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required" } });
 				return;
 			}
@@ -82,7 +93,7 @@ if (argv[0] === "acp") {
 		if (method === "session/load" || method === "session/resume") {
 			const sid = msg.params?.sessionId ?? `fake-acp-${++seq}`;
 			sessions.add(sid);
-			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } });
+			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions } });
 			return;
 		}
 		if (method === "session/set_config_option" || method === "session/set_model") {
@@ -93,8 +104,12 @@ if (argv[0] === "acp") {
 		if (method === "session/prompt") {
 			const text = (msg.params.prompt ?? []).filter(p => p.type === "text").map(p => p.text).join("\n");
 			acpTrace("turn", { text, conversationId: msg.params.sessionId });
-			out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
-			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+			const scenario = scenarioOf();
+			const reply = scenario === "summary" || (scenario === "summary-or-text" && text.includes("<conversation>"))
+				? (await import("./working-handoff.mjs")).handoff("反重力")
+				: `你好，收到：${scenario === "summary-or-text" ? text.slice(-256) : text}`;
+			out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } });
+			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0 } } });
 			return;
 		}
 		if (method === "session/cancel") {
@@ -129,15 +144,7 @@ const flag = (f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : null);
 const permissions = JSON.parse(flag("--settings") ?? "{}").permissions ?? {};
 const conversationArg = flag("--conversation");
 const conversationId = conversationArg ?? `fake-conv-${process.pid}-${Date.now().toString(36)}`;
-const scenarioOf = () => {
-	const f = process.env.FAKE_AGY_SCENARIO_FILE;
-	if (f) {
-		try {
-			return readFileSync(f, "utf8").trim() || "text";
-		} catch {}
-	}
-	return process.env.FAKE_AGY_SCENARIO ?? "text";
-};
+
 // 启动日志：优先 FAKE_AGY_LOG；否则写到当前 HOME（隔离档案目录内，天然按本次运行/账号分开，便于并发测试各自计数）。
 const logPath = process.env.FAKE_AGY_LOG || (process.env.HOME ? join(process.env.HOME, "agy-starts.log") : "");
 if (logPath) appendFileSync(logPath, `${JSON.stringify({ pid: process.pid, argv, home: process.env.HOME, conversation: conversationArg, model: flag("--model") })}\n`);
