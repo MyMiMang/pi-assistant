@@ -63,6 +63,8 @@ export interface BridgeRunOptions {
 /** waiting = 调用已到、等回填；early = 结果先到、等调用；done = 已回过；cancelled = 已取消 */
 interface Entry {
 	state: "waiting" | "early" | "done" | "cancelled";
+	/** 这条记录属于哪一轮：工具调用 id 只在轮内唯一，跨轮同名 id 不能互相认领 */
+	turn: number;
 	resolve?: (r: CallToolResult) => void;
 	toolName?: string;
 	result?: CallToolResult;
@@ -79,6 +81,8 @@ export class BridgeRun {
 	private readonly entries = new Map<string, Entry>();
 	/** JSON-RPC 请求 id → toolUseId，给 `notifications/cancelled` 找对应的调用 */
 	private readonly rpcToUse = new Map<string, string>();
+	/** 轮次序号：每轮 `beginTurn()` 自增，回填必须带上调用发生时的轮次 */
+	private turn = 0;
 	private closed = false;
 
 	constructor(
@@ -110,9 +114,11 @@ export class BridgeRun {
 		return n;
 	}
 
-	resolveTool(toolUseId: string, result: CallToolResult): boolean {
+	resolveTool(toolUseId: string, result: CallToolResult, turn: number = this.turn): boolean {
 		if (this.closed) return false;
-		const e = this.entries.get(toolUseId) ?? { state: "early" as const };
+		// 错轮回填一律拒绝：上一轮晚到的结果不能落到这一轮的调用上
+		if (turn !== this.turn) return false;
+		const e = this.entries.get(toolUseId) ?? { state: "early" as const, turn };
 		if (e.state === "cancelled" || e.state === "done") return false;
 		if (e.state === "early" && e.result) return false; // 同一个 id 回填两次：第一次为准
 		if (e.state === "waiting") {
@@ -122,7 +128,7 @@ export class BridgeRun {
 		} else {
 			e.result = result;
 		}
-		this.entries.set(toolUseId, e);
+		this.entries.set(toolUseId, { ...e, turn });
 		return true;
 	}
 
@@ -134,16 +140,24 @@ export class BridgeRun {
 
 	/** 取消所有还没回的调用（挂起的返回「已取消」，没配上对的先到结果也作废） */
 	/**
-	 * 新一轮开始：清掉上一轮的去重记录。
+	 * 新一轮开始：清掉上一轮的去重记录，返回本轮序号。
 	 * 去重键是命令行给的工具调用 id，只在**一轮之内**唯一；常驻进程被复用跑下一轮时，
 	 * 同一 id 会再次出现，若沿用上一轮的 done 记录，合法调用会被当成重复调用直接回「已取消」。
-	 * 恢复重放期间的去重仍然由本轮记录保证。
+	 * 调用方必须记住返回的轮次，回填结果时带上它，避免上一轮晚到的结果被记到这一轮头上。
 	 */
-	beginTurn(): void {
-		if (this.closed) return;
-		for (const e of this.entries.values()) if (e.state === "waiting") e.resolve?.(cancelledResult());
-		this.entries.clear();
-		this.rpcToUse.clear();
+	beginTurn(): number {
+		if (!this.closed) {
+			for (const e of this.entries.values()) if (e.state === "waiting") e.resolve?.(cancelledResult());
+			this.entries.clear();
+			this.rpcToUse.clear();
+			this.turn++;
+		}
+		return this.turn;
+	}
+
+	/** 当前轮次序号（只读，给上层核对） */
+	get currentTurn(): number {
+		return this.turn;
 	}
 
 	cancelAll(): void {
@@ -203,7 +217,12 @@ export class BridgeRun {
 		if (gated) return rpcOk(rpcId, gated);
 		if (!this.tools.some((t) => t.name === name)) return rpcErr(rpcId, JSON_RPC_ERROR_CODES.invalidParams, `未知工具：${name}`);
 		if (this.closed) return rpcOk(rpcId, cancelledResult());
-		const e = this.entries.get(toolUseId);
+		let e = this.entries.get(toolUseId);
+		// 上一轮留下的 early 结果作废，不能当成这一轮的预置结果
+		if (e?.state === "early" && e.turn !== this.turn) {
+			this.entries.delete(toolUseId);
+			e = undefined;
+		}
 		if (e?.state === "cancelled") return rpcOk(rpcId, cancelledResult());
 		if (e?.state === "early" && e.result) {
 			const result = e.result;
@@ -213,7 +232,7 @@ export class BridgeRun {
 		}
 		if (e?.state === "done") return rpcOk(rpcId, cancelledResult()); // 重复调用同一个 id：不再执行第二次
 		if (e?.state === "waiting") e.resolve?.(cancelledResult()); // 同 id 重发：旧请求作废
-		const entry: Entry = { state: "waiting", toolName: name };
+		const entry: Entry = { state: "waiting", toolName: name, turn: this.turn };
 		const pending = new Promise<CallToolResult>((resolve) => {
 			entry.resolve = resolve;
 		});

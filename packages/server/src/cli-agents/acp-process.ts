@@ -343,8 +343,10 @@ export class AcpProcess {
 		if (this.dead || !this.client || (this.opts.profile.mode === "native" && (this.promptRunning || this.opts.isPaused?.()))) return false;
 		clearTimeout(this.idleTimer);
 		this.turn = { acpIds: new Set(), acp: 0, bridge: 0, collecting: false };
-		// 常驻进程复用：上一轮的工具去重记录必须清掉，否则同 id 的新调用会被当成重复而回「已取消」
-		this.bridgeRun.beginTurn();
+		// 常驻进程复用：上一轮的工具去重记录必须清掉，否则同 id 的新调用会被当成重复而回「已取消」；
+		// 同时记下本轮序号，回填时用它拒掉上一轮晚到的结果
+		this.bridgeTurn = this.bridgeRun.beginTurn();
+		this.toolTurns.clear();
 		this.promptRunning = true;
 		const c = this.client;
 		this.ready = this.ready
@@ -440,6 +442,7 @@ export class AcpProcess {
 	/** 工具桥收到 `tools/call`：交给上层，并开始（或沿用）收齐窗口 */
 	private onBridgeCall(c: BridgeCall): void {
 		this.turn.bridge++;
+		this.toolTurns.set(c.toolUseId, this.bridgeTurn);
 		this.deliver({ type: "tool_call", id: `acp-${this.bridgeRun.id.slice(0, 6)}-${c.toolUseId}`, key: c.toolUseId, name: c.name, args: c.args });
 		if (!this.turn.collecting) {
 			this.turn.collecting = true;
@@ -492,7 +495,10 @@ export class AcpProcess {
 
 	/** Pi 执行完工具后回填结果（`key` = 配对键）；false = 这个调用已取消 / 已回过。 */
 	resolveTool(key: string, result: CallToolResult): boolean {
-		return this.bridgeRun.resolveTool(key, result);
+		// 只认本轮真正交给过宿主的调用：没交付过的 key、或属于上一轮的 key 一律拒绝
+		const turn = this.toolTurns.get(key);
+		if (turn === undefined) return false;
+		return this.bridgeRun.resolveTool(key, result, turn);
 	}
 
 	/** 正常收摊：关 stdin 让命令行做完手上的就退出（`RpcClient.close` 3 秒不退就强杀）。 */
