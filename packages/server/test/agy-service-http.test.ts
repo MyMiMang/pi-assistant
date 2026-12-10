@@ -46,6 +46,9 @@ const agyModels = async (api: (p: string) => Promise<Json>) => ((await api("/api
 
 test("Mock 模式没设 PIA_AGY_COMMAND：默认不注册（不因为开发机装了真的 agy 就改变模型列表）", async () => {
 	const { api } = await start({ PIA_AGY_COMMAND: undefined });
+	assert.equal((await api("/api/models/antigravity")).registered, false);
+	assert.deepEqual(await agyModels(api), []);
+});
 
 test("还没装 → 装好后重新检测就地注册；模型按家族去重，思考档位按家族", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pia-agy-bin-"));
@@ -136,7 +139,6 @@ test("正式入口：官方 CLI 具备 ACP 时启动即注册，模型按家族�
 	const info = await api("/api/models/antigravity");
 	assert.equal(info.registered, true);
 	assert.equal((await agyModels(api)).length, 3);
-});
 });
 
 test("正式入口：官方 CLI 缺 ACP 时不注册、给出 acp_required 与非敏感升级提示、不回落旧 CLI 通道", async () => {
