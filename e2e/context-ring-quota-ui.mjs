@@ -82,6 +82,7 @@ const agents = [
 	{ id: "a_error", name: "错误渠道", avatar: "⚠️", color: "#dc2626", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-error", id: "gemini-3-pro" }, model_provider: "antigravity-error", model_id: "gemini-3-pro", workspace: "/tmp/a8", conversation_id: "c_error" },
 	{ id: "a_agy_gemini", name: "反重力 Gemini", avatar: "💎", color: "#2563eb", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-gemini", id: "gemini-3-pro" }, model_provider: "antigravity-gemini", model_id: "gemini-3-pro", workspace: "/tmp/a9", conversation_id: "c_agy_gemini" },
 	{ id: "a_agy_4", name: "反重力四项", avatar: "✨", color: "#7c3aed", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-4", id: "gemini-3-pro" }, model_provider: "antigravity-4", model_id: "gemini-3-pro", workspace: "/tmp/a10", conversation_id: "c_agy_4" },
+	{ id: "a_active_5", name: "主动五项渠道", avatar: "📊", color: "#0284c7", persona: "", description: "", status: "idle", unread: 0, model: { provider: "antigravity-active", id: "claude-sonnet-4-5" }, model_provider: "antigravity-active", model_id: "claude-sonnet-4-5", workspace: "/tmp/a11", conversation_id: "c_active_5" },
 ];
 
 const futureIso = (hours) => new Date(Date.now() + hours * 3600_000).toISOString();
@@ -94,6 +95,16 @@ const quotaRequests = [];
 const makeQuotas = () => ({
 	antigravity: {
 		provider: "antigravity",
+		mode: "unsupported",
+		status: "unavailable",
+		reason: "official_unsupported",
+		message: "官方未提供额度查询",
+		fetchedAt: null,
+		cached: false,
+		windows: [],
+	},
+	"antigravity-active": {
+		provider: "antigravity-active",
 		mode: "active",
 		status: "ok",
 		tier: "Pro",
@@ -271,37 +282,32 @@ try {
 			return json(route, { installed: true, loggedIn: true, registered: true, platformSupported: true, version: "0.2.1", authType: "terminal" });
 		}
 		if (path === "/api/models/antigravity") {
-			return json(route, { installed: true, loggedIn: true, registered: true, platformSupported: true, version: "1.0.0", authType: "terminal" });
+			return json(route, {
+				installed: true,
+				loggedIn: true,
+				registered: true,
+				platformSupported: true,
+				version: "1.0.0",
+				authMode: "official-cli",
+				needsLogin: false,
+				account: { profileId: "acct_g1", label: "官方主号" },
+				proxy: { enabled: false, ready: true, reason: null },
+				quota: { available: false, reason: "official-unsupported" },
+				legacy: { rtImport: "deprecated" },
+			});
 		}
 		if (path === "/api/agy-rt-import") {
-			return json(route, { activeKey: "__default__", canGoogleLogin: false, accounts: [{ key: "__default__", label: "默认账号", active: true }] });
+			return json(route, {
+				available: true,
+				canAdd: true,
+				canSwitch: true,
+				canGoogleLogin: true,
+				current: "acct_g1",
+				accounts: [{ subject: "acct_g1", email: "official-current@fixture.test", label: "官方主号", source: "google", state: "ready" }],
+			});
 		}
 		if (path === "/api/agy-rt-import/quota") {
-			return json(route, {
-				activeKey: "__default__",
-				cooldownMs: 30_000,
-				quotas: {
-					__default__: {
-						status: "ok",
-						tier: "Pro",
-						fetchedAt: nowTs,
-						cached: false,
-						groups: [
-							{
-								id: "claude-gpt",
-								label: "Claude & GPT",
-								models: [],
-								remainingFraction: 0.62,
-								resetTime: futureIso(3),
-								buckets: [
-									{ id: "wk", label: "周额度", window: "weekly", remainingFraction: 0.62, resetTime: null },
-									{ id: "h5", label: "5 小时额度", window: "5h", remainingFraction: 0.85, resetTime: futureIso(3) },
-								],
-							},
-						],
-					},
-				},
-			});
+			return json(route, { available: false, reason: "official_unsupported", buckets: [] });
 		}
 		if (/^\/api\/models\/[^/]+$/.test(path)) {
 			return json(route, { installed: false, loggedIn: false, registered: false, platformSupported: true });
@@ -321,7 +327,7 @@ try {
 			const body = req.postDataJSON() ?? {};
 			quotaRequests.push({ type: "POST", provider: body.provider ?? "", model: body.model ?? "" });
 			const baseSnap = structuredClone(makeQuotas()[body.provider]);
-			if (body.provider === "antigravity") {
+			if (body.provider === "antigravity-active") {
 				agyRefreshCount++;
 				baseSnap.cached = agyRefreshCount >= 2;
 				const target = baseSnap.windows.find((w) => w.id === "claude-gpt-5h");
@@ -371,7 +377,7 @@ try {
 		await pop.getByTestId("context-compact").waitFor();
 	};
 
-	// 1) 未点开圆圈时不发 /api/quota；点开 antigravity 后发 GET ?provider=antigravity&model=...
+	// 1) 未点开圆圈时不发 /api/quota；点开 antigravity 后发 GET ?provider=antigravity&model=...，展示「官方未提供额度查询」
 	await selectAgent(agents[0]);
 	assert.equal(quotaRequests.length, 0, "未点开上下文圆圈不得提前请求 /api/quota");
 	let pop = await openRing();
@@ -380,39 +386,51 @@ try {
 	assert.equal(quotaRequests[0].type, "GET");
 	assert.equal(quotaRequests[0].provider, "antigravity");
 	assert.equal(quotaRequests[0].model, "claude-sonnet-4-5");
-	assert.equal(await secAgy.getAttribute("data-mode"), "active");
-	assert.match(await secAgy.innerText(), /Pro/);
-	// current=true 的 Claude & GPT（5 小时额度在前、周额度在后）+ Gemini Pro，其余 2 项默认折叠
-	const windowIds = await secAgy.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-	assert.deepEqual(windowIds, ["context-quota-window-claude-gpt-5h", "context-quota-window-claude-gpt-weekly", "context-quota-window-gemini-pro"]);
-	const secText = await secAgy.innerText();
-	assert.ok(secText.indexOf("Claude & GPT · 5 小时额度") < secText.indexOf("Claude & GPT · 周额度"), "5 小时额度必须排在周额度前面");
-	const row5h = await secAgy.getByTestId("context-quota-window-claude-gpt-5h").innerText();
-	const rowWeekly = await secAgy.getByTestId("context-quota-window-claude-gpt-weekly").innerText();
-	assert.match(row5h, /重置/);
-	assert.doesNotMatch(rowWeekly, /重置/, "周额度 resetTime=null 时不得出现误导的「重置」字样");
-	await secAgy.getByTestId("context-quota-expand").waitFor();
-	assert.match(await secAgy.getByTestId("context-quota-expand").innerText(), /展开其余 2 项/);
+	assert.equal(await secAgy.getAttribute("data-mode"), "unsupported");
+	assert.equal(await secAgy.getAttribute("data-status"), "unavailable");
+	assert.equal(await secAgy.getAttribute("data-reason"), "official_unsupported");
+	assert.match(await secAgy.innerText(), /官方暂未提供额度/);
+	assert.match(await secAgy.innerText(), /官方未提供额度查询/);
+	assert.equal(await secAgy.getByTestId("context-quota-refresh").count(), 0);
+	assert.doesNotMatch(await secAgy.innerText(), /0%/);
 	assert.equal(await page.evaluate(() => document.documentElement.dataset.mode), "dark");
 	await assertPopFits("desktop-agy-dark", pop);
 	await stableShot(page, pop, join(shots, "01-ctx-quota-agy-dark.png"));
 
+	// 1a) active 模式五项窗口：排序（5 小时额度在前）、空 resetTime、默认折叠其余 2 项、刷新与冷却、三档语义色与收起
+	await selectAgent(agents[10]);
+	pop = await openRing();
+	const secActive = quotaReady(pop);
+	await secActive.waitFor();
+	assert.equal(await secActive.getAttribute("data-mode"), "active");
+	assert.match(await secActive.innerText(), /Pro/);
+	const windowIds = await secActive.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
+	assert.deepEqual(windowIds, ["context-quota-window-claude-gpt-5h", "context-quota-window-claude-gpt-weekly", "context-quota-window-gemini-pro"]);
+	const secText = await secActive.innerText();
+	assert.ok(secText.indexOf("Claude & GPT · 5 小时额度") < secText.indexOf("Claude & GPT · 周额度"), "5 小时额度必须排在周额度前面");
+	const row5h = await secActive.getByTestId("context-quota-window-claude-gpt-5h").innerText();
+	const rowWeekly = await secActive.getByTestId("context-quota-window-claude-gpt-weekly").innerText();
+	assert.match(row5h, /重置/);
+	assert.doesNotMatch(rowWeekly, /重置/, "周额度 resetTime=null 时不得出现误导的「重置」字样");
+	await secActive.getByTestId("context-quota-expand").waitFor();
+	assert.match(await secActive.getByTestId("context-quota-expand").innerText(), /展开其余 2 项/);
+
 	// 点击刷新：第 1 次更新为 72%，第 2 次返回 cached=true 显示「刚刚刷新过」
-	await secAgy.getByTestId("context-quota-refresh").click();
+	await secActive.getByTestId("context-quota-refresh").click();
 	await page.waitForFunction(() => document.querySelector('[data-testid="context-quota-window-claude-gpt-5h"]')?.textContent?.includes("72%"));
-	await secAgy.getByTestId("context-quota-refresh").click();
-	await secAgy.getByTestId("context-quota-notice").waitFor();
-	assert.match(await secAgy.getByTestId("context-quota-notice").innerText(), /刚刚刷新过/);
-	await secAgy.getByTestId("context-quota-expand").click();
-	await secAgy.getByTestId("context-quota-window-gemini-flash").waitFor();
-	await secAgy.getByTestId("context-quota-window-image-gen").waitFor();
-	const expandedIds = await secAgy.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
+	await secActive.getByTestId("context-quota-refresh").click();
+	await secActive.getByTestId("context-quota-notice").waitFor();
+	assert.match(await secActive.getByTestId("context-quota-notice").innerText(), /刚刚刷新过/);
+	await secActive.getByTestId("context-quota-expand").click();
+	await secActive.getByTestId("context-quota-window-gemini-flash").waitFor();
+	await secActive.getByTestId("context-quota-window-image-gen").waitFor();
+	const expandedIds = await secActive.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
 	assert.deepEqual(expandedIds, ["context-quota-window-claude-gpt-5h", "context-quota-window-claude-gpt-weekly", "context-quota-window-gemini-pro", "context-quota-window-gemini-flash", "context-quota-window-image-gen"]);
-	const barColors = await secAgy.locator("[data-quota-bar]").evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
+	const barColors = await secActive.locator("[data-quota-bar]").evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
 	assert.equal(new Set(barColors).size, 3, `72%/62%/35%/15% 应对应绿/琥珀/红三档语义色: ${JSON.stringify(barColors)}`);
-	assert.match(await secAgy.getByTestId("context-quota-expand").innerText(), /收起/);
-	await secAgy.getByTestId("context-quota-expand").click();
-	assert.equal(await secAgy.locator('[data-testid^="context-quota-window-"]').count(), 3, "收起后应回到 3 项");
+	assert.match(await secActive.getByTestId("context-quota-expand").innerText(), /收起/);
+	await secActive.getByTestId("context-quota-expand").click();
+	assert.equal(await secActive.locator('[data-testid^="context-quota-window-"]').count(), 3, "收起后应回到 3 项");
 
 	// 1b) 折叠边界：第 3 与第 4 项同组（「Claude & GPT · 5 小时额度」与「Claude & GPT · 周额度」）时默认展示 4 项，不把同一组拆半
 	await selectAgent(agents[8]);
@@ -447,17 +465,17 @@ try {
 	await page.waitForFunction(() => document.querySelector('[data-testid="context-quota-window-5h"]')?.textContent?.includes("65%"));
 	await stableShot(page, pop, join(shots, "02-ctx-quota-codex-light.png"));
 
-	// 验证设置 › 模型与渠道里的 Codex 卡片与 Antigravity 卡片（bucket 兜底排序）
+	// 验证设置 › 模型与渠道里的 Codex 卡片与 Antigravity 卡片（官方未提供额度查询）
 	await page.goto(`${base}/?settings=models`);
 	await page.getByTestId("cli-nav-codex").click();
 	await quotaReady(page.getByTestId("codex-card")).waitFor();
 	assert.match(await quotaReady(page.getByTestId("codex-card")).innerText(), /5 小时额度/);
 	await page.getByTestId("cli-nav-antigravity").click();
-	const agySummary = page.getByTestId("antigravity-card").getByTestId("agy-quota-summary");
-	await agySummary.waitFor();
-	await page.waitForFunction(() => document.querySelector('[data-testid="agy-quota-summary"]')?.textContent?.includes("5 小时额度"));
-	const agySummaryText = await agySummary.innerText();
-	assert.ok(agySummaryText.indexOf("5 小时额度") < agySummaryText.indexOf("周额度"), "AgyQuotaPanel 渲染 buckets 时 5 小时额度应排在周额度前面");
+	const agyCard = page.getByTestId("antigravity-card");
+	await agyCard.getByTestId("agy-accounts-quota-unsupported").waitFor();
+	assert.match(await agyCard.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方未提供额度查询/);
+	assert.doesNotMatch(await agyCard.innerText(), /5 小时额度|用 RT 导入账号/);
+	assert.equal(await agyCard.getByTestId("agy-quota-refresh-all").count(), 0);
 
 	await checkInlineAccounts(page, base, root);
 
@@ -511,6 +529,10 @@ try {
 	await quotaReady(pop).waitFor();
 	await assertPopFits("mobile-390-agy", pop);
 	await stableShot(page, pop, join(shots, "04-ctx-quota-mobile-390.png"));
+	await selectAgent(agents[1]);
+	pop = await openRing();
+	await quotaReady(pop).waitFor();
+	await assertPopFits("mobile-390-codex", pop);
 
 	// 7) 首帧直出、冷加载占位、内存缓存秒显与 running 切换不卸载闪烁
 	await runInstantLoadingChecks({
