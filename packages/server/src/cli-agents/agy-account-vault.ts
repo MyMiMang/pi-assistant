@@ -59,6 +59,10 @@ export interface AgyAccountVaultOptions {
 	/** 测试注入的「跑一次 agy models」替身；返回 families 时等同于真实目录结果。 */
 	probeCli?: (home: string, signal: AbortSignal) => Promise<AgyFamily[] | void>;
 	/** 测试可注入假 Google 终端登录，生产默认在隔离目录运行受管 `agy acp --login` */
+	/** 托管安装/更新等互斥占用源；官方登录与它们共用同一把既有 gate。 */
+	/** 托管安装/更新等互斥占用源；官方登录与它们共用同一把既有 gate。 */
+	externalBusy?: () => boolean;
+	/** 测试可注入假 Google 终端登录；生产在隔离目录运行受管 `agy acp --login` */
 	loginCli?: (home: string, signal: AbortSignal) => Promise<void>;
 	/** 专属代理钩子：返回本次出网要用的 env / transport；未启用代理时返回 { enabled: false } */
 	egress?: (input: { purpose: "cli" | "quota" | "identity" | "login"; subject?: string; proxyId?: string | null; signal: AbortSignal }) => Promise<{ enabled?: boolean; env?: Record<string, string>; transport?: typeof fetch; release?: () => void }>;
@@ -87,6 +91,7 @@ export function createAgyAccountVault({
 	probeCli,
 	allowLegacyImport,
 	loginCli,
+	externalBusy,
 }: AgyAccountVaultOptions) {
 	const id = environment.PIA_AGY_OAUTH_CLIENT_ID?.trim();
 	/** 一次出网调用解析出的代理上下文；显式传参，绝不放进闭包共享变量（并发会互相覆盖）。 */
@@ -291,16 +296,18 @@ export function createAgyAccountVault({
 			}
 		},
 		async status() {
+			// 官方档案只存非敏感元数据：可用性不看旧 RT 的加密库，旧记录读不到就展示为空。
+			// 旧 RT 记录只读展示用；官方档案不依赖它（缺加密库时旧列表为空）。
 			const s = vault();
 			const hasCli = !!probeCli || !!resolveCliCommand();
-			const hasGoogleLogin = !!s && (!!loginCli || !!resolveCliCommand()) && hasCli;
+			const hasGoogleLogin = (!!loginCli || !!resolveCliCommand()) && hasCli;
 			const current = activeAgyRtAccount();
 			// 忙态只读：不触发任何探测/刷新，只报告当前占用方，供前端禁用入口。
 			const busyNow = !!googleLoginController || busy || quotaRefreshing;
 			return {
-				available: !!s,
-				canAdd: !!s && hasCli,
-				canSwitch: !!s && hasCli,
+				available: true,
+				canAdd: hasCli,
+				canSwitch: hasCli,
 				canGoogleLogin: hasGoogleLogin,
 				googleLogin,
 				busy: busyNow,
@@ -316,7 +323,7 @@ export function createAgyAccountVault({
 					// 旧 vault 记录（含旧版 source=google）一律只读、不可启用；启用只走官方档案。
 					...(s ? load(s).map(({ account, state }) => ({ ...account, state: state ?? ("ready" as const), source: "rt" as const, enabled: false, legacy: true })) : []),
 				],
-				addReason: !s ? "protected_storage_unavailable" : !hasCli ? "cli_not_installed" : null,
+				addReason: !hasCli ? "cli_not_installed" : null,
 			};
 		},
 		/** 同步只读忙态：供模型卡片状态端点读到“正在登录”，不触发任何探测。 */
@@ -324,12 +331,10 @@ export function createAgyAccountVault({
 			return googleLoginController ? { operation: "login" as const, statusPending: true } : null;
 		},
 		startGoogleLogin(input?: { proxyId?: string | null }) {
-			const s = vault();
-			if (!s) throw new AgyRtError("import_unavailable");
 			const requestedProxy = typeof input?.proxyId === "string" && input.proxyId.trim() ? input.proxyId.trim() : null;
 			if (requestedProxy && requestedProxy.length > 128) throw new AgyRtError("invalid_input");
 			if ((!loginCli && !resolveCliCommand()) || (!probeCli && !resolveCliCommand())) throw new AgyRtError("import_unavailable");
-			if (busy || googleLoginController || quotaRefreshing) throw new AgyRtError("occupied");
+			if (busy || googleLoginController || quotaRefreshing || externalBusy?.()) throw new AgyRtError("occupied");
 			const controller = new AbortController();
 			googleLoginController = controller;
 			googleLogin = { state: "running" };
@@ -391,9 +396,10 @@ export function createAgyAccountVault({
 			return { ok: true };
 		},
 		async mutate(op: "add" | "switch" | "switch-google" | "remove", input: unknown, signal: AbortSignal) {
+			// 官方档案动作走元数据，不需要旧 RT 的加密库；旧 add/switch 需要。
 			const s = vault();
-			if (!s) throw new AgyRtError("import_unavailable");
-			if (busy || googleLoginController || quotaRefreshing) throw new AgyRtError("occupied");
+			if (op !== "switch-google" && !s) throw new AgyRtError("import_unavailable");
+			if (busy || googleLoginController || quotaRefreshing || externalBusy?.()) throw new AgyRtError("occupied");
 			const officialTarget = (() => {
 				const subject = (input as Record<string, unknown> | null)?.subject;
 				if (typeof subject !== "string") return null;
@@ -424,6 +430,7 @@ export function createAgyAccountVault({
 				abortBackgroundVerify();
 
 				if (op === "remove") {
+					if (!s) throw new AgyRtError("import_unavailable");
 					if (typeof subject !== "string" || !subject || subject.length > 256) throw new AgyRtError("invalid_input");
 					if (activeAgyRtAccount()?.subject === subject) throw new AgyRtError("occupied");
 					const rows = load(s);
@@ -489,6 +496,7 @@ export function createAgyAccountVault({
 				if (!probeCli && !resolveCliCommand()) throw new AgyRtError("import_unavailable");
 
 				if (op === "add") {
+					if (!s) throw new AgyRtError("import_unavailable");
 					if (typeof refreshToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(refreshToken)) throw new AgyRtError("invalid_input");
 					const requestedProxy = typeof (input as Record<string, unknown>).proxyId === "string" && ((input as Record<string, unknown>).proxyId as string).trim()
 						? ((input as Record<string, unknown>).proxyId as string).trim() : null;
@@ -503,7 +511,8 @@ export function createAgyAccountVault({
 					return { email: verified.account.email, subject: verified.account.subject };
 				}
 
-				// op === "switch"
+				// op === "switch"（旧 RT 链路，仅显式迁移开关下可达）
+				if (!s) throw new AgyRtError("import_unavailable");
 				if (typeof subject !== "string" || !subject || subject.length > 256) throw new AgyRtError("invalid_input");
 				release = await agyAccountGate.manage() ?? undefined;
 				if (!release) throw new AgyRtError("occupied");

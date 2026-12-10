@@ -60,7 +60,7 @@ import { antigravityRtRuntime, codexQuotaRuntime, readCodexAccountCliStatus } fr
 import { createProviderQuotaService } from "./provider-quota/index.ts";
 import { mountQuotaRoutes } from "./routes/quota.ts";
 import { createAgyAccountVault } from "./cli-agents/agy-account-vault.ts";
-import { agyOfficialLogin } from "./cli-agents/managed-actions.ts";
+import { agyOfficialLogin, managedBusy } from "./cli-agents/managed-actions.ts";
 import { nativeInstaller, releaseFor } from "./cli-agents/managed-install.ts";
 import { createAgyQuotaService } from "./cli-agents/agy-quota.ts";
 import { mountAgyRtImport } from "./routes/agy-rt-import.ts";
@@ -158,6 +158,7 @@ const agyVault = createAgyAccountVault({
 	egress: input => prepareAntigravityEgress(input),
 	onProxyBound: (subject, proxyId) => bindAccountProxy(subject, proxyId),
 	onActiveAccountChanged: async () => { disposeAntigravityProcesses(); await closeAntigravityBrowser(); },
+	externalBusy: () => managedBusy.antigravity(),
 	environment: {
 		PIA_AGY_OAUTH_CLIENT_ID: process.env.PIA_AGY_OAUTH_CLIENT_ID,
 		PIA_AGY_OAUTH_CLIENT_SECRET: process.env.PIA_AGY_OAUTH_CLIENT_SECRET,

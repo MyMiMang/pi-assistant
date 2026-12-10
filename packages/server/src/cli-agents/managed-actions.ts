@@ -13,6 +13,9 @@ export const managedAuthRunner = { login: runManagedLogin };
  * 官方档案登录的窄绑定：装配时（http.ts）注入唯一的 agyVault 控制器，
  * 避免模块循环依赖，也不产生第二份忙态。未绑定时反重力登录明确不可用，绝不回退旧登录流程。
  */
+/** 托管安装/更新是否占用反重力（供 vault 侧反向互斥读取，不新增第二份 login 状态）。 */
+export const managedBusy: { antigravity: () => boolean } = { antigravity: () => false };
+
 export const agyOfficialLogin: {
 	start?: () => unknown;
 	cancel?: () => unknown;
@@ -23,6 +26,7 @@ import type { NativeRelease } from "./native-install.ts";
 
 export function managedActions(id: "claude-code" | "codex" | "opencode" | "antigravity", envName: string, command: () => string | null, recheck: () => Promise<unknown>) {
  let operation: "install" | "update" | "login" | undefined;
+ let loginPending = false;
  let controller: AbortController | undefined;
  let exclusiveRevision: number | undefined;
  let error: string | undefined;
@@ -36,19 +40,24 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
   if (kind === "login" && id === "antigravity") {
    // 反重力登录一律走官方档案控制器；未绑定即明确不可用，不回退旧登录流程。
    if (!agyOfficialLogin.start) throw new Error("官方档案登录入口未就绪：请重启 Pi 后通过反重力账号登录");
-   if (operation || agyOfficialLogin.peek?.()?.operation === "login") return { started: false };
-   operation = "login";
-   const task = agyOfficialLogin.start();
-   void Promise.resolve(task)
-    .catch(() => {})
-    .finally(() => { if (operation === "login") operation = undefined; });
-   return { started: true, mode: "official" };
+   // 忙态只有一份：读 vault 的只读状态，不另设 login operation。
+   if (loginPending || agyOfficialLogin.peek?.()?.operation === "login" || operation) return { started: false };
+   if (managedBusy.antigravity()) throw new Error("正在安装或更新，请稍后再登录");
+   loginPending = true;
+   let task: unknown;
+   try { task = agyOfficialLogin.start(); }
+   catch (e) { loginPending = false; throw e; } // 同步抛错立即释放，可重试
+   void Promise.resolve(task).catch(() => {}).finally(() => { loginPending = false; });
+   return { started: true, mode: "official-cli" };
   }
+  // 反向互斥：安装/更新不得与官方登录并发
+  if (id === "antigravity" && agyOfficialLogin.peek?.()?.operation === "login") return { started: false };
   if (operation) return { started: false };
   if (kind === "update" && !latest) throw new Error("请先检查更新");
   if (kind === "update" && latest?.updateBlocked) throw new Error(latest.updateBlocked);
   if (kind === "update" && id === "antigravity" && !updateAvailable()) throw new Error("没有更新的 Antigravity 版本");
   operation = kind; error = undefined;
+  if (id === "antigravity") managedBusy.antigravity = () => operation === "install" || operation === "update";
   const current = controller = new AbortController();
   void (async () => {
    const before = id === "antigravity" ? agyAccountGate.readRevision() : null;
@@ -81,7 +90,7 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
   extra: () => ({ ...(nativeInstaller.installed(id)?.version ? { version: nativeInstaller.installed(id)!.version } : {}), ...(operation ? { operation } : {}), ...(error ? { error } : {}), latestVersion: latest?.version, updateBlocked: latest?.updateBlocked, updateAvailable: updateAvailable(), untestedVersion: !!nativeInstaller.installed(id) && nativeInstaller.installed(id)?.version !== releaseFor(id === "claude-code" ? "@anthropic-ai/claude-code" : id === "codex" ? "@openai/codex" : id === "antigravity" ? "antigravity-cli" : "opencode-ai").version }),
   actions: {
    install: () => start("install"), login: () => start("login"), update: () => start("update"),
-   "check-update": async () => { if (operation) throw new Error("请等当前操作完成"); latest = undefined; latest = await nativeInstaller.checkUpdate(id); return { ok: true }; },
+   "check-update": async () => { if (operation || agyOfficialLogin.peek?.()?.operation === "login") throw new Error("请等当前操作完成"); latest = undefined; latest = await nativeInstaller.checkUpdate(id); return { ok: true }; },
    cancel: () => {
     if (id === "antigravity") agyOfficialLogin.cancel?.();
     controller?.abort(); nativeInstaller.cancel(id); return { ok: true };

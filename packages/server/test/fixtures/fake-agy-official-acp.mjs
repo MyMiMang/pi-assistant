@@ -3,6 +3,9 @@
 import { createInterface } from "node:readline";
 const mode = process.env.FAKE_AGY_MODE ?? "ok";
 if (process.argv.includes("--login")) {
+	// 可控登录窗口：用来验证两个入口互斥期间的忙态（0 秒即立即成功）。
+	const sleepMs = Number(process.env.FAKE_AGY_LOGIN_SLEEP ?? 0);
+	if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
 	// 模拟官方在私有 HOME 里写自己的凭据文件；Pi 不应读取或复制它。
 	const { writeFileSync, mkdirSync } = await import("node:fs");
 	const home = process.env.HOME;
