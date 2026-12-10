@@ -10,6 +10,8 @@ import { ToolBridge } from "../src/cli-agents/tool-bridge.ts";
 
 const TOOLS = [{ name: "probe", description: "探针", inputSchema: { type: "object" as const, properties: {} } }];
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
+const resText = (r: unknown): string =>
+	((r as { result?: { content?: Array<{ text?: string }> } } | undefined)?.result?.content?.[0]?.text ?? "");
 
 function makeRun() {
 	const bridge = new ToolBridge();
@@ -32,7 +34,7 @@ test("错轮回填被拒绝：上一轮晚到的结果不会落到下一轮同 i
 	assert.equal(calls.length, 1, "第一轮调用到达宿主");
 	assert.equal(run.resolveTool("rpc-1", text("第一轮结果"), t1), true, "同轮回填放行");
 	const r1 = await first;
-	assert.equal((r1?.result as { content: Array<{ text: string }> }).content[0]!.text, "第一轮结果");
+	assert.equal(resText(r1), "第一轮结果");
 
 	// 新一轮：同 id 再次出现
 	const t2 = run.beginTurn();
@@ -45,7 +47,7 @@ test("错轮回填被拒绝：上一轮晚到的结果不会落到下一轮同 i
 	assert.equal(calls.length, 2, "本轮同 id 的新调用真正执行一次（没被上一轮记录挡掉）");
 	assert.equal(run.resolveTool("rpc-1", text("第二轮结果"), t2), true, "本轮回填放行");
 	const r2 = await second;
-	assert.equal((r2?.result as { content: Array<{ text: string }> }).content[0]!.text, "第二轮结果");
+	assert.equal(resText(r2), "第二轮结果");
 	assert.equal(run.resolveTool("rpc-1", text("重复回填"), t2), false, "同轮重复回填仍被去重");
 });
 
@@ -54,7 +56,7 @@ test("同轮合法早到结果与去重语义保留", async () => {
 	const t = run.beginTurn();
 	assert.equal(run.resolveTool("rpc-9", text("早到结果"), t), true, "同轮早到结果可以预置");
 	const res = await call(run, 9);
-	assert.equal((res?.result as { content: Array<{ text: string }> }).content[0]!.text, "早到结果");
+	assert.equal(resText(res), "早到结果");
 	assert.equal(calls.length, 0, "早到结果直接回，不再执行一次");
 
 	// 换轮之后，上一轮预置的早到结果作废，不污染新轮
@@ -64,7 +66,7 @@ test("同轮合法早到结果与去重语义保留", async () => {
 	assert.equal(calls.length, 1, "新轮同 id 的调用正常执行（没被上一轮早到记录顶掉）");
 	assert.equal(run.resolveTool("rpc-9", text("新轮结果"), t2), true);
 	const stale = await p;
-	assert.notEqual((stale?.result as { content: Array<{ text: string }> }).content[0]!.text, "早到结果");
+	assert.notEqual(resText(stale), "早到结果");
 });
 
 test("轮次不符的回填拒绝；本轮早到由桥预置、未交付过由进程层拒绝", () => {

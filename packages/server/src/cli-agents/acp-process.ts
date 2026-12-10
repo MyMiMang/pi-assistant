@@ -104,6 +104,12 @@ export interface AcpProcessOptions {
 	 * 没给就是原有行为，其他渠道不受影响。
 	 */
 	envOverride?: (input: { baseEnv?: NodeJS.ProcessEnv; command: string; dataDir: string; runDir: string; extra?: Record<string, string> }) => NodeJS.ProcessEnv;
+	/** 调用前闸门（按进程身份判定，宿主用它拦旧账号/旧进程的调用） */
+	toolGate?: (call: BridgeCall, ctx: { pid: number | undefined; scope: string | null; key: string }) => CallToolResult | null;
+	/** 本进程启动时冻结的账号档案（只读，不随后续切号变化） */
+	scope?: string | null;
+	/** 会话键（宿主侧标识，闸门据此判定归属） */
+	key?: string;
 	/** 测试可换成独立的工具桥登记表 */
 	bridge?: ToolBridge;
 	/** native：宿主异步审批，返回原样 optionId；只接受 allow_once / reject_once。 */
@@ -148,6 +154,9 @@ export class AcpProcess {
 	private maxTimer: NodeJS.Timeout | undefined;
 	private settleTimer: NodeJS.Timeout | undefined;
 	private idleTimer: NodeJS.Timeout | undefined;
+	/** 本轮工具调用 key → 轮次序号（回填时核对，拒绝错轮结果） */
+	private readonly toolTurns = new Map<string, number>();
+	private bridgeTurn = 0;
 	private resolveDone!: (e: AcpExit) => void;
 	/** 命令行当前的模型 / 思考强度，以及这个模型能选的思考强度 */
 	private cur: { model?: string; effort?: string; efforts: string[] } = { efforts: [] };
@@ -171,7 +180,13 @@ export class AcpProcess {
 			this.abort();
 			this.deliverResult(true, "编程工具长时间没有任何动静，已停止这一轮", "inactivity");
 		}, opts.clock);
-		this.bridgeRun = (opts.bridge ?? toolBridge).register({ tools: opts.tools, callKey: () => undefined, onCall: (c) => this.onBridgeCall(c) });
+		this.bridgeRun = (opts.bridge ?? toolBridge).register({
+			tools: opts.tools,
+			callKey: () => undefined,
+			onCall: (c) => this.onBridgeCall(c),
+			// 调用前闸门按「进程身份」判定：本进程启动时冻结的档案 + 当前 pid + 会话键
+			onToolCallGate: opts.toolGate ? (call) => opts.toolGate!(call, { pid: this.client?.pid, scope: opts.scope ?? null, key: opts.key ?? "" }) : undefined,
+		});
 		this.done = new Promise((resolve) => {
 			this.resolveDone = resolve;
 		});
