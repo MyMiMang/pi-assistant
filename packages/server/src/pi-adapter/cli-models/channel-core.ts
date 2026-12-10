@@ -60,6 +60,8 @@ export interface CliLive {
 	key?: string;
 	/** Captured at launch; never read a later account when settling an old run. */
 	accountScope?: string;
+	/** 启动时冻结的作用域与世代；世代不同即视为另一个启动，不复用内存句柄。 */
+	ctx?: { scope: string | null; gen: number };
 	/** 原生事件队列；骨架自己会往里放 `{type:"aborted"}` */
 	queue: { push(item: { type: string }): void; next(): Promise<{ type: string }> };
 	dead: boolean;
@@ -254,10 +256,14 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 
 	function prepare(model: Model<Api>, context: TranscriptContext, options: CliFrameOptions | undefined) {
 		const piTools = getCurrentTools(context.messages);
-		const account = backend.accountScope?.();
-		// 宿主在查 handle 的那一刻捕获一份不可变上下文（档案 + 单调世代）：后续读/写对照表、
+		// 宿主在查 handle 的那一刻只捕获一次上下文（档案 + 单调世代）：后续读/写对照表、
 		// 构造请求、跨 onPayload 异步复核，以及 backend 内部都用这一份，不再重读“当前”。
-		const launchCtx = backend.launchContext?.() ?? { scope: account ?? null, gen: 0 };
+		// 有 launchContext 的渠道由它给出账号，避免再读一次 accountScope；没有 accountScope
+		// 的渠道保持 undefined，显式 null 仍是 null。
+		const captured = backend.launchContext?.();
+		const hasAccountScope = typeof backend.accountScope === "function";
+		const account = captured ? (hasAccountScope ? captured.scope ?? null : undefined) : backend.accountScope?.();
+		const launchCtx = captured ?? { scope: account ?? null, gen: 0 };
 		const scope = launchCtx.scope && launchCtx.scope !== "legacy" ? launchCtx.scope : "";
 		const messages = conversationOf(context.messages);
 		const oneShot = piTools.length === 0;
@@ -270,11 +276,14 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const { systemPrompt, memory } = splitTurnMemory(getCurrentSystemPrompt(context.messages) || undefined);
 		const intent = options;
 		const recovery = intent?.piaContextRecovery;
-		const previous = key ? store.get(key, launchCtx.scope ?? undefined) : undefined;
+		// 对照表按规范化后的空串读写（legacy / 空作用域都是 ""），不能用原始 "legacy" 去查。
+		const previous = key ? store.get(key, scope) : undefined;
 		const summaryHash = capabilities.tracksCompactionEntry ? channelSummaryHash(messages, intent?.piaCompactionEntry) : undefined;
 		const hasSummary = !!summaryOf(messages);
 		const summaryChanged = Boolean(summaryHash && summaryHash !== previous?.summaryHash);
-		const existing = key ? live.get(key) : undefined;
+		const liveHandle = key ? live.get(key) : undefined;
+		// 世代变化后上一世代的内存句柄（含挂起工具 id）不得被这一轮拾取。
+		const existing = liveHandle && !(liveHandle.ctx && backend.contextChanged?.(liveHandle.ctx)) ? liveHandle : undefined;
 		const matched = existing && !existing.dead ? matchContinuation(messages, existing.pendingIds) : null;
 		const baseComposite = account === null || options?.signal?.aborted || intent?.piaModelSelection?.aborted ? undefined : backend.composite(model.id, tools, systemPrompt, key, options?.piaSandbox);
 		const composite = account && account !== "legacy" ? JSON.stringify([account, baseComposite]) : baseComposite;
@@ -457,6 +466,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				return projection.hashes ?? unknownTurnState;
 			});
 			l.accountScope = scope;
+			l.ctx = p.launchCtx;
 			l.summary = summaryOf(messages);
 			l.summaryHash = summaryHash;
 			l.recoveryGeneration = recovery;

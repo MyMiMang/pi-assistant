@@ -11,15 +11,16 @@ import { makeSyncEntry, SyncStore } from "../src/pi-adapter/cli-models/sync-map.
 
 const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
 const model = { id: "fake", api: "fake", provider: "fake", contextWindow: 32_000, maxTokens: 4_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<Api>;
-function fixture(max?: number, native = false, target = model) {
+type FixtureOpts = { accountScope?: () => string | null; launchContext?: () => { scope: string | null; gen: number }; store?: SyncStore };
+function fixture(max?: number, native = false, target = model, opts: FixtureOpts = {}) {
  const requests: LaunchRequest[] = [];
- const store = new SyncStore(null);
+ const store = opts.store ?? new SyncStore(null);
  let steps: Step[] = [{ type: "finish", reason: "stop", sessionId: "saved" }];
  let launchError = false;
  let resumes = 0;
  const contextOf = (messages: Message[], tools: boolean, systemPrompt?: string) => normalizeContext({ messages, systemPrompt, tools: tools ? [{ name: "echo", description: "echo", parameters: { type: "object", properties: {} } }] : [] });
  const backend: CliBackend<CliLive> = {
-  label: "fake", freshInputMaxChars: max, checkContinuationComposite: native, composite: (model, tools, prompt) => prompt ? toolsPromptComposite(model, tools, prompt) : "same",
+  label: "fake", freshInputMaxChars: max, accountScope: opts.accountScope, launchContext: opts.launchContext, contextChanged: opts.launchContext ? (c) => { const now = opts.launchContext!(); return now.scope !== c.scope || now.gen !== c.gen; } : undefined, checkContinuationComposite: native, composite: (model, tools, prompt) => prompt ? toolsPromptComposite(model, tools, prompt) : "same",
   async launch(req) {
    requests.push(req);
    if (launchError && req.resumeSessionId) throw new Error("missing");
@@ -306,4 +307,31 @@ test("挂起工具期间显式整理：重建执行避免旧工具错配；摘�
   assert.equal(f.requests.length, compacted ? 2 : 1);
   if (compacted) assert.match(JSON.stringify(f.requests[1].input), /前面做过的事/);
  }
+});
+
+test("legacy 空作用域：对照表按规范化空串读写，跨渠道实例仍能续用", async () => {
+ const shared = new SyncStore(null), scope = () => "legacy";
+ const f1 = fixture(undefined, false, model, { accountScope: scope, store: shared });
+ const a = turn(10, projects);
+ const first = await f1.run([a]);
+ assert.equal(shared.get("key", "")?.claudeSessionId, "saved", "写入用规范化空串而不是 legacy");
+ const f2 = fixture(undefined, false, model, { accountScope: scope, store: shared });
+ await f2.run([a, first, turn(20, projects)]);
+ assert.equal(f2.requests[0].resumeSessionId, "saved", "新实例按空串查表命中，继续原会话");
+});
+
+test("账号作用域：有 launchContext 时不重复读 accountScope；无 accountScope 仍 undefined；显式 null 保持 null", async () => {
+ let reads = 0;
+ const f1 = fixture(undefined, false, model, { accountScope: () => { reads++; return "acct-a"; }, launchContext: () => ({ scope: "acct-a", gen: 1 }) });
+ await f1.run([turn(10, projects)]);
+ assert.equal(reads, 0, "宿主已捕获上下文，不再二次读 accountScope");
+ assert.equal(f1.store.get("key", "acct-a")?.claudeSessionId, "saved", "按捕获的档案写对照表");
+
+ const f2 = fixture();
+ await f2.run([turn(10, projects)]);
+ assert.equal(f2.store.get("key", "")?.claudeSessionId, "saved", "无 accountScope 的渠道保持空作用域");
+
+ const f3 = fixture(undefined, false, model, { accountScope: () => null });
+ await f3.run([turn(10, projects)]);
+ assert.equal(f3.store.get("key", ""), undefined, "显式 null 表示不续用，不写对照表（原有语义保留）");
 });
