@@ -7,9 +7,9 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
 import { freePort } from "../src/desktop.ts";
 
@@ -22,6 +22,18 @@ async function start(extra: Record<string, string | undefined>) {
 	const dataDir = mkdtempSync(join(tmpdir(), "pia-cc-http-"));
 	const port = await freePort(); // Random ports could query an earlier fixture server before this child even started.
 	const env: Record<string, string | undefined> = { ...process.env, PIA_DATA_DIR: dataDir, PIA_WORKSPACE: join(dataDir, "workspace"), PIA_PORT: String(port), PIA_HOST: "127.0.0.1", PIA_MOCK: "1", PIA_OFFLINE: "1", PIA_SETUP_CHECK_MS: "9999999", ...extra };
+	// /api/system 的 Docker 状态与 Claude 注册无关；只隔离这些临时服务的 PATH。
+	const bin = join(dataDir, "test-bin");
+	mkdirSync(bin);
+	const docker = join(bin, "docker");
+	writeFileSync(docker, `#!/bin/sh
+if [ "$#" -ne 3 ] || [ "$1" != info ] || [ "$2" != --format ] || [ "$3" != '{{.ServerVersion}}' ]; then
+  exit 64
+fi
+: > "$0.probed"
+exit 1
+`, { mode: 0o755 });
+	env.PATH = [bin, env.PATH].filter(Boolean).join(delimiter);
 	for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
 	const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "--import", "tsx", "test/launch-memory.ts"], { cwd: serverDir, env: env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });
 	procs.push(child);
@@ -36,7 +48,7 @@ async function start(extra: Record<string, string | undefined>) {
 		await new Promise((r) => setTimeout(r, 120));
 	}
 	const api = async (path: string, init?: RequestInit): Promise<Json> => (await fetch(`${base}${path}`, { headers: { "content-type": "application/json" }, ...init })).json() as Promise<Json>;
-	return { api, dataDir };
+	return { api, dataDir, dockerProbed: () => existsSync(`${docker}.probed`) };
 }
 after(() => {
 	for (const p of procs) p.kill("SIGKILL");
@@ -105,15 +117,27 @@ test("重新检测会重新问模型列表：先问不到（退回三个别名�
 test("claude 问模型列表卡住时：服务照常监听，/api/system 和 /api/models 立即返回，不等后台注册", { timeout: 120000 }, async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pia-cc-bin-"));
 	const cmd = join(dir, "claude");
-	writeFileSync(cmd, `#!/bin/sh\nFAKE_CLAUDE_MODELS=hang exec "${process.execPath}" "${FAKE}" "$@"\n`);
+	writeFileSync(cmd, `#!/bin/sh
+if [ "$1" = "-p" ]; then printf '%s\\n' "$$" > "$0.probe-started"; fi
+FAKE_CLAUDE_MODELS=hang exec "${process.execPath}" "${FAKE}" "$@"
+`);
 	chmodSync(cmd, 0o755);
-	const { api } = await start({ PIA_CLAUDE_COMMAND: cmd });
+	const { api, dockerProbed } = await start({ PIA_CLAUDE_COMMAND: cmd });
+	// 等挂起探测真正启动再计时，避免仅测到后台任务还没开始的空档。
+	const probeDeadline = Date.now() + 10_000;
+	while (!existsSync(`${cmd}.probe-started`) && Date.now() < probeDeadline) await new Promise(r => setTimeout(r, 25));
+	assert.ok(existsSync(`${cmd}.probe-started`), "挂起的 Claude 模型探测已启动");
 	const t0 = Date.now();
 	const sys = await api("/api/system");
 	const list = (await api("/api/models")) as unknown as Json[];
 	assert.ok(Date.now() - t0 < 4000, `两个接口用了 ${Date.now() - t0}ms`);
 	assert.ok(sys.defaultModel, "Mock 默认模型在");
+	assert.ok(dockerProbed(), "状态接口调用了临时 Docker 探测替身");
+	assert.equal(sys.sandbox.dockerAvailable, false);
 	assert.equal(list.filter((m) => m.provider === "claude-code").length, 0, "还在后台注册");
+	const probePid = Number(readFileSync(`${cmd}.probe-started`, "utf8").trim());
+	assert.ok(Number.isSafeInteger(probePid) && probePid > 0);
+	assert.doesNotThrow(() => process.kill(probePid, 0), "接口返回时假 Claude 探测进程仍在运行");
 });
 
 test("自定义模型 ID：校验、添加后立刻进模型列表、删除后消失", async () => {
