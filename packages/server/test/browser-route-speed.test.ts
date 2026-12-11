@@ -17,8 +17,8 @@ async function until(check:()=>boolean) {
  const end=Date.now()+10000;
  while(!check()){if(Date.now()>end)throw Error("browser fixture timeout");await sleep(20);}
 }
-test("真实本地WS：click/wheel/key/text不读全量title，状态变化推送与断线清理不降级", {skip:!findChrome(),timeout:45000}, async t=>{
- const agentId="browser-speed";
+for (const binary of [false,true]) test(`真实本地WS（${binary?"binary":"JSON"}）：click/wheel/key/text不读全量title，状态变化推送与断线清理不降级`, {skip:!findChrome(),timeout:45000}, async t=>{
+ const agentId="browser-speed-"+binary;
  db.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,?,?,?)").run(agentId,"fixture","x","x",0);
  const registry=browserPagesFor(agentId), page=await registry.newPage(), record=registry.find(page)!;
  const app=new Hono<Env>();
@@ -36,10 +36,16 @@ test("真实本地WS：click/wheel/key/text不读全量title，状态变化推�
  const origin={Origin:base};
  assert.equal((await fetch(base+`/api/agents/${agentId}/browser/state`,{headers:{Origin:"https://evil.invalid"}})).status,403);
  const ticket=await fetch(base+`/api/agents/${agentId}/browser/ticket`,{method:"POST",headers:{...origin,"Content-Type":"application/json"},body:JSON.stringify({pageId:record.identity.pageId})}).then(r=>r.json()) as {ticket:string};
- const ws=new WebSocket(base.replace("http:","ws:")+"/viewer?ticket="+ticket.ticket,{origin:base});sockets.push(ws);
+ const ws=new WebSocket(base.replace("http:","ws:")+"/viewer?ticket="+ticket.ticket+(binary?"&binary=1":""),{origin:base});sockets.push(ws);
  const messages:any[]=[], frames=new Map<number,BrowserFrame>();let drawn:BrowserFrame|undefined;
- ws.on("message",raw=>{
-  const m=JSON.parse(String(raw));messages.push(m);
+ ws.on("message",(raw,isBinary)=>{
+  let m;
+  if(isBinary){
+   assert.equal(binary,true);const bytes=Buffer.from(raw as Buffer),len=bytes.readUInt32BE(0);
+   m=JSON.parse(bytes.subarray(4,4+len).toString());assert.equal(m.data,undefined);
+   m.data=bytes.subarray(4+len).toString("base64");assert.equal(m.type,"frame");
+  }else{m=JSON.parse(String(raw));if(m.type==="frame")assert.equal(binary,false);}
+ messages.push(m);
   if(m.type==="frame"){assert.deepEqual(jpegDimensions(m.data),{width:m.width,height:m.height});frames.set(m.seq,m);ws.send(JSON.stringify({...m,type:"ack",data:undefined}));}
   if(m.type==="drawn")drawn=frames.get(m.seq);
  });

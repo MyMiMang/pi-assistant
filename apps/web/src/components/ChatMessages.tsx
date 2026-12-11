@@ -87,10 +87,53 @@ export function group(list: Message[], quiet = true): Row[] {
 	return rows;
 }
 
+const stepDetailUrl = (m: Message) => {
+	const q = m.room_id ? `?roomId=${encodeURIComponent(m.room_id)}` : m.conversation_id ? `?conversationId=${encodeURIComponent(m.conversation_id)}` : "";
+	return `/api/messages/${encodeURIComponent(m.id)}${q}`;
+};
+
+type StepDetailState = { loading: boolean; meta?: Record<string, any>; error?: string };
+
 // ------------------------------------------------------------------ 步骤列表：进行中默认展开（用户可随时收起），完成后自动收起
 function Steps({ items, live, busy }: { items: Message[]; live: boolean; busy?: boolean }) {
 	const [open, setOpen] = useState(live);
 	const [detail, setDetail] = useState<string | null>(null);
+	const [details, setDetails] = useState<Record<string, StepDetailState>>({});
+	const mountedRef = useRef(true);
+	const ctrlsRef = useRef(new Map<string, AbortController>());
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			for (const c of ctrlsRef.current.values()) c.abort();
+			ctrlsRef.current.clear();
+		};
+	}, []);
+	const loadStepDetail = (m: Message) => {
+		if (ctrlsRef.current.has(m.id)) return;
+		const ctrl = new AbortController();
+		ctrlsRef.current.set(m.id, ctrl);
+		setDetails((s) => ({ ...s, [m.id]: { loading: true } }));
+		void api<Message>(stepDetailUrl(m), { signal: ctrl.signal })
+			.then((full) => {
+				if (ctrlsRef.current.get(m.id) === ctrl) ctrlsRef.current.delete(m.id);
+				if (ctrl.signal.aborted || !mountedRef.current) return;
+				setDetails((s) => ({ ...s, [m.id]: { loading: false, meta: full?.meta ?? {} } }));
+			})
+			.catch((e) => {
+				if (ctrlsRef.current.get(m.id) === ctrl) ctrlsRef.current.delete(m.id);
+				if (ctrl.signal.aborted || !mountedRef.current) return;
+				setDetails((s) => ({ ...s, [m.id]: { loading: false, error: e instanceof Error ? e.message : String(e) } }));
+			});
+	};
+	const toggleStep = (m: Message) => {
+		if (detail === m.id) {
+			setDetail(null);
+			return;
+		}
+		setDetail(m.id);
+		if (m.meta.detailCompact && !details[m.id]?.meta && !details[m.id]?.loading) loadStepDetail(m);
+	};
 	// 记录用户是否手动开合过：手动收起运行中的步骤后，后续流式更新不能把它重新弹开；
 	// 用户手动展开后，完成时的自动收起也不再覆盖他的选择。
 	const userToggled = useRef(false);
@@ -128,19 +171,42 @@ function Steps({ items, live, busy }: { items: Message[]; live: boolean; busy?: 
 					const native = m.meta.executionSource === "native-acp";
 					const running = m.status === "running";
 					const stopped = m.status === "interrupted";
+					const compact = !!m.meta.detailCompact;
+					const cached = details[m.id];
+					const detailMeta = compact ? cached?.meta : m.meta;
+					const detailNative = detailMeta?.executionSource === "native-acp";
 					return (
-						<li key={m.id} className="flex-wrap" onClick={() => setDetail(detail === m.id ? null : m.id)} style={{ cursor: "pointer" }}>
+						<li key={m.id} className="flex-wrap" onClick={() => toggleStep(m)} style={{ cursor: "pointer" }}>
 							<i className={cx("pa-st-dot", (m.status === "error" || stopped) && "err")}>{running ? <Loader2 className="pa-ic animate-spin" /> : m.status === "error" || stopped ? <X className="pa-ic" /> : <Check className="pa-ic" />}</i>
 							<span className="pa-step-txt">{stepTitle(m)}</span>
-							<code>{native ? "工具自带操作" : brief(m.meta.args)}</code>
+							<code>{native ? "工具自带操作" : compact ? String(m.meta.brief ?? "") : brief(m.meta.args)}</code>
 							<small>{running ? "…" : stopped ? "已中断" : secs(Math.max(0, m.updated_at - m.created_at))}</small>
 							{detail === m.id && (
-								<pre className="pa-pre w-full" onClick={(e) => e.stopPropagation()}>
-									{JSON.stringify(m.meta.args ?? {}, null, 2)}
-									{m.meta.result ? `\n\n—— 结果 ——\n${m.meta.result}` : ""}
-									{native && m.meta.nativeContent ? `\n\n—— 过程 ——\n${m.meta.nativeContent}` : ""}
-									{native && m.meta.locations ? `\n\n—— 位置 ——\n${m.meta.locations}` : ""}
-								</pre>
+								compact && !detailMeta ? (
+									cached?.error ? (
+										<div
+											className="pa-pre w-full cursor-pointer text-xs text-red-500"
+											role="button"
+											tabIndex={0}
+											data-testid="step-detail-error"
+											onClick={(e) => { e.stopPropagation(); loadStepDetail(m); }}
+											onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); loadStepDetail(m); } }}
+										>
+											详情加载失败：{cached.error}（点击重试）
+										</div>
+									) : (
+										<pre className="pa-pre w-full text-mut" onClick={(e) => e.stopPropagation()} data-testid="step-detail-loading">
+											正在加载步骤详情…
+										</pre>
+									)
+								) : (
+									<pre className="pa-pre w-full" onClick={(e) => e.stopPropagation()} data-testid="step-detail-content">
+										{JSON.stringify(detailMeta?.args ?? {}, null, 2)}
+										{detailMeta?.result ? `\n\n—— 结果 ——\n${detailMeta.result}` : ""}
+										{detailNative && detailMeta?.nativeContent ? `\n\n—— 过程 ——\n${detailMeta.nativeContent}` : ""}
+										{detailNative && detailMeta?.locations ? `\n\n—— 位置 ——\n${detailMeta.locations}` : ""}
+									</pre>
+								)
 							)}
 						</li>
 					);

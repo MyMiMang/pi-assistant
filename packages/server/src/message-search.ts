@@ -4,7 +4,8 @@ import { db } from "./db.ts";
 import { stripThinking } from "./thinking.ts";
 
 export type SearchScope = { kind: "conversation"; id: string; agentId: string } | { kind: "room"; id: string };
-type Row = { id: string; seq: number; created_at: number; content: string; role: "user" | "assistant"; speaker: string | null };
+type Row = { search_text: string | null; search_ready: number; id: string; seq: number; created_at: number; content: string; role: "user" | "assistant"; speaker: string | null };
+const unready = db.prepare("SELECT 1 FROM messages WHERE role='assistant' AND task_id IS NULL AND subagent_id IS NULL AND search_ready=0 AND content!='' LIMIT 1");
 const PAGE = 30;
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
@@ -18,16 +19,21 @@ export function searchMessages(scope: SearchScope, raw: string, cursor?: string)
 	if (cursor !== undefined && (!parts || parts[1] !== signature || !Number.isSafeInteger(Number(parts[2])) || !Number.isSafeInteger(Number(parts[3])))) return null;
 	const inScope = scope.kind === "room" ? "m.room_id = ?" : "m.conversation_id = ? AND m.agent_id = ? AND m.room_id IS NULL";
 	const args = scope.kind === "room" ? [scope.id] : [scope.id, scope.agentId];
-	const rows = db.prepare(`SELECT m.id, m.rowid AS seq, m.created_at, m.content, m.role,
+	const ftsTerms=terms.filter(t=>t.length>=3);
+ const query=ftsTerms.map(t=>'"'+t.replaceAll('"','""')+'"').join(" AND ");
+ const fallback=ftsTerms.length>0 && !!unready.get();
+ const join=ftsTerms.length && !fallback ? "JOIN messages_fts ON messages_fts.rowid=m.rowid" : "";
+ const match=!ftsTerms.length ? "" : fallback ? "AND (m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR (m.role='assistant' AND m.search_ready=0))" : "AND messages_fts MATCH ?";
+ const rows = db.prepare(`SELECT m.id, m.rowid AS seq, m.created_at, m.content, m.role, m.search_text, m.search_ready,
 		CASE WHEN m.role = 'user' THEN json_extract(CASE WHEN json_valid(m.meta) THEN m.meta ELSE '{}' END, '$.from.name') ELSE a.name END AS speaker
-		FROM messages m LEFT JOIN agents a ON a.id = m.agent_id WHERE ${inScope}
+		FROM messages m ${join} LEFT JOIN agents a ON a.id = m.agent_id WHERE ${inScope} ${match}
 		AND m.task_id IS NULL AND m.subagent_id IS NULL AND m.role IN ('user','assistant') AND m.content != ''
 		${parts ? "AND (m.created_at, m.rowid) < (?, ?)" : ""} ORDER BY m.created_at DESC, m.rowid DESC`)
-		.iterate(...args, ...(parts ? [Number(parts[2]), Number(parts[3])] : [])) as Iterable<Row>;
+		.iterate(...args, ...(ftsTerms.length?[query]:[]), ...(parts ? [Number(parts[2]), Number(parts[3])] : [])) as Iterable<Row>;
 	const items = [];
 	let last: Row | undefined;
 	for (const row of rows) {
-		const text = row.role === "user" ? row.content : markdownToPlain(stripThinking(row.content), { visibleLabelsOnly: true });
+		const text = row.role === "user" ? row.content : row.search_ready ? (row.search_text ?? row.content) : markdownToPlain(stripThinking(row.content), { visibleLabelsOnly: true });
 		const folded = fold(text);
 		let minStart = Infinity;
 		let maxEnd = -1;

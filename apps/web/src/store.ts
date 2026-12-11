@@ -1,13 +1,12 @@
 import { create } from "zustand";
-import { getTheme } from "./themes/registry";
-import { contrastFgForColor } from "./themes/manifest";
+import { applyTheme as applyThemeDom, readStoredAppearance, type Theme } from "./theme-apply";
 import { bindAppearanceBridge, handleThemeEvent } from "./themes/live-preview";
 import { api, getTargetEpoch } from "./api";
 import { handleBrowserOpenedEvent } from "./browser-workspace";
 import { loadLayout, type LayoutPrefs, saveLayout } from "./layout";
 import { loadSelection, mergeMessages, patchMessageById, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
 import type { Agent, AgentFolder, Conversation, Device, Helper, Message, Room, SystemInfo } from "./types";
-type Theme = "light" | "dark" | "system";
+const initAppearance = readStoredAppearance();
 const backgroundHelper = (r: Helper) => r.kind !== "heartbeat" && !r.parent_subagent_id; // tasks = 用户看得见的帮手（含旧后台任务、定时任务；巡检安静、下一层归上一层），信息面板执行记录和侧栏运行数用（决策 0027）
 export interface SubagentTab { id: string; task: string; agent_id: string; conversation_id: string; roomId: string | null }
 interface State {
@@ -133,7 +132,7 @@ function newRequest(agentId: string): Request {
 }
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function pageParams(limit: number, conv: string, dir: "before" | "after", edge: { created_at: number; seq?: number | null }): string {
-	const q = new URLSearchParams({ limit: String(limit), conversation: conv, [dir]: String(edge.created_at) });
+	const q = new URLSearchParams({ limit: String(limit), conversation: conv, compact: "1", [dir]: String(edge.created_at) });
 	if (typeof edge.seq === "number") q.set(dir === "before" ? "beforeSeq" : "afterSeq", String(edge.seq));
 	return q.toString();
 }
@@ -170,9 +169,9 @@ export const useStore = create<State>((set, get) => ({
 	drawer: false,
 	layout: loadLayout(),
 	settings: new URLSearchParams(location.search).get("settings"),
-	theme: (localStorage.getItem("pia.theme") as Theme) || (getTheme(localStorage.getItem("pia.skin")).defaultMode ?? "system"),
-	skin: getTheme(localStorage.getItem("pia.skin")).id,
-	accent: localStorage.getItem("pia.accent") ?? "",
+	theme: initAppearance.theme,
+	skin: initAppearance.skin,
+	accent: initAppearance.accent,
 	fileVersion: 0,
 	set: (p) => set(p),
 	setLayout: (p) => {
@@ -207,7 +206,7 @@ export const useStore = create<State>((set, get) => ({
 	async selectRoom(id) {
 		set({ room: id, drawer: false, ...(get().room !== id ? { subagent: null } : {}) });
 		// 首屏只拉最近一批：群历史可能很长，一次性 200 条 + 大 meta 在手机网络上很慢。更早的消息由「更早的消息」按需加载。
-		const msgs = await api<Message[]>(`/api/rooms/${id}/messages?limit=${ROOM_PAGE}`);
+		const msgs = await api<Message[]>(`/api/rooms/${id}/messages?limit=${ROOM_PAGE}&compact=1`);
 		set((s) => ({ roomMsgs: { ...s.roomMsgs, [id]: s.roomWindow[id] ? msgs : mergeMessages(msgs, s.roomMsgs[id]) }, rooms: s.rooms.map((r) => (r.id === id ? { ...r, unread: 0 } : r)) }));
 		void api(`/api/rooms/${id}/read`, { method: "POST" }).catch(() => {});
 	},
@@ -248,7 +247,7 @@ export const useStore = create<State>((set, get) => ({
 		const cached = !replace && get().msgState[agentId]?.conv === convId && !get().msgState[agentId]?.window && !!get().messages[agentId]?.length;
 		set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: true, error: null, loaded: cached } } }));
 		try {
-			const msgs = await api<Message[]>(`/api/agents/${agentId}/messages?limit=${PAGE}&conversation=${convId}`, { signal: r.signal });
+			const msgs = await api<Message[]>(`/api/agents/${agentId}/messages?limit=${PAGE}&conversation=${convId}&compact=1`, { signal: r.signal });
 			if (reqGen[agentId] !== r.gen) return; // 晚返回的旧请求不覆盖新目标
 			set((s) => {
 				// 同一对话：并进本地还没落库的乐观 / 流式消息；换了对话 / 从历史窗口回到最新（replace）：直接替换，不混
@@ -340,7 +339,7 @@ export const useStore = create<State>((set, get) => ({
 		const newest = list[list.length - 1];
 		if (!w || !w.hasNewer || !newest?.seq) return;
 		try {
-			const newer = await api<Message[]>(`/api/rooms/${roomId}/messages?after=${newest.seq}&limit=${ROOM_PAGE}`);
+			const newer = await api<Message[]>(`/api/rooms/${roomId}/messages?after=${newest.seq}&limit=${ROOM_PAGE}&compact=1`);
 			set((s) => ({
 				roomMsgs: { ...s.roomMsgs, [roomId]: mergeMessages(newer, s.roomMsgs[roomId] ?? []) },
 				roomWindow: { ...s.roomWindow, [roomId]: { ...(s.roomWindow[roomId] ?? { newCount: 0 }), hasNewer: newer.length >= ROOM_PAGE } },
@@ -351,7 +350,7 @@ export const useStore = create<State>((set, get) => ({
 	},
 	async returnRoomToLatest(roomId) {
 		try {
-			const msgs = await api<Message[]>(`/api/rooms/${roomId}/messages?limit=${ROOM_PAGE}`);
+			const msgs = await api<Message[]>(`/api/rooms/${roomId}/messages?limit=${ROOM_PAGE}&compact=1`);
 			set((s) => ({ roomMsgs: { ...s.roomMsgs, [roomId]: msgs }, roomWindow: { ...s.roomWindow, [roomId]: null } }));
 		} catch {
 			/* 保留窗口与按钮，用户可再点重试 */
@@ -562,17 +561,9 @@ export const useStore = create<State>((set, get) => ({
 		}
 	},
 }));
-/** 应用主题到 <html>：data-skin（主题）、data-mode（明暗）、.dark（Tailwind dark: 变体）、自选强调色及其高对比前景色。 */
+/** 应用主题到 <html>：未传 skin 时默认沿用 store 当前皮肤，核心 DOM 操作见 theme-apply.ts。 */
 export function applyTheme(theme: Theme, accent: string, skin = useStore.getState().skin) {
-	const def = getTheme(skin);
-	const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-	const el = document.documentElement;
-	el.dataset.skin = def.id;
-	el.dataset.mode = dark ? "dark" : "light";
-	el.classList.toggle("dark", dark);
-	if (accent) (el.dataset.userAccent = "", el.style.setProperty("--user-acc", accent), el.style.setProperty("--user-acc-fg", contrastFgForColor(accent)));
-	else (delete el.dataset.userAccent, el.style.removeProperty("--user-acc"), el.style.removeProperty("--user-acc-fg"));
-	document.querySelector('meta[name="theme-color"]')?.setAttribute("content", def.chrome[dark ? "dark" : "light"]);
+	applyThemeDom(theme, accent, skin);
 }
 export function setAppearance(p: { theme?: Theme; skin?: string; accent?: string }) {
 	const s = useStore.getState();

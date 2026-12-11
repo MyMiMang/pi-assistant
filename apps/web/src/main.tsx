@@ -1,17 +1,19 @@
-import "./migrate"; // 必须最先执行：store/api 在模块加载时读取 localStorage
-import { StrictMode } from "react";
+import "./migrate"; // 必须最先执行：注册自定义主题并迁移 localStorage
+import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App";
-import HostFloatBar from "./components/HostFloatBar";
-import PairPage from "./components/PairPage";
-import PetWindow from "./pet/PetWindow";
 import "./styles.css";
 import "./themes/macos-titlebar.css";
+import "./themes/remote-peer.css";
 import { installExternalLinkHandling } from "./externalLinks";
 import { installDesktopChrome } from "./desktopChrome";
 import { installMacWindowChrome } from "./macosWindow";
-import { applyTheme, useStore } from "./store";
+import { applyTheme, readStoredAppearance } from "./theme-apply";
 import { installViewportHeight } from "./viewport";
+
+const App = lazy(() => import("./App"));
+const HostFloatBar = lazy(() => import("./components/HostFloatBar"));
+const PairPage = lazy(() => import("./components/PairPage"));
+const PetWindow = lazy(() => import("./pet/PetWindow"));
 
 // macOS 桌面窗口：透明覆盖式标题栏的顶部留白 + 拖动区（其他环境是空操作）
 installMacWindowChrome();
@@ -23,15 +25,20 @@ installViewportHeight();
 // 桌宠窗口不装：它的 capability 没放行 opener，且 on_new_window 会把新窗口请求转成「在主窗口打开本机路径」。
 if (location.pathname !== "/pet") installExternalLinkHandling();
 
-const { theme, accent, skin } = useStore.getState();
+const { theme, accent, skin } = readStoredAppearance();
 applyTheme(theme, accent, skin);
 // Windows / Linux 桌面：滚动条统一成细样式、窗口标题栏跟 App 明暗走（Mac 不受影响）
 if (location.pathname !== "/pet") installDesktopChrome();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-	const s = useStore.getState();
+	const s = readStoredAppearance();
 	applyTheme(s.theme, s.accent, s.skin);
 });
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost"))
 	navigator.serviceWorker.register("/sw.js").catch(() => {});
 
-createRoot(document.getElementById("root")!).render(<StrictMode>{location.pathname === "/pair" ? <PairPage /> : location.pathname === "/hostbar" ? <HostFloatBar /> : location.pathname === "/pet" ? <PetWindow /> : <App />}</StrictMode>);
+const page = location.pathname === "/pair" ? <PairPage /> : location.pathname === "/hostbar" ? <HostFloatBar /> : location.pathname === "/pet" ? <PetWindow /> : <App />;
+createRoot(document.getElementById("root")!).render(
+	<StrictMode>
+		<Suspense fallback={null}>{page}</Suspense>
+	</StrictMode>,
+);

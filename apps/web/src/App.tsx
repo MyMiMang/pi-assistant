@@ -21,7 +21,6 @@ import { useWorkspace } from "./workspace";
 import { useRemotePeers } from "./remote-peers";
 import { RemotePeerBanner } from "./components/RemotePeerBanner";
 import { RemotePeerConnectModal } from "./components/RemotePeerConnectModal";
-import "./themes/remote-peer.css";
 
 const Settings = lazy(() => import("./components/Settings"));
 const Onboarding = lazy(() => import("./components/Onboarding"));

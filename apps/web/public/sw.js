@@ -1,5 +1,6 @@
 // Service Worker：应用外壳缓存 + Web Push 通知
-const CACHE = "pia-shell-v4";
+const CACHE = "pia-shell-v5";
+const HASHED_ASSET = /^\/assets\/.+-[A-Za-z0-9_-]{6,}\.[^/]+$/;
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/theme-boot.js", "/manifest.webmanifest", "/icon-192.png"])).then(() => self.skipWaiting()));
 });
@@ -9,6 +10,22 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/") || url.pathname.startsWith("/peer/") || url.pathname.startsWith("/hooks/dl/") || url.pathname === "/ws") return;
+  // 带内容哈希的构建产物不可变，命中缓存后零网络回源
+  if (HASHED_ASSET.test(url.pathname)) {
+    e.respondWith(
+      caches.match(e.request).then((hit) => {
+        if (hit) return hit;
+        return fetch(e.request).then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(e.request, copy));
+          }
+          return res;
+        });
+      }),
+    );
+    return;
+  }
   // 网络优先，离线时用缓存（导航请求回落到 /）
   e.respondWith(
     fetch(e.request)

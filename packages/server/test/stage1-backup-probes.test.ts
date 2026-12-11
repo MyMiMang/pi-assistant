@@ -55,7 +55,7 @@ test("db user_version gate：重启不再重复列扫描，调优 PRAGMA 保持"
  writeFileSync(script,`import{DatabaseSync}from'node:sqlite';const original=DatabaseSync.prototype.prepare;let info=0;DatabaseSync.prototype.prepare=function(sql){if(/PRAGMA table_info/i.test(sql))info++;return original.call(this,sql)};const{db}=await import(${JSON.stringify(target)});console.log(JSON.stringify({info,version:db.prepare('PRAGMA user_version').get().user_version,cache:db.prepare('PRAGMA cache_size').get().cache_size,temp:db.prepare('PRAGMA temp_store').get().temp_store,mmap:db.prepare('PRAGMA mmap_size').get().mmap_size}));db.close();`);
  const env={...process.env,PIA_DATA_DIR:join(dir,'data'),PIA_WORKSPACE:join(dir,'workspace'),PIA_OFFLINE:'1',PIA_SECRETS:'file'};
  const probe=async()=>JSON.parse((await exec(process.execPath,['--import','tsx',script],{env,timeout:15000})).stdout.trim());
- const first=await probe(),second=await probe();assert.ok(first.info>0);assert.equal(second.info,0);assert.equal(second.version,2);assert.equal(second.cache,-32768);assert.equal(second.temp,2);assert.equal(second.mmap,134217728);
+ const first=await probe(),second=await probe();assert.ok(first.info>0);assert.equal(second.info,0);assert.equal(second.version,3);assert.equal(second.cache,-32768);assert.equal(second.temp,2);assert.equal(second.mmap,134217728);
 });
 
 test("GET /api/desktop：非 Docker 后端也异步探测 Docker，并合并并发及复用 30 秒缓存", async () => {

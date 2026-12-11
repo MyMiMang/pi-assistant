@@ -31,6 +31,41 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 
 if (!(db.prepare("PRAGMA table_info(usage_calls)").all() as { name: string }[]).some((c) => c.name === "subagent_id")) db.exec("ALTER TABLE usage_calls ADD COLUMN subagent_id TEXT");
 
+// Pure SQLite maintenance also works for external writers and backup workers.
+db.exec("BEGIN IMMEDIATE");
+try {
+ const ready = db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name IN ('usage_calls_daily_insert','usage_calls_daily_update','usage_calls_daily_delete')").get() as { n: number };
+ if (ready.n !== 3) {
+  db.exec(`CREATE TABLE IF NOT EXISTS usage_calls_daily (
+   day TEXT NOT NULL, agent_id TEXT NOT NULL, room_id TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL, model TEXT NOT NULL,
+   calls INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
+   cache_read INTEGER NOT NULL DEFAULT 0, cache_write INTEGER NOT NULL DEFAULT 0, reasoning INTEGER NOT NULL DEFAULT 0,
+   cost REAL NOT NULL DEFAULT 0, saved REAL NOT NULL DEFAULT 0, unknown_calls INTEGER NOT NULL DEFAULT 0,
+   PRIMARY KEY(day,agent_id,room_id,provider,model));
+   DELETE FROM usage_calls_daily;
+   INSERT INTO usage_calls_daily SELECT day,agent_id,COALESCE(room_id,''),provider,model,COUNT(*),SUM(input),SUM(output),
+   SUM(cache_read),SUM(cache_write),SUM(reasoning),COALESCE(SUM(cost),0),COALESCE(SUM(saved),0),SUM(cost IS NULL)
+   FROM usage_calls GROUP BY day,agent_id,COALESCE(room_id,''),provider,model;`);
+  const columns = ["calls","input","output","cache_read","cache_write","reasoning","cost","saved","unknown_calls"];
+  const value = (row: string, col: string) => col === "calls" ? "1" : col === "unknown_calls" ? `(${row}.cost IS NULL)` : ["cost","saved"].includes(col) ? `COALESCE(${row}.${col},0)` : `${row}.${col}`;
+  const oldKey = "day=OLD.day AND agent_id=OLD.agent_id AND room_id=COALESCE(OLD.room_id,'') AND provider=OLD.provider AND model=OLD.model";
+  const subtract = `UPDATE usage_calls_daily SET ${columns.map(c=>`${c}=${c}-${value("OLD",c)}`).join(",")} WHERE ${oldKey};
+   DELETE FROM usage_calls_daily WHERE ${oldKey} AND calls<=0;`;
+  const add = `INSERT INTO usage_calls_daily(day,agent_id,room_id,provider,model,${columns.join(",")})
+   VALUES(NEW.day,NEW.agent_id,COALESCE(NEW.room_id,''),NEW.provider,NEW.model,${columns.map(c=>value("NEW",c)).join(",")})
+   ON CONFLICT(day,agent_id,room_id,provider,model) DO UPDATE SET ${columns.map(c=>`${c}=${c}+excluded.${c}`).join(",")};`;
+  for (const event of ["INSERT","UPDATE","DELETE"]) {
+   const name = "usage_calls_daily_"+event.toLowerCase();
+   db.exec(`DROP TRIGGER IF EXISTS ${name}; CREATE TRIGGER ${name} AFTER ${event} ON usage_calls BEGIN ${event!=="INSERT"?subtract:""} ${event!=="DELETE"?add:""} END;`);
+  }
+ }
+ db.exec("CREATE INDEX IF NOT EXISTS usage_calls_daily_agent ON usage_calls_daily(agent_id,day); CREATE INDEX IF NOT EXISTS usage_calls_daily_room ON usage_calls_daily(room_id,day); COMMIT");
+} catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
+
+export function legacyUsageRows() {
+ return db.prepare("SELECT agent_id,day,provider,model,SUM(input+cache_read+cache_write) input,SUM(output) output,COALESCE(SUM(cost),0) cost FROM usage_calls_daily GROUP BY agent_id,day,provider,model ORDER BY day DESC LIMIT 200").all();
+}
+
 export const DETAIL_DAYS = 90;
 const DAY = 86_400_000;
 export const dayOf = (ts: number) => new Date(ts).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
@@ -136,7 +171,7 @@ const fromDay = (range: Range, nowTs: number) => {
 
 /** 明细 + 汇总合在一起（同一组列） */
 const UNION = (where: string) => `
-	SELECT day, agent_id, COALESCE(room_id, '') room_id, provider, model, 1 calls, input, output, cache_read, cache_write, reasoning, COALESCE(cost, 0) cost, COALESCE(saved, 0) saved, (cost IS NULL) unknown_calls FROM usage_calls WHERE ${where}
+	SELECT day, agent_id, room_id, provider, model, calls, input, output, cache_read, cache_write, reasoning, cost, saved, unknown_calls FROM usage_calls_daily WHERE ${where}
 	UNION ALL
 	SELECT day, agent_id, room_id, provider, model, calls, input, output, cache_read, cache_write, reasoning, cost, saved, unknown_calls FROM usage_daily WHERE ${where}`;
 const SUMS = "SUM(calls) calls, SUM(input) input, SUM(output) output, SUM(cache_read) cacheRead, SUM(cache_write) cacheWrite, SUM(reasoning) reasoning, SUM(cost) cost, SUM(saved) saved, SUM(unknown_calls) unknownCalls";
@@ -165,7 +200,7 @@ export function usageSummary(o: { range?: Range; roomId?: string; agentId?: stri
 	const range = o.range ?? "7d";
 	const conds = ["day >= ?"];
 	const args: (string | number)[] = [fromDay(range, nowTs)];
-	if (o.roomId) (conds.push("COALESCE(room_id, '') = ?"), args.push(o.roomId));
+	if (o.roomId) (conds.push("room_id = ?"), args.push(o.roomId));
 	if (o.agentId) (conds.push("agent_id = ?"), args.push(o.agentId));
 	const w = conds.join(" AND ");
 	const q = (sql: string) => db.prepare(sql).all(...args, ...args) as Record<string, unknown>[];

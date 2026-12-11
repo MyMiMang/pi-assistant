@@ -35,7 +35,7 @@ try {
 	let stateReads = 0;
 	page.on("request", request => { if (request.url().includes("/browser/state")) stateReads++; });
 	await page.addInitScript(() => {
-		const perf = window.__browserPerf = { resets: 0, frames: 0, wheel: [], overlaps: 0, disabled: 0, measuring: false, closes: 0, drawn: null, wsErrors: [], lastFrame: null, decoded: [] };
+		const perf = window.__browserPerf = { resets: 0, frames: 0, binaryFrames: 0, wheel: [], overlaps: 0, disabled: 0, measuring: false, closes: 0, drawn: null, wsErrors: [], lastFrame: null, decoded: [] };
 		const decode = window.createImageBitmap;
 		if (decode) window.createImageBitmap = async (...args) => {
 			const expected = perf.lastFrame;
@@ -55,9 +55,19 @@ try {
 			constructor(...args) {
 				super(...args); this.pendingIds = new Set();
 				this.addEventListener("close", () => { if (String(this.url).includes("/browser/ws")) perf.closes++; });
+				const decoder = new TextDecoder();
 				this.addEventListener("message", event => {
 					if (!String(this.url).includes("/browser/ws")) return;
-					const m = JSON.parse(event.data);
+					let m;
+					if (event.data instanceof ArrayBuffer) {
+						if (event.data.byteLength < 4) return;
+						const len = new DataView(event.data).getUint32(0, false);
+						if (len <= 0 || 4 + len > event.data.byteLength) return;
+						m = JSON.parse(decoder.decode(new Uint8Array(event.data, 4, len)));
+						perf.binaryFrames++;
+					} else if (typeof event.data === "string") {
+						m = JSON.parse(event.data);
+					} else return;
 					if (m.type === "frame") { perf.frames++; perf.lastFrame = { seq: m.seq, generation: m.generation, width: m.width, height: m.height }; }
 					if (m.type === "drawn") perf.drawn = m;
 					if (m.type === "error" || (m.type === "result" && m.error)) perf.wsErrors.push(m.error);
@@ -111,6 +121,7 @@ try {
 	await page.waitForTimeout(3300);
 	const after = await page.evaluate(() => ({ ...window.__browserPerf }));
 	assert.ok(after.frames - before.frames >= 5, "必须实际收到连续动画帧，不能用静止页蒙混通过");
+	assert.ok(after.binaryFrames - before.binaryFrames >= 5, "应当走二进制帧通道收到连续动画帧");
 	assert.equal(after.resets, before.resets, "同尺寸帧不得重设 canvas 尺寸");
 	assert.equal(after.disabled, 0, "连续推帧不能闪烁禁用工具栏/画布");
 	assert.equal(stateReads, readsBefore, "WS 在线 3.3 秒内不应高频轮询");

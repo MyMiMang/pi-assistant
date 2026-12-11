@@ -42,7 +42,7 @@ interface ContextBounds {
 /** 定位一条可能不在当前列表里的消息（有界，不一次加载全历史）。 */
 export async function locateMessage(messageId: string, scope: Scope = {}): Promise<LocateResult> {
 	// bounds=1：除了窗口本身，还要知道窗口外是否还有更早 / 更新的消息（历史窗口导航用）。
-	const q = new URLSearchParams({ limit: "50", bounds: "1" });
+	const q = new URLSearchParams({ limit: "50", bounds: "1", compact: "1" });
 	if (scope.roomId) q.set("roomId", scope.roomId);
 	if (scope.conversationId) q.set("conversationId", scope.conversationId);
 	try {

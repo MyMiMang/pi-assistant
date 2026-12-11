@@ -14,7 +14,7 @@ import { bus } from "../bus.ts";
 import { config } from "../config.ts";
 import { db, now } from "../db.ts";
 import { attachmentInputFor, fileInfo, getFile, insideWorkspace, listFiles, listWorkspace, mimeOf } from "../files.ts";
-import { getMessageByClientId, lastContextTokens, insertMessage, listMessages, toMessage, type MessageRow } from "../messages.ts";
+import { compactToolMessage, getMessageByClientId, lastContextTokens, insertMessage, listMessages, toMessage, type MessageRow } from "../messages.ts";
 import { defaultModel, defaultThinkingSetting, isThinkingLevel, models, withProviderName } from "../models.ts";
 import { cliServiceFor } from "../cli-services.ts";
 import { sessionStats } from "../pi-adapter/index.ts";
@@ -172,7 +172,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		const after = c.req.query("after");
 		const afterSeq = c.req.query("afterSeq");
 		return c.json(
-			listMessages(c.req.param("id"), {
+			listMessages(c.req.param("id"), { compact: c.req.query("compact")==="1",
 				conversationId: c.req.query("conversation") || undefined,
 				before: before ? Number(before) : undefined,
 				// 稳定游标：同一毫秒的多条消息不会被分页边界跳过 / 重复；不传时保持旧行为
@@ -267,7 +267,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 			if (rid && m.room_id !== rid) return c.json({ error: "不在这个群里", code: "reply_cross_scope" }, 403);
 			const row = db.prepare("SELECT rowid AS seq FROM messages WHERE id = ?").get(mid) as { seq: number };
 			const rows = db.prepare("SELECT rowid AS seq, * FROM messages WHERE room_id = ? AND rowid >= ? AND rowid <= ? ORDER BY rowid").all(m.room_id, row.seq - half, row.seq + half) as unknown as (MessageRow & { seq: number })[];
-			const msgs = rows.map((r) => ({ ...toMessage(r), seq: r.seq }));
+			const msgs = rows.map((r) => { const m={ ...toMessage(r), seq:r.seq }; return c.req.query("compact")==="1"?compactToolMessage(m):m; });
 			if (!bounds) return c.json(msgs);
 			const ext = db.prepare("SELECT MIN(rowid) AS lo, MAX(rowid) AS hi FROM messages WHERE room_id = ?").get(m.room_id) as { lo: number | null; hi: number | null };
 			return c.json({ messages: msgs, hasOlder: msgs.length > 0 && msgs[0].seq > (ext.lo ?? 0), hasNewer: msgs.length > 0 && msgs[msgs.length - 1].seq < (ext.hi ?? 0) });
@@ -276,7 +276,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		if (cid && m.conversation_id !== cid) return c.json({ error: "不在这个对话里", code: "reply_cross_scope" }, 403);
 		const row = db.prepare("SELECT rowid AS seq FROM messages WHERE id = ?").get(mid) as { seq: number };
 		const rows = db.prepare("SELECT rowid AS seq, * FROM messages WHERE conversation_id = ? AND task_id IS NULL AND subagent_id IS NULL AND rowid >= ? AND rowid <= ? ORDER BY rowid").all(m.conversation_id, row.seq - half, row.seq + half) as unknown as (MessageRow & { seq: number })[];
-		const msgs = rows.map((r) => ({ ...toMessage(r), seq: r.seq }));
+		const msgs = rows.map((r) => { const m={ ...toMessage(r), seq:r.seq }; return c.req.query("compact")==="1"?compactToolMessage(m):m; });
 		if (!bounds) return c.json(msgs);
 		// 边界与窗口同一过滤条件：否则子代理 / 任务消息会把 hasNewer 永远顶成 true（点「加载较新消息」返回空）。
 		const ext = db.prepare("SELECT MIN(rowid) AS lo, MAX(rowid) AS hi FROM messages WHERE conversation_id = ? AND task_id IS NULL AND subagent_id IS NULL").get(m.conversation_id) as { lo: number | null; hi: number | null };

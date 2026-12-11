@@ -120,7 +120,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 		const el = scroller.current;
 		const h = el?.scrollHeight ?? 0;
 		try {
-			const more = await api<Message[]>(`/api/rooms/${roomId}/messages?before=${first.seq}&limit=${ROOM_PAGE}`);
+			const more = await api<Message[]>(`/api/rooms/${roomId}/messages?before=${first.seq}&limit=${ROOM_PAGE}&compact=1`);
 			stick.current = false;
 			useStore.setState((s) => ({ roomMsgs: { ...s.roomMsgs, [roomId]: [...more, ...(s.roomMsgs[roomId] ?? [])] } }));
 			setOlder(more.length < ROOM_PAGE ? "end" : "idle");

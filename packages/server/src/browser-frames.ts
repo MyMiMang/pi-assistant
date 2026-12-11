@@ -5,7 +5,9 @@ import type { RegisteredBrowserPage } from "./browser-pages.ts";
 
 /** 只读取 JPEG 段头，不解码像素；截断、无 SOF 或非法段长度均拒绝。 */
 export function jpegDimensions(base64: string): { width: number; height: number } | null {
-	const buf = Buffer.from(base64, "base64");
+	return jpegDimensionsBuffer(Buffer.from(base64,"base64"));
+}
+export function jpegDimensionsBuffer(buf:Buffer): {width:number;height:number}|null {
 	if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
 	let pos = 2;
 	while (pos < buf.length) {
@@ -27,7 +29,13 @@ export function jpegDimensions(base64: string): { width: number; height: number 
 	return null;
 }
 
-interface Viewer { send(frame: BrowserFrame): void; waiting?: BrowserFrame; confirmed: BrowserFrame[]; pending?: BrowserFrame }
+export function encodeBinaryBrowserFrame(frame:BrowserFrame,jpeg:Buffer):Buffer {
+ const {data:_data,...header}=frame;
+ const headBuf=Buffer.from(JSON.stringify(header),"utf8"),lenBuf=Buffer.allocUnsafe(4);
+ lenBuf.writeUInt32BE(headBuf.length,0);
+ return Buffer.concat([lenBuf,headBuf,jpeg]);
+}
+interface Viewer { send(frame: BrowserFrame,jpeg:Buffer): void; waiting?: BrowserFrame; confirmed: BrowserFrame[]; pending?: BrowserFrame }
 /** 每个 Page 一个 CDP 流；浏览器 ACK 立即释放，慢查看者仅保留最新帧。 */
 export class BrowserFrameStream {
 	private viewers = new Map<string, Viewer>();
@@ -39,12 +47,14 @@ export class BrowserFrameStream {
 	private repaint?: ReturnType<typeof setTimeout>;
 	private repaintCount = 0;
 	private latest?: BrowserFrame;
+ private latestJpeg?: Buffer;
+ private frameJpegs=new WeakMap<BrowserFrame,Buffer>();
 	private width = 1280;
 	private height = 860;
 	private lastLayoutVerifiedAt = 0;
 	private layoutEpoch = 0;
 	private invalidateFrames() {
-		this.lastLayoutVerifiedAt = 0; this.layoutEpoch++; this.latest = undefined;
+		this.lastLayoutVerifiedAt = 0; this.layoutEpoch++; this.latest = undefined; this.latestJpeg=undefined;
 		for (const v of this.viewers.values()) { v.waiting = v.pending = undefined; v.confirmed = []; }
 	}
 	constructor(readonly record: RegisteredBrowserPage) {
@@ -95,7 +105,8 @@ export class BrowserFrameStream {
 			void cdp.send("Page.screencastFrameAck", { sessionId: event.sessionId }).catch(() => {});
 			const identity = this.streamIdentity;
 			if (this.cdp !== cdp || !identity || !sameBrowserIdentity(identity, this.record.identity)) return;
-			const m = event.metadata, pixels = jpegDimensions(event.data);
+			const jpeg=Buffer.from(event.data,"base64");
+			const m = event.metadata, pixels = jpegDimensionsBuffer(jpeg);
 			if (m.deviceWidth !== this.width || m.deviceHeight !== this.height || m.offsetTop !== 0 || m.pageScaleFactor !== 1 ||
 				!pixels || pixels.width !== this.width || pixels.height !== this.height) {
 				this.invalidateFrames(); this.scheduleRepaint(cdp);
@@ -103,7 +114,7 @@ export class BrowserFrameStream {
 			}
 			clearTimeout(this.repaint); this.repaint = undefined;
 			const frame: BrowserFrame = { ...identity, type: "frame", seq: ++this.seq, width: this.width, height: this.height, data: event.data };
-			this.latest = frame;
+			this.latest = frame; this.latestJpeg=jpeg; this.frameJpegs.set(frame,jpeg);
 			for (const v of this.viewers.values()) this.offer(v, frame);
 		});
 	}
@@ -117,15 +128,15 @@ export class BrowserFrameStream {
 		}, 80);
 		this.repaint.unref?.();
 	}
-	private offer(v: Viewer, frame: BrowserFrame) {
+	private offer(v: Viewer, frame: BrowserFrame, jpeg=this.frameJpegs.get(frame)!) {
 		if (v.waiting) { v.pending = frame; return; }
 		v.waiting = frame;
-		v.send(frame);
+		v.send(frame,jpeg);
 	}
 	async subscribe(send: Viewer["send"]) {
 		const id = randomUUID(), viewer: Viewer = { send, confirmed: [] };
 		this.viewers.set(id, viewer);
-		try { await this.startIfNeeded(); if (this.latest && !viewer.waiting) this.offer(viewer, this.latest); }
+		try { await this.startIfNeeded(); if (this.latest && !viewer.waiting) this.offer(viewer, this.latest,this.latestJpeg!); }
 		catch (e) { this.viewers.delete(id); throw e; }
 		return id;
 	}

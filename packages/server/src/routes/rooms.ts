@@ -47,7 +47,7 @@ export function mountRoomRoutes(app: Hono<Env>) {
 	app.get("/api/rooms/:rid/messages", (c) => {
 		const before = c.req.query("before");
 		const after = c.req.query("after");
-		return c.json(listRoomMessages(c.req.param("rid"), { before: before ? Number(before) : undefined, after: after ? Number(after) : undefined, limit: Number(c.req.query("limit") ?? 200) }));
+		return c.json(listRoomMessages(c.req.param("rid"), { compact:c.req.query("compact")==="1", before: before ? Number(before) : undefined, after: after ? Number(after) : undefined, limit: Number(c.req.query("limit") ?? 200) }));
 	});
 	mountUploadRoutes(app, "/api/rooms/:rid/upload", (id) => getRoom(id) ? { roomId: id } : null, "rid");
 	app.post("/api/rooms/:rid/messages", async (c) => {

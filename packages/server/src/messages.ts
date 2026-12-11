@@ -1,3 +1,5 @@
+import { markdownToPlain } from "./channels/caps.ts";
+import { stripThinking } from "./thinking.ts";
 import { bus } from "./bus.ts";
 import { currentConversation, touchConversation } from "./conversations.ts";
 import { onExternalDbChange, db, now, uid } from "./db.ts";
@@ -33,6 +35,8 @@ export function lastContextTokens(conversationId: string, contextWindow?: number
 }
 
 export interface MessageRow {
+ search_text?: string | null;
+ search_ready?: number;
 	id: string;
 	agent_id: string;
 	conversation_id: string | null;
@@ -49,7 +53,7 @@ export interface MessageRow {
 	reply_snapshot?: string | null;
 	client_id?: string | null;
 }
-export type Message = Omit<MessageRow, "meta" | "reply_to_id" | "reply_snapshot" | "client_id"> & {
+export type Message = Omit<MessageRow, "search_text" | "search_ready" | "meta" | "reply_to_id" | "reply_snapshot" | "client_id"> & {
 	meta: Record<string, unknown>;
 	clientId?: string | null;
 	/** 被引用消息 id（无引用为 null） */
@@ -68,7 +72,7 @@ const safeParse = <T>(s: string | null | undefined, fallback: T): T => {
 };
 
 export const toMessage = (r: MessageRow): Message => {
-	const { reply_snapshot, client_id, reply_to_id, ...rest } = r;
+	const { search_text, search_ready, reply_snapshot, client_id, reply_to_id, ...rest } = r;
 	return { ...rest, clientId: client_id ?? null, meta: safeParse(r.meta, {}), replyToId: reply_to_id ?? null, reply: safeParse<ReplySnapshot | null>(reply_snapshot, null) };
 };
 
@@ -102,6 +106,20 @@ export function roomOfConversation(conv: string | null | undefined): string | nu
 		if (roomOfConv.size > MAX_ROOM_OF_CONV) roomOfConv.delete(roomOfConv.keys().next().value!);
 	}
 	return r;
+}
+
+function searchFields(role: string, content: string, task?: string | null, subagent?: string | null) {
+ if (role !== "assistant" || task || subagent || !content) return { search_text: null, search_ready: 0 };
+ const plain=markdownToPlain(stripThinking(content),{visibleLabelsOnly:true});
+ return { search_text: plain===content?null:plain, search_ready:1 };
+}
+export function compactToolMessage<T extends Message>(m:T):T {
+ if(m.role!=="tool" || m.status==="running") return m;
+ const {args,result,nativeContent,locations,...rest}=m.meta;
+ if([args,result,nativeContent,locations].every(v=>v===undefined)) return m;
+ const a=args && typeof args==="object" ? args as Record<string,unknown> : {};
+ const brief=String(a.command??a.path??a.url??a.title??a.question??a.pattern??"").slice(0,80);
+ return {...m,meta:{...rest,detailCompact:true,...(brief?{brief}:{})}};
 }
 
 export function insertMessage(m: {
@@ -139,16 +157,17 @@ export function insertMessage(m: {
 		reply_snapshot: m.replySnapshot ? JSON.stringify(m.replySnapshot) : null,
 		client_id: m.clientId ?? null,
 	};
+	Object.assign(row,searchFields(row.role,row.content,row.task_id,row.subagent_id));
 	// 后台任务里产生的卡片也显示在群里（任务的 conversation_id 就是成员的群内对话）
 	row.room_id = m.roomId !== undefined ? m.roomId : roomOfConversation(row.conversation_id);
 	if (row.subagent_id) row.room_id = null;
 	if (row.room_id && row.task_id && row.role !== "card") row.room_id = null;
 	db.prepare(
-		"INSERT INTO messages(id, agent_id, conversation_id, task_id, role, content, meta, status, created_at, updated_at, room_id, subagent_id, reply_to_id, reply_snapshot, client_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		"INSERT INTO messages(id, agent_id, conversation_id, task_id, role, content, meta, status, created_at, updated_at, room_id, subagent_id, reply_to_id, reply_snapshot, client_id, search_text, search_ready) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 	).run(
 		row.id, row.agent_id, row.conversation_id, row.task_id, row.role, row.content, row.meta, row.status,
 		row.created_at, row.updated_at, row.room_id ?? null, row.subagent_id ?? null,
-		row.reply_to_id ?? null, row.reply_snapshot ?? null, row.client_id ?? null,
+		row.reply_to_id ?? null, row.reply_snapshot ?? null, row.client_id ?? null, row.search_text ?? null, row.search_ready ?? 0,
 	);
 	if (!row.task_id && !row.subagent_id && row.conversation_id && row.role !== "tool") touchConversation(row.conversation_id, row.role === "user" ? row.content : undefined);
 	const msg = toMessage(row);
@@ -179,14 +198,16 @@ export function updateMessage(id: string, patch: { content?: string; meta?: Reco
 	const cur = getMessage(id);
 	if (!cur) return;
 	const meta = patch.meta ? { ...cur.meta, ...patch.meta } : cur.meta;
-	const updatedAt = now(), serializedMeta = JSON.stringify(meta);
-	db.prepare("UPDATE messages SET content = ?, meta = ?, status = ?, updated_at = ? WHERE id = ?").run(
-		patch.content ?? cur.content,
-		serializedMeta,
-		patch.status ?? cur.status,
-		updatedAt,
-		id,
-	);
+ const updatedAt=now(),serializedMeta=JSON.stringify(meta);
+ if(patch.content !== undefined && patch.content !== cur.content) {
+  const search=searchFields(cur.role,patch.content,cur.task_id,cur.subagent_id);
+  db.prepare("UPDATE messages SET content=?,meta=?,status=?,updated_at=?,search_text=?,search_ready=? WHERE id=?")
+   .run(patch.content,serializedMeta,patch.status??cur.status,updatedAt,search.search_text,search.search_ready,id);
+ }else{
+  db.prepare("UPDATE messages SET meta=?,status=?,updated_at=? WHERE id=?")
+   .run(serializedMeta,patch.status??cur.status,updatedAt,id);
+ }
+
 	// 正文被改过：引用它的快照保留原版本，但标记 edited（用户可见）
 	if ((cur.status === "streaming" && patch.status && patch.status !== "streaming") || (patch.content !== undefined && patch.content !== cur.content && cur.status !== "streaming")) markRepliesEdited(id);
 	const next = emit ? getMessage(id)! : { ...cur, content: patch.content ?? cur.content, meta: JSON.parse(serializedMeta), status: patch.status ?? cur.status, updated_at: updatedAt };
@@ -229,14 +250,14 @@ export function deleteMessage(id: string) {
  *
  * 前向分页（历史窗口「加载较新消息」）：`after=seq`，`rowid > after` 升序取回，不含游标本身。
  */
-export function listRoomMessages(roomId: string, opts: { before?: number; after?: number; limit?: number } = {}) {
+export function listRoomMessages(roomId: string, opts: { compact?: boolean; before?: number; after?: number; limit?: number } = {}) {
 	const limit = Math.min(opts.limit ?? 200, 500);
 	if (opts.after !== undefined) {
 		const rows = db.prepare("SELECT rowid AS seq, * FROM messages WHERE room_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT ?").all(roomId, opts.after, limit) as unknown as (MessageRow & { seq: number })[];
-		return rows.map((r) => ({ ...toMessage(r), seq: r.seq }));
+		return rows.map((r) => (opts.compact ? compactToolMessage({ ...toMessage(r), seq:r.seq }) : { ...toMessage(r), seq:r.seq }));
 	}
 	const rows = db.prepare("SELECT rowid AS seq, * FROM messages WHERE room_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?").all(roomId, opts.before ?? Number.MAX_SAFE_INTEGER, limit) as unknown as (MessageRow & { seq: number })[];
-	return rows.reverse().map((r) => ({ ...toMessage(r), seq: r.seq }));
+	return rows.reverse().map((r) => (opts.compact ? compactToolMessage({ ...toMessage(r), seq:r.seq }) : { ...toMessage(r), seq:r.seq }));
 }
 
 /**
@@ -249,12 +270,12 @@ export function listRoomMessages(roomId: string, opts: { before?: number; after?
  *  - 都不传：从最新一页开始。
  * 每条返回带 `seq`（rowid），供客户端下一页复用。
  */
-export function listMessages(agentId: string, opts: { taskId?: string | null; conversationId?: string; before?: number; beforeSeq?: number; after?: number; afterSeq?: number; limit?: number }) {
+export function listMessages(agentId: string, opts: { compact?: boolean; taskId?: string | null; conversationId?: string; before?: number; beforeSeq?: number; after?: number; afterSeq?: number; limit?: number }) {
 	const conv = opts.conversationId ?? currentConversation(agentId);
 	const limit = Math.min(opts.limit ?? 200, 500);
 	if (opts.taskId) {
 		const rows = db.prepare("SELECT rowid AS seq, * FROM messages WHERE (task_id = ? OR subagent_id = ?) AND created_at < ? ORDER BY created_at DESC, rowid DESC LIMIT ?").all(opts.taskId, opts.taskId, opts.before ?? Number.MAX_SAFE_INTEGER, limit) as unknown as (MessageRow & { seq: number })[];
-		return rows.reverse().map((r) => ({ ...toMessage(r), seq: r.seq }));
+		return rows.reverse().map((r) => (opts.compact ? compactToolMessage({ ...toMessage(r), seq:r.seq }) : { ...toMessage(r), seq:r.seq }));
 	}
 	if (opts.after !== undefined || opts.afterSeq !== undefined) {
 		const fwdComposite = opts.afterSeq !== undefined;
@@ -263,7 +284,7 @@ export function listMessages(agentId: string, opts: { taskId?: string | null; co
 		const fwdRows = db
 			.prepare(`SELECT rowid AS seq, * FROM messages WHERE agent_id = ? AND conversation_id = ? AND task_id IS NULL AND subagent_id IS NULL AND ${fwdFilter} ORDER BY created_at ASC, rowid ASC LIMIT ?`)
 			.all(agentId, conv, ...fwdParams, limit) as unknown as (MessageRow & { seq: number })[];
-		return fwdRows.map((r) => ({ ...toMessage(r), seq: r.seq }));
+		return fwdRows.map((r) => (opts.compact ? compactToolMessage({ ...toMessage(r), seq:r.seq }) : { ...toMessage(r), seq:r.seq }));
 	}
 	const composite = opts.beforeSeq !== undefined;
 	const filter = composite ? "(created_at < ? OR (created_at = ? AND rowid < ?))" : "created_at < ?";
@@ -271,7 +292,7 @@ export function listMessages(agentId: string, opts: { taskId?: string | null; co
 	const rows = db
 		.prepare(`SELECT rowid AS seq, * FROM messages WHERE agent_id = ? AND conversation_id = ? AND task_id IS NULL AND subagent_id IS NULL AND ${filter} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
 		.all(agentId, conv, ...params, limit) as unknown as (MessageRow & { seq: number })[];
-	return rows.reverse().map((r) => ({ ...toMessage(r), seq: r.seq }));
+	return rows.reverse().map((r) => (opts.compact ? compactToolMessage({ ...toMessage(r), seq:r.seq }) : { ...toMessage(r), seq:r.seq }));
 }
 
 /**
@@ -282,7 +303,7 @@ export function markRecalled(id: string) {
 	const cur = getMessage(id);
 	if (!cur) return;
 	const meta = { recalled: true, kind: "recalled", recalledText: cur.content, from: cur.meta.from };
-	db.prepare("UPDATE messages SET role = 'system', content = ?, meta = ?, status = 'done', updated_at = ? WHERE id = ?").run("用户撤回了一条消息", JSON.stringify(meta), now(), id);
+	db.prepare("UPDATE messages SET search_text=NULL, search_ready=0, role = 'system', content = ?, meta = ?, status = 'done', updated_at = ? WHERE id = ?").run("用户撤回了一条消息", JSON.stringify(meta), now(), id);
 	const next = getMessage(id)!;
 	bus.emit({ type: "message.updated", message: next });
 	return next;

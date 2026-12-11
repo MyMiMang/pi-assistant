@@ -1,3 +1,5 @@
+import { markdownToPlain } from "./channels/caps.ts";
+import { stripThinking } from "./thinking.ts";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 import { ensureChannelHandlesSchema } from "./pi-adapter/cli-models/handle-store.ts";
@@ -241,6 +243,32 @@ if (schemaVersion < 2) {
  CREATE INDEX IF NOT EXISTS devices_token_hash ON devices(token_hash);
  PRAGMA user_version = 2; COMMIT;`);
  } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
+}
+if (schemaVersion < 3) {
+ db.exec("BEGIN IMMEDIATE");
+ try {
+  const columns = new Set((db.prepare("PRAGMA table_info(messages)").all() as {name:string}[]).map(r=>r.name));
+  if (!columns.has("search_text")) db.exec("ALTER TABLE messages ADD COLUMN search_text TEXT");
+  if (!columns.has("search_ready")) db.exec("ALTER TABLE messages ADD COLUMN search_ready INTEGER NOT NULL DEFAULT 0");
+  const update = db.prepare("UPDATE messages SET search_text=?,search_ready=1 WHERE rowid=?");
+  for (const row of db.prepare("SELECT rowid,content FROM messages WHERE role='assistant' AND task_id IS NULL AND subagent_id IS NULL AND content!=''").all() as {rowid:number;content:string}[]) {
+   const plain=markdownToPlain(stripThinking(row.content),{visibleLabelsOnly:true});
+   update.run(plain===row.content?null:plain,row.rowid);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS messages_unready_assistant ON messages(conversation_id,room_id,created_at) WHERE role='assistant' AND task_id IS NULL AND subagent_id IS NULL AND search_ready=0 AND content!='';
+   CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(body, tokenize='trigram');
+   DELETE FROM messages_fts;
+   INSERT INTO messages_fts(rowid,body) SELECT rowid,COALESCE(search_text,content) FROM messages WHERE task_id IS NULL AND subagent_id IS NULL AND role IN ('user','assistant') AND content!='';`);
+  const searchable=(r:string)=>`${r}.task_id IS NULL AND ${r}.subagent_id IS NULL AND ${r}.role IN ('user','assistant') AND ${r}.content!=''`;
+  db.exec(`DROP TRIGGER IF EXISTS messages_fts_insert; DROP TRIGGER IF EXISTS messages_fts_delete; DROP TRIGGER IF EXISTS messages_fts_update;
+   CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages WHEN ${searchable("NEW")} BEGIN
+   INSERT INTO messages_fts(rowid,body) VALUES(NEW.rowid,COALESCE(NEW.search_text,NEW.content)); END;
+   CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages WHEN ${searchable("OLD")} BEGIN DELETE FROM messages_fts WHERE rowid=OLD.rowid; END;
+   CREATE TRIGGER messages_fts_update AFTER UPDATE OF content,search_text,role,task_id,subagent_id ON messages BEGIN
+   DELETE FROM messages_fts WHERE rowid=OLD.rowid AND ${searchable("OLD")};
+   INSERT INTO messages_fts(rowid,body) SELECT NEW.rowid,COALESCE(NEW.search_text,NEW.content) WHERE ${searchable("NEW")}; END;
+   PRAGMA user_version=3; COMMIT;`);
+ } catch(error) { if(db.isTransaction) db.exec("ROLLBACK"); throw error; }
 }
 const settings = new Map<string, string | null>();
 const externalListeners = new Set<() => void>();

@@ -121,15 +121,15 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `bus.ts` | 实时事件总线（WS） |
 | `ws-events.ts` | 每连接 WebSocket 顺序保序与相邻同身份 `message.delta` 40ms/64KB 合帧、背压保护（非 delta 立即 flush） |
 | `config.ts` | 环境变量（PIA_ 前缀） |
-| `db.ts` | SQLite 基础表、PRAGMA 调优（32MB 缓存/内存临时表/128MB mmap）、`user_version` 迁移门禁、settings 内存缓存（TEMP 触发器失效）与高频/部分卡片索引 |
+| `db.ts` | SQLite 基础表、PRAGMA 调优（32MB 缓存/内存临时表/128MB mmap）、`user_version=3` 迁移门禁、settings 内存缓存（TEMP 触发器失效与跨连接 `data_version` 检测）、高频/部分卡片索引及 `messages_fts`（trigram）与 `messages_unready_assistant` 部分索引 |
 | `card-location.ts` | 任务/帮手卡片按会话索引定位、`subagents.card_message_id` 持久指针与内存缓存（TEMP 触发器自动失效） |
 | `cli.ts` | 服务器版命令行 |
 | `runtime.ts` | 运行时门面：对外导出（调用方只 import 它）、启动接线、启动恢复（bootstrap） |
 | `agent-runtime/` | 运行时实现：`rows` 助理/任务表读写，`system-rules` 系统提示，`room-hooks` 群聊挂钩，`bind-session` Pi 事件写成消息，`extensions` 每个会话挂的扩展/工具与 MCP，`skill-suggest` 技能建议，`agent-runtime` 每个对话的会话（发消息/插话/停止/整理），`background-tasks` 后台 / 定时 / 巡检的帮手入口、旧 tasks 表迁移与降权即停，`subagent-driver` 子代理会话，`agent-session` 建助理会话（主会话 / 后台任务 / 子代理共用 `createAgentSession`），`bg-wiring` 长命令转后台的接线（只给用户看得见的对话：作业落 bg_jobs 表、结束通知、服务重启标「中断」） |
-| `messages.ts` | 消息落库、引用快照与 `clientId` 幂等回传（不泄漏内部 `client_id`）；`lastContextTokens` 按索引倒序取最近助理消息读入量 |
+| `messages.ts` | 消息落库、引用快照、`clientId` 幂等回传（不泄漏内部 `client_id`）、`search_text`/`search_ready` 维护与可选 `compact` 工具详情裁剪；`lastContextTokens` 按索引倒序取最近助理消息读入量 |
 | `routes/agent-folders.ts` | 个人助理文件夹管理及原子批量移动；解散仅清除归类 |
 | `routes/compaction.ts` | 手动整理、取消及当前操作进度，不生成确认提问卡，不依赖聊天分页 |
-| `message-search.ts`、`routes/message-search.ts` | 当前会话/群正文搜索、范围校验和稳定游标；不读取模型上下文或附件内容 |
+| `message-search.ts`、`routes/message-search.ts` | 当前会话/群正文搜索（≥3 字符词走 FTS5 trigram 候选预筛 + 精准校验、1–2 字与未就绪行自动回落）、范围校验和稳定游标；不读取模型上下文或附件内容 |
 | `conversations.ts` | 一个助理多个对话（`listConversations` 用 `EXISTS` 与 200 字截断预览避免万行扫描） |
 | `fork.ts` | 从消息另开会话分支 |
 | `replies.ts` | 引用回复解析与快照 |
@@ -262,7 +262,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `browser.ts` | 助理浏览器会话与固定运行环境；browserPagesFor 为工具/UI 共用 registry 唯一入口，查看不启动浏览器 |
 | `browser-pages.ts` | 服务端 runtime/context/page 明确身份、owned/popup/isolated/current；变更订阅推状态，共用输入租约与上下文切换屏障 |
 | `browser-control.ts` | 页级串行输入与接管有界 drain，超时锁定、显式重读恢复/交还 |
-| `browser-frames.ts` | 每Page单CDP流、最新帧背压、同尺寸8帧ACK滑窗；布局短窗复用遇尺寸/导航立即失效，退订不关业务页 |
+| `browser-frames.ts` | 每Page单CDP流、最新帧背压、同尺寸8帧ACK滑窗、单次 base64 解码尺寸校验与 opt-in 二进制 JPEG 帧封装（`?binary=1`）；布局短窗复用遇尺寸/导航立即失效，退订不关业务页 |
 | `desktop.ts` | 助理电脑开关机、端口、截图；desktopStarting 只读暴露启动中状态 |
 | `desktop/` | backend（后端选择）、computers（谁用哪台，纯逻辑）、lima、wsl、names（容器名保护）、image、image-download、idle、resources、settings |
 | `desktop/image-download.ts` | 统一镜像进度；开机零唤醒快检、后台升级、升级临时唤醒且无人使用才休眠 |
@@ -300,7 +300,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `agent-runtime/idle-reaper.ts` | 定期释放空闲对话运行时，保留磁盘记录与持久工作 |
 | `cli-agents/agy-update-version.ts` | Antigravity 官方显示版本与完整数字构建身份校验、比较，阻止重复提示和降级 |
 | `cli-agents/agy-usage.ts` | Antigravity 按会话累计快照和本轮单步来源计算尾段兜底用量，由 `AgyProcess` 持有；单测 `test/agy-usage.test.ts`，假 CLI 落账回归见 `test/cli-models-agy-session.test.ts` |
-| `usage/` | 用量、价格、费用 |
+| `usage/` | 用量、价格、费用与 `usage_calls_daily` 纯 SQLite 触发器增量预汇总表（`usageSummary` 与 `/api/usage` 兼容视图读取） |
 | `themes/` | 主题与 AI 设计主题；`store.ts`：校验、原子持久化、幂等迁移与目录监听；`actions.ts`：预览/应用事件与校验；`agent-tools.ts`：延迟主题工具包；`routes.ts`：主题库、schema、迁移与预览 REST 接口。复用 shared `theme-manifest.ts` 的安全校验、起点模板及中文 schema |
 | `pet/` | 桌宠状态、宠物包、孵化 |
 | `types/` | 第三方类型声明 |
@@ -314,7 +314,8 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 
 | 文件 / 目录 | 负责 |
 |---|---|
-| `main.tsx` | 入口 |
+| `main.tsx` | 入口（按路径 `React.lazy` 拆分 `App` / `HostFloatBar` / `PairPage` / `PetWindow`，复用 `theme-apply.ts`） |
+| `theme-apply.ts` | 轻量主题读取与 DOM 应用（零 `store`/API 依赖，供入口在拆包前直出皮肤与明暗） |
 | `App.tsx` | 应用外壳（Settings / Onboarding 按需 lazy 拆包） |
 | `egress-api.ts` | 统一固定代理池、Claude/反重力绑定与反重力隔离浏览器客户端 API 及纯逻辑工具（对齐 `/api/egress`） |
 | `claude-egress-api.ts` | Claude Code 专属代理 API 封装、快捷粘贴拆填、IP 打码脱敏与体检状态映射 |
@@ -348,8 +349,8 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `workspace-state.ts` | 右工作区纯状态转换、会话scope、12项容量拒绝；`test/workspace-state.test.ts` 覆盖去重/关闭/收起/清理 |
 | `search-highlight.ts` | 聊天记录搜索摘要多词拆词与安全无重叠高亮切分纯函数（兼容 Safari 15.4+，长词优先）；单测 `apps/web/test/search-highlight.test.ts` |
 | `workspace.ts` | 当前会话唯一内容注册表：稳定对象键、owner/scope校验、容量提示与注销清理；无浏览器业务页状态 |
-| `browser-view.ts` | 网页查看连接/已确认帧与输入串行通道；绘制即ACK、同表面复用服务端8帧确认滑窗，沿用api票据鉴权，失效不重放 |
-| `browser-frame.ts` | JPEG bitmap 解码与 Image 降级、尺寸去重、绘制/确认帧分离与资源释放；`e2e/browser-view-frontend.test.mjs` 覆盖 |
+| `browser-view.ts` | 网页查看连接/已确认帧与输入串行通道（支持 `?binary=1` 二进制 JPEG 帧与文本帧回退）；绘制即ACK、同表面复用服务端8帧确认滑窗，沿用api票据鉴权，失效不重放 |
+| `browser-frame.ts` | 二进制帧头解析、`Uint8Array` 直出 `Blob` 与 JPEG bitmap/Image 降级、尺寸去重、绘制/确认帧分离与资源释放；`e2e/browser-view-frontend.test.mjs` 覆盖 |
 | `browser-wheel.ts` | 40ms 滚轮累计/限幅、与普通操作互斥；断线/失权/失败清队列，复用查看连接通道 |
 | `layout.ts` | 布局偏好（含文件预览侧栏 `PREVIEW` 宽度与 `previewDocked` 停靠判定；单测 `packages/server/test/layout.test.ts`） |
 | `viewport.ts` | 手机可视高度 |
@@ -387,7 +388,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `Chat.tsx` | 单聊页与输入框工具栏 |
 | `DelegationBar.tsx` | 单聊顶部跨助理委派状态条（单条/多条汇总、展开详情、看现场直达、续跑、行内确认取消、忽略与近期已结束折叠） |
 | `delegation-helpers.ts` | 跨助理委派状态条纯逻辑（8 态与 5 类失败中文映射、告警优先级排序、24h 异常筛选、续跑/取消边界、汇总文案与相对时间） |
-| `ChatMessages.tsx` | 共用消息展示 |
+| `ChatMessages.tsx` | 共用消息展示（工具折叠步支持 `detailCompact` 按需拉取 `/api/messages/:id` 详情并缓存） |
 | `RoomChat.tsx` | 群聊页 |
 | `ChatHistorySearch.tsx` | 单聊与群聊共用的历史搜索入口、结果面板和原文往返 |
 | `RoomCards.tsx` | 群提议卡片、方案卡 `RoomPlanCard`（room-plan：就这么干 / 先不做；带 conversationId 的是单聊方案卡，按钮走单聊接口）、方案正文 `PlanBody`（方案卡和项目面板共用）、项目状态文字 `PROJECT_STATUS`、旧版群目标确认卡（room-goal，新的不再产生，历史卡片只读显示目标和完成标准，没有输入框和按钮） |

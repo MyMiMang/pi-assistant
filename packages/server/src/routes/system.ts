@@ -1,3 +1,4 @@
+import { legacyUsageRows } from "../usage/index.ts";
 import { hostname } from "node:os";
 /** 从 http.ts 拆出的路由（行为不变）。 */
 import { type AsrDeclaration } from "../voice/index.ts";
@@ -135,7 +136,7 @@ export function mountSystemRoutes(app: Hono<Env>) {
 	});
 	/** 旧接口（按天 × 助理 × 模型）：现在从新的用量表算；新界面用 /api/usage/summary */
 	app.get("/api/usage", (c) =>
-		c.json(db.prepare("SELECT agent_id, day, provider, model, SUM(input + cache_read + cache_write) input, SUM(output) output, COALESCE(SUM(cost), 0) cost FROM usage_calls GROUP BY agent_id, day, provider, model ORDER BY day DESC LIMIT 200").all()),
+		c.json(legacyUsageRows()),
 	);
 	// ---------------------------------------------------------------- 主动提醒
 	app.get("/api/proactive/inbox", (c) => {

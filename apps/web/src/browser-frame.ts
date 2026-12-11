@@ -33,21 +33,97 @@ export function resizeBrowserCanvas(canvas: Pick<HTMLCanvasElement, "width" | "h
 }
 export interface DecodedBrowserFrame { source: CanvasImageSource; width: number; height: number; close(): void }
 
-/** JPEG 二进制不是 UTF-8；兼容 Safari 15.4，bitmap 不可用/解码失败时回退 Image。 */
-export async function decodeBrowserFrame(data: string): Promise<DecodedBrowserFrame> {
-	if (typeof createImageBitmap === "function") {
+const utf8 = new TextDecoder();
+
+/** 解析二进制网页帧：[uint32 BE headerLen][UTF-8 JSON header][原始 JPEG 字节]。 */
+export function parseBinaryBrowserFrame(buf: ArrayBuffer): { frame: BrowserFrame; jpeg: Uint8Array } | null {
+	if (!(buf instanceof ArrayBuffer) || buf.byteLength < 6) return null;
+	const headerLen = new DataView(buf).getUint32(0, false);
+	if (headerLen <= 0 || headerLen > 65536 || 4 + headerLen >= buf.byteLength) return null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(utf8.decode(new Uint8Array(buf, 4, headerLen)));
+	} catch {
+		return null;
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+	const h = parsed as Record<string, unknown>;
+	if (
+		h.type !== "frame" ||
+		typeof h.runtimeId !== "string" ||
+		typeof h.contextId !== "string" ||
+		typeof h.pageId !== "string" ||
+		typeof h.generation !== "number" ||
+		!Number.isFinite(h.generation) ||
+		typeof h.seq !== "number" ||
+		!Number.isFinite(h.seq) ||
+		typeof h.width !== "number" ||
+		!Number.isFinite(h.width) ||
+		h.width <= 0 ||
+		typeof h.height !== "number" ||
+		!Number.isFinite(h.height) ||
+		h.height <= 0
+	) {
+		return null;
+	}
+	return {
+		frame: {
+			type: "frame",
+			runtimeId: h.runtimeId,
+			contextId: h.contextId,
+			pageId: h.pageId,
+			generation: h.generation,
+			seq: h.seq,
+			width: h.width,
+			height: h.height,
+			data: "",
+		},
+		jpeg: new Uint8Array(buf, 4 + headerLen),
+	};
+}
+
+function toJpegBlob(data: string | Uint8Array): Blob {
+	if (typeof data === "string") {
+		const raw = atob(data), bytes = new Uint8Array(raw.length);
+		for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+		return new Blob([bytes], { type: "image/jpeg" });
+	}
+	const bytes: Uint8Array<ArrayBuffer> = data.buffer instanceof ArrayBuffer ? (data as Uint8Array<ArrayBuffer>) : new Uint8Array(data);
+	return new Blob([bytes], { type: "image/jpeg" });
+}
+
+/** JPEG 二进制直接构造 Blob 跳过 base64；兼容 Safari 15.4，bitmap 不可用/解码失败时回退 Image 并安全释放 Blob URL。 */
+export async function decodeBrowserFrame(data: string | Uint8Array): Promise<DecodedBrowserFrame> {
+	const blob = typeof data !== "string" || typeof createImageBitmap === "function" ? toJpegBlob(data) : null;
+	if (blob && typeof createImageBitmap === "function") {
 		try {
-			const raw = atob(data), bytes = new Uint8Array(raw.length);
-			for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-			const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+			const bitmap = await createImageBitmap(blob);
 			return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
 		} catch { /* WKWebView 不支持此 JPEG 解码时沿用 Image。 */ }
 	}
 	return new Promise((resolve, reject) => {
 		const image = new Image();
-		image.onload = () => resolve({ source: image, width: image.naturalWidth, height: image.naturalHeight, close: () => { image.onload = image.onerror = null; image.src = ""; } });
-		image.onerror = () => reject(new Error("网页画面解码失败，请重新连接"));
-		image.src = `data:image/jpeg;base64,${data}`;
+		const blobUrl = typeof data !== "string" && blob && typeof URL?.createObjectURL === "function" ? URL.createObjectURL(blob) : null;
+		let revoked = false;
+		const cleanup = () => {
+			image.onload = image.onerror = null;
+			image.src = "";
+			if (blobUrl && !revoked) {
+				revoked = true;
+				URL.revokeObjectURL(blobUrl);
+			}
+		};
+		image.onload = () => resolve({ source: image, width: image.naturalWidth, height: image.naturalHeight, close: cleanup });
+		image.onerror = () => {
+			cleanup();
+			reject(new Error("网页画面解码失败，请重新连接"));
+		};
+		if (blobUrl) image.src = blobUrl;
+		else if (typeof data === "string") image.src = `data:image/jpeg;base64,${data}`;
+		else {
+			cleanup();
+			reject(new Error("网页画面解码失败，请重新连接"));
+		}
 	});
 }
 

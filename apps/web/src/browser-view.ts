@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { sameBrowserIdentity, type BrowserFrame, type BrowserPageInfo, type BrowserState } from "@pi-assistant/shared";
 import { api, wsUrl } from "./api";
-import { createBrowserFrameState, decodeBrowserFrame, drawBrowserFrame } from "./browser-frame";
+import { createBrowserFrameState, decodeBrowserFrame, drawBrowserFrame, parseBinaryBrowserFrame } from "./browser-frame";
 import { createBrowserWheel } from "./browser-wheel";
 
 type Lane = ReturnType<typeof createBrowserWheel>;
@@ -88,22 +88,34 @@ export function useBrowserView(agentId: string, pageId: string | null, visible: 
 		};
 		void api<{ ticket: string }>(`/api/agents/${agentId}/browser/ticket`, { method: "POST", json: { pageId } }).then(({ ticket }) => {
 			if (!live) return;
-			const url = new URL(wsUrl("/browser/ws")); url.searchParams.set("ticket", ticket);
+			const url = new URL(wsUrl("/browser/ws"));
+			url.searchParams.set("ticket", ticket);
+			url.searchParams.set("binary", "1");
 			ws = new WebSocket(url);
+			ws.binaryType = "arraybuffer";
+			const processFrame = (incoming: BrowserFrame, payload: string | Uint8Array) => {
+				if (frames.receive(incoming)) { clearTimeout(ackTimer); lane.setReady(false); lane.clear(); markDrawn(false); }
+				const version = ++drawing;
+				void decodeBrowserFrame(payload).then(decoded => {
+					if (!drawBrowserFrame(canvas.current, decoded, incoming, live && version === drawing)) return;
+					frames.display(incoming); ack(incoming);
+				}).catch(reason => { if (live && version === drawing) fail(reason); });
+			};
 			ws.onmessage = (event) => {
 				if (!live) return;
+				if (event.data instanceof ArrayBuffer) {
+					const parsed = parseBinaryBrowserFrame(event.data);
+					if (!parsed) return void fail(new Error("网页画面数据异常，请重新连接"));
+					processFrame(parsed.frame, parsed.jpeg);
+					return;
+				}
 				const message = JSON.parse(event.data);
 				if (message.type === "ready") {
 					ready = true; setConnected(true); available();
 				} else if (message.type === "state") { observe(message); setState(message); }
 				else if (message.type === "frame") {
 					const incoming = message as BrowserFrame;
-					if (frames.receive(incoming)) { clearTimeout(ackTimer); lane.setReady(false); lane.clear(); markDrawn(false); }
-					const version = ++drawing;
-					void decodeBrowserFrame(incoming.data).then(decoded => {
-						if (!drawBrowserFrame(canvas.current, decoded, incoming, live && version === drawing)) return;
-						frames.display(incoming); ack(incoming);
-					}).catch(reason => { if (live && version === drawing) fail(reason); });
+					processFrame(incoming, incoming.data);
 				} else if (message.type === "drawn") {
 					const confirmed = frames.confirm(message);
 					if (confirmed) {

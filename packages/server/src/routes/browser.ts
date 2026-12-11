@@ -6,7 +6,7 @@ import type { Hono } from "hono";
 import { WebSocketServer } from "ws";
 import { sameBrowserIdentity, type BrowserIdentity, type BrowserInput } from "@pi-assistant/shared";
 import { browserPagesFor, browserRuntimeMode, existingBrowserPages } from "../browser.ts";
-import { browserFrames } from "../browser-frames.ts";
+import { encodeBinaryBrowserFrame, browserFrames } from "../browser-frames.ts";
 import { desktopPause } from "../desktop.ts";
 import { getAgent } from "../agent-runtime/rows.ts";
 import { getDevice } from "../auth.ts";
@@ -60,6 +60,7 @@ export function mountBrowserRoutes(app: Hono<Env>) {
 }
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 export function upgradeBrowserViewer(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
+	const binary=url.searchParams.get("binary")==="1";
 	const key = url.searchParams.get("ticket") ?? "", ticket = tickets.get(key);
 	tickets.delete(key);
 	if (!ticket || ticket.expires < Date.now() || req.headers.origin !== ticket.origin || !(originAllowed(req.headers.origin, req.headers.host ?? "", "http") || originAllowed(req.headers.origin, req.headers.host ?? "", "https"))) return socket.destroy();
@@ -79,7 +80,7 @@ export function upgradeBrowserViewer(req: IncomingMessage, socket: Duplex, head:
 			if (!alive || stateTimer) return;
 			stateTimer = setTimeout(() => { stateTimer = undefined; void state().catch(() => {}); }, 80);
 		});
-		void stream.subscribe((frame) => { try { authorized(); send(frame); } catch { /* connection closed */ } }).then((id) => { viewer = id; if (!alive) stream.unsubscribe(id); else { send({ type: "ready" }); void state().catch(() => {}); } }).catch((e) => { send({ type: "error", error: String(e) }); ws.close(); });
+		void stream.subscribe((frame,jpeg) => { try { authorized(); if(binary) { if(ws.readyState===1) ws.send(encodeBinaryBrowserFrame(frame,jpeg),{binary:true}); } else send(frame); } catch { /* connection closed */ } }).then((id) => { viewer = id; if (!alive) stream.unsubscribe(id); else { send({ type: "ready" }); void state().catch(() => {}); } }).catch((e) => { send({ type: "error", error: String(e) }); ws.close(); });
 		const timer = setInterval(() => { try { authorized(); if (ws.readyState !== 1) return; if (ws.bufferedAmount > 4 * 1024 * 1024) ws.close(4408, "slow_viewer"); else ws.ping(); } catch { /* revoked */ } }, 15_000);
 		let lastPong = Date.now(); ws.on("pong", () => { lastPong = Date.now(); });
 		const heartbeat = setInterval(() => { if (Date.now() - lastPong > 45_000) ws.terminate(); }, 15_000);

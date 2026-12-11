@@ -62,22 +62,29 @@ export default function PetWindow() {
 		return () => clearTimeout(t);
 	}, [st?.state, chat, greet]);
 
+	const lastRectsKeyRef = useRef<string | null>(null);
 	// 告诉托盘哪些区域能点（其余穿透）：所有 [data-hit] 元素的矩形（CSS 像素，相对窗口）
 	const report = useCallback(() => {
-		const rects = [...(rootRef.current?.querySelectorAll<HTMLElement>("[data-hit]") ?? [])].map((el) => {
+		if (!rootRef.current) return;
+		const rects = [...rootRef.current.querySelectorAll<HTMLElement>("[data-hit]")].map((el) => {
 			const r = el.getBoundingClientRect();
 			return [r.left, r.top, r.width, r.height];
 		});
+		const key = rects.map(([x, y, w, h]) => `${Math.round(x * 10)}:${Math.round(y * 10)}:${Math.round(w * 10)}:${Math.round(h * 10)}`).join("|");
+		if (lastRectsKeyRef.current === key) return;
+		lastRectsKeyRef.current = key;
 		void call("pet_hitbox", { rects });
 	}, []);
+	const stReady = !!st;
 	useLayoutEffect(() => {
 		report();
-	});
+	}, [stReady, st?.enabled, st?.scale, st?.state, st?.text, st?.agent?.id, st?.request?.id, st?.request?.kind, st?.queued, st?.busyOthers, chat, menu, hidden, note, report]);
 	useEffect(() => {
+		if (!stReady || !rootRef.current) return;
 		const ro = new ResizeObserver(report);
-		if (rootRef.current) ro.observe(rootRef.current);
+		ro.observe(rootRef.current);
 		return () => ro.disconnect();
-	}, [report]);
+	}, [stReady, report]);
 
 	// 单击 / 双击 / 拖动
 	const down = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
