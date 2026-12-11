@@ -34,6 +34,21 @@ function abortable<T>(run: (signal: AbortSignal) => Promise<T>, ms: number, what
 	t.unref?.();
 	return run(ac.signal).finally(() => clearTimeout(t));
 }
+const positiveMs = (value: string | undefined, fallback: number, zero = false) => {
+ const n = Number(value ?? fallback);
+ return Number.isFinite(n) && (zero ? n >= 0 : n > 0) ? n : fallback;
+};
+const BOOT_TIMEOUT_MS = positiveMs(process.env.PIA_MEMORY_BOOT_TIMEOUT_MS, 5_000);
+const BOOT_CACHE_TTL_MS = positiveMs(process.env.PIA_MEMORY_BOOT_CACHE_TTL_MS, 60_000, true);
+const SYNC_TIMEOUT_MS = positiveMs(process.env.PIA_MEMORY_SYNC_TIMEOUT_MS, 30_000);
+const MAX_BOOT_CACHE = 256;
+const bootCache = new Map<string, { text: string; until: number }>();
+const bootFlights = new Map<string, Promise<string>>();
+let bootEpoch = 0;
+/** Drop cached and in-flight identities; late responses cannot repopulate a new generation. */
+export function clearBootContextCache() {
+ bootEpoch++; bootCache.clear(); bootFlights.clear();
+}
 const row = (id: string) => db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id) as { id: string; bank: string; text: string; kind: string | null; created_at: string; occurred_at: string | null; meta_json: string | null } | undefined;
 const metaOf = (r: { meta_json: string | null }) => (r.meta_json ? (JSON.parse(r.meta_json) as Record<string, unknown>) : {});
 
@@ -90,15 +105,17 @@ async function doEnsureRemoteBank(bank: string) {
 	const sig = embeddingSignature(hindsightSettings().embedding) + (hindsightSettings().mode === "remote" ? `@${hindsightSettings().remoteUrl}` : "");
 	const have = db.prepare("SELECT signature FROM hindsight_banks WHERE bank = ?").get(bank) as { signature: string } | undefined;
 	if (have?.signature === sig) return;
+ clearBootContextCache();
 	const c = client();
-	if (have) await c.deleteBank(bank).catch(() => {});
+	if (have) await abortable(signal => c.deleteBank(bank, { signal }), SYNC_TIMEOUT_MS, "重建记忆库").catch(() => {});
 	const prof = profiles.get(bank) ?? (db.prepare("SELECT profile_json FROM memory_banks WHERE bank = ?").get(bank) as { profile_json: string } | undefined ? JSON.parse((db.prepare("SELECT profile_json FROM memory_banks WHERE bank = ?").get(bank) as { profile_json: string }).profile_json) : { name: bank });
-	await c.createBank(bank, {
+	await abortable(signal => c.createBank(bank, {
+  signal,
 		reflectMission: [`这是「${prof.name}」的记忆库。`, prof.persona ? `助理设定：${prof.persona}` : "", "用中文回答，保留原文里的人名、地名和专有名词。"].filter(Boolean).join("\n"),
 		retainMission: "重点记住：用户的身份、偏好、习惯、约定、计划和截止时间；助理做过的事和结论。不要记录密码、密钥、验证码。",
 		enableObservations: true,
-	});
-	for (const m of MENTAL_MODELS) await c.createMentalModel(bank, m.name, m.query, { id: m.id, trigger: { refresh_after_consolidation: true } } as never).catch(() => {});
+	}), SYNC_TIMEOUT_MS, "创建记忆库");
+	for (const m of MENTAL_MODELS) await abortable(signal => c.createMentalModel(bank, m.name, m.query, { id: m.id, trigger: { refresh_after_consolidation: true }, signal } as never), SYNC_TIMEOUT_MS, "创建整理记忆").catch(() => {});
 	db.prepare("INSERT INTO hindsight_banks(bank, signature, created_at) VALUES(?,?,?) ON CONFLICT(bank) DO UPDATE SET signature = excluded.signature").run(bank, sig, Date.now());
 	enqueueAll(bank);
 }
@@ -110,22 +127,33 @@ export function isDocumentNotFound(error: unknown): boolean {
 	return /\bDocument not found\b/i.test(error instanceof Error ? error.message : String(error));
 }
 
+/** Bank deletion is idempotent only for an explicit missing-bank response. */
+function isBankNotFound(error: unknown): boolean {
+ const e = error as { statusCode?: number; status?: number; response?: { status?: number } } | null;
+ const status = e?.statusCode ?? e?.status ?? e?.response?.status;
+ if (status !== undefined) return status === 404;
+ return /\b(?:bank not found|bank does not exist|not found)\b/i.test(error instanceof Error ? error.message : String(error));
+}
+
 let flushing: Promise<void> | null = null;
 /** 处理同步队列（按顺序；遇到失败就停下，等下次） */
 export function flush(): Promise<void> {
 	if (!sidecar.ready) return Promise.resolve();
 	flushing ??= (async () => {
-		for (;;) {
-			const job = db.prepare("SELECT * FROM memory_sync ORDER BY seq LIMIT 1").get() as { seq: number; bank: string; item_id: string | null; op: string } | undefined;
+		const failedBanks = new Set<string>();
+  for (;;) {
+   const heads = db.prepare("SELECT * FROM memory_sync WHERE seq IN (SELECT MIN(seq) FROM memory_sync GROUP BY bank) ORDER BY seq").all() as { seq: number; bank: string; item_id: string | null; op: string }[];
+   const job = heads.find(j => !failedBanks.has(j.bank)) as { seq: number; bank: string; item_id: string | null; op: string } | undefined;
 			if (!job || !sidecar.ready) break;
 			try {
 				const c = client();
 				if (job.op === "purge") {
-					await c.deleteBank(job.bank).catch(() => {});
+					clearBootContextCache();
+     await abortable(signal => c.deleteBank(job.bank, { signal }), SYNC_TIMEOUT_MS, "删除记忆库").catch((e: unknown) => (isBankNotFound(e) ? undefined : Promise.reject(e)));
 					db.prepare("DELETE FROM hindsight_banks WHERE bank = ?").run(job.bank);
 				} else {
 					await ensureRemoteBank(job.bank);
-					if (job.op === "delete") await c.deleteDocument(job.bank, job.item_id!).catch((e: unknown) => (isDocumentNotFound(e) ? undefined : Promise.reject(e)));
+					if (job.op === "delete") await abortable(signal => c.deleteDocument(job.bank, job.item_id!, { signal }), SYNC_TIMEOUT_MS, "删除记忆").catch((e: unknown) => (isDocumentNotFound(e) ? undefined : Promise.reject(e)));
 					else {
 						const r = row(job.item_id!);
 						if (r && r.bank === job.bank) {
@@ -143,14 +171,14 @@ export function flush(): Promise<void> {
 							];
 							const metadata: Record<string, string> = { kind: String(m.kind ?? r.kind ?? "fact"), source: String(m.source ?? "") };
 							if (m.conversationId) metadata.conversationId = String(m.conversationId);
-							await c.retain(job.bank, r.text, { documentId: r.id, timestamp: r.occurred_at ?? r.created_at, metadata, tags, async: true });
+							await abortable(signal => c.retain(job.bank, r.text, { documentId: r.id, timestamp: r.occurred_at ?? r.created_at, metadata, tags, async: true, signal }), SYNC_TIMEOUT_MS, "同步记忆");
 						}
 					}
 				}
 				db.prepare("DELETE FROM memory_sync WHERE seq = ?").run(job.seq);
 			} catch (e) {
 				db.prepare("UPDATE memory_sync SET attempts = attempts + 1, last_error = ? WHERE seq = ?").run(e instanceof Error ? e.message : String(e), job.seq);
-				break;
+				failedBanks.add(job.bank);
 			}
 		}
 		bus.emit({ type: "memory.sync", pending: pendingCount() });
@@ -160,6 +188,7 @@ export function flush(): Promise<void> {
 
 /** 换了向量模型 / 远程地址：所有已建的库按新配置重建（删库 → 用账本原文重新写入） */
 export async function resyncAll() {
+ clearBootContextCache();
 	for (const { bank } of db.prepare("SELECT bank FROM hindsight_banks").all() as { bank: string }[]) await ensureRemoteBank(bank).catch(() => {});
 	await flush();
 }
@@ -173,7 +202,8 @@ async function onReady() {
 
 // 恢复后自动补写；另外每分钟兜底一次
 bus.on((e) => {
-	if (e.type === "memory.hindsight" && (e.status as { state: string } | undefined)?.state === "ready") void onReady();
+	if (e.type === "memory.hindsight" && "status" in e && e.status) clearBootContextCache();
+ if (e.type === "memory.hindsight" && (e.status as { state: string } | undefined)?.state === "ready") void onReady();
 });
 setInterval(() => void flush(), 60_000).unref();
 
@@ -316,6 +346,7 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 
 	async forget(bank, target) {
 		if (target.all) {
+   clearBootContextCache();
 			await basicMemory.forget(bank, target);
 			db.prepare("DELETE FROM memory_sync WHERE bank = ?").run(bank);
 			enqueue(bank, "purge");
@@ -335,15 +366,25 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 	/** 会话开始注入的“自动整理出的认识”：Hindsight 心智模型的内容（读取时不调用大模型）。明确记下的事实由上层按作用域注入 */
 	async bootContext(bank) {
 		if (!sidecar.ready || !db.prepare("SELECT 1 FROM hindsight_banks WHERE bank = ?").get(bank)) return "";
-		try {
-			const list = await timed("boot", () => client().listMentalModels(bank, { detail: "content" } as never));
-			return ((list as { items?: { name: string; content?: string | null }[] }).items ?? [])
-				.filter((m) => m.content?.trim())
-				.map((m) => `- （${m.name}）${m.content!.trim().replace(/\n+/g, "；").slice(0, 600)}`)
-				.join("\n");
-		} catch {
-			return "";
-		}
+  const baseUrl = sidecar.baseUrl, key = `${baseUrl ?? ""}\0${bank}`, epoch = bootEpoch;
+  const cached = bootCache.get(key);
+  if (cached && cached.until > Date.now()) return cached.text;
+  const active = bootFlights.get(key);
+  if (active) return active;
+  const flight = (async () => {
+   try {
+    const list = await timed("boot", () => abortable(signal => client().listMentalModels(bank, { detail: "content", signal } as never), BOOT_TIMEOUT_MS, "读取整理记忆"));
+    const text = ((list as { items?: { name: string; content?: string | null }[] }).items ?? [])
+     .filter(m => m.content?.trim()).map(m => `- （${m.name}）${m.content!.trim().replace(/\n+/g, "；").slice(0, 600)}`).join("\n");
+    if (epoch === bootEpoch && sidecar.ready && sidecar.baseUrl === baseUrl && BOOT_CACHE_TTL_MS > 0) {
+     bootCache.delete(key); bootCache.set(key, { text, until: Date.now() + BOOT_CACHE_TTL_MS });
+     if (bootCache.size > MAX_BOOT_CACHE) bootCache.delete(bootCache.keys().next().value!);
+    }
+    return text;
+   } catch { return ""; }
+  })().finally(() => { if (bootFlights.get(key) === flight) bootFlights.delete(key); });
+  bootFlights.set(key, flight);
+  return flight;
 	},
 
 	export: (bank) => basicMemory.export!(bank),
@@ -355,6 +396,7 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 	},
 
 	async shutdown() {
+  clearBootContextCache();
 		await sidecar.stop();
 	},
 };

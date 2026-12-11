@@ -1,4 +1,5 @@
-- [已完成(未打包)] 性能与稳定性重构阶段二：用量增量预汇总触发器、SQLite FTS5 trigram 消息检索、消息工具详情按需裁剪（`?compact=1`）、浏览器 `?binary=1` 二进制 JPEG 帧流、前端路由懒拆包（主入口 -63.3%）、桌宠命中区去重与 SW 哈希资源 Cache-First（`apps/tray` Rust 侧因缺工具链暂缓）。
+- [已完成(未打包)] 性能与稳定性重构阶段三 A：Hindsight `bootContext` 超时/单飞/作用域缓存、`flush()` 按库隔离故障、群聊交付整理按 provider 有界并发、工作视图与会话归档去重解析。
+- [已完成(未打包)] 性能与稳定性重构阶段二（`769df653`，CI 6/6 全绿）：用量增量预汇总触发器、SQLite FTS5 trigram 消息检索、消息工具详情按需裁剪（`?compact=1`）、浏览器 `?binary=1` 二进制 JPEG 帧流、前端路由懒拆包（主入口 -63.3%）、桌宠命中区去重与 SW 哈希资源 Cache-First（`apps/tray` Rust 侧因缺工具链暂缓）。
 - [已完成(未打包)] 性能与稳定性重构阶段一（`9d52208d`，CI 6/6 全绿）：SQLite 索引/缓存/批量查询/后台线程备份、巡检自触发修复、WS 保序合帧、ACP 桥诊断、前端 selector/渲染/请求/Blob 治理及输入队列/跨连接缓存/探测竞态修复。
 - [已发布(beta.120)，真机待实测] 反重力官方只读双周期额度、账号改备注名、上下文虚高与误重整理修复、原生工具 30 分钟超时及僵尸通知清理；见 [0042](decisions/0042-antigravity-official-acp.md) 与 [beta.120](release-notes/v0.1.0-beta.120.md)。
 - [已发布(beta.119)，真实账号待升级实测] 反重力官方 ACP 迁移（`cp_mxgeuts6tap39n`）：保留原模型入口、同聊天双向切换及按官方档案续聊；停用 RT 写入/切换与内部额度查询，官方程序管理登录/续签，固定代理失败拒绝启动。真实 OAuth、双账号与官方模型资格待升级实测；见 [0042](decisions/0042-antigravity-official-acp.md)。

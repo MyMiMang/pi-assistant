@@ -3,13 +3,13 @@ import { SessionManager, type AgentSession } from "@earendil-works/pi-coding-age
 import { existsSync } from "node:fs";
 
 /** Follow retained archives only when the requested entry is absent. */
-function archiveContaining(file: string, id: string): string | null {
+function archiveContaining(file: string, id: string, opts?: { cwd: string; sessionDir: string }): { file: string; sm: SessionManager } | null {
  const seen = new Set<string>();
  for (let hop = 0; hop <= 16 && !seen.has(file) && existsSync(file); hop++) {
   seen.add(file);
   try {
-   const sm = SessionManager.open(file);
-   if (sm.getEntry(id)) return file;
+   const sm = opts ? SessionManager.open(file, opts.sessionDir, opts.cwd) : SessionManager.open(file);
+   if (sm.getEntry(id)) return { file, sm };
    const parent = sm.getHeader()?.parentSession;
    if (!parent) return null;
    file = parent;
@@ -36,12 +36,7 @@ export interface ForkPoint {
 export function resolveForkPoint(sessionFile: string, entryId: string): ForkPoint | null {
 	const archive = archiveContaining(sessionFile, entryId);
 	if (!archive) return null;
-	let sm: SessionManager;
-	try {
-		sm = SessionManager.open(archive);
-	} catch {
-		return null;
-	}
+	const { sm } = archive;
 	const entry = sm.getEntry(entryId) as { type?: string; id?: string; parentId?: string | null; message?: unknown } | undefined;
 	if (!entry || entry.type !== "message" || !entry.message) return null;
 	const role = String((entry.message as { role?: string }).role ?? "");
@@ -65,14 +60,14 @@ export interface ForkBranch {
 export function forkSessionAt(sourceFile: string, parentLeafId: string | null, opts: { cwd: string; sessionDir: string }): ForkBranch {
 	if (!existsSync(sourceFile)) throw new Error("源会话文件不存在");
 	if (!parentLeafId) return { sessionFile: null, entryIds: [], parentSession: sourceFile };
-	const archive = archiveContaining(sourceFile, parentLeafId);
+	const archive = archiveContaining(sourceFile, parentLeafId, opts);
 	if (!archive) throw new Error("分支点不在源会话里");
-	const sm = SessionManager.open(archive, opts.sessionDir, opts.cwd);
+	const { sm } = archive;
 	if (!sm.getEntry(parentLeafId)) throw new Error("分支点不在源会话里");
 	const entryIds = sm.getBranch(parentLeafId).flatMap((e) => (e.type === "message" ? [e.id] : []));
 	const file = sm.createBranchedSession(parentLeafId);
 	if (!file) throw new Error("无法创建分支会话");
-	return { sessionFile: file, entryIds, parentSession: archive };
+	return { sessionFile: file, entryIds, parentSession: archive.file };
 }
 
 /**

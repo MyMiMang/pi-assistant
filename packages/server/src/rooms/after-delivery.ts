@@ -8,7 +8,7 @@ import { channelCapabilities, compactionThresholds } from "../pi-adapter/channel
 import { reportedContextTokens } from "../pi-adapter/context-ownership.ts";
 import { archiveIdleWorkingContext } from "../pi-adapter/working-context-extension.ts";
 import { HISTORY_TOOL, workingContextPlan } from "../pi-adapter/working-context.ts";
-import { db } from "../db.ts";
+import { db, getSetting } from "../db.ts";
 import { getConversation } from "../conversations.ts";
 import { lastContextTokens } from "../messages.ts";
 import { memory } from "../memory/index.ts";
@@ -101,14 +101,40 @@ export function maybeTidyMember(roomId: string, agentId: string, conversationId:
 	memberTidying.set(key, job);
 }
 
+const rawConcurrency = Number(process.env.PIA_ROOM_TIDY_CONCURRENCY ?? 2);
+const maxConcurrent = Number.isFinite(rawConcurrency) ? Math.min(4, Math.max(1, Math.floor(rawConcurrency))) : 2;
+const activeProviders = new Set<string>();
+let activeTidies = 0;
+const tidyQueue: { provider: string; run: () => Promise<void>; done: () => void }[] = [];
+function drainTidies() {
+ while (activeTidies < maxConcurrent) {
+  const i = tidyQueue.findIndex(job => !activeProviders.has(job.provider));
+  if (i < 0) return;
+  const job = tidyQueue.splice(i, 1)[0];
+  activeTidies++; activeProviders.add(job.provider);
+  void Promise.resolve().then(job.run).catch(e => console.warn("[room] 群整理失败", e)).finally(() => {
+   activeTidies--; activeProviders.delete(job.provider); job.done(); drainTidies();
+  });
+ }
+}
 async function tidyRoom(roomId: string) {
-	const instructions = instructionsFor(roomId, "delivered");
-	for (const m of membersOf(roomId)) {
-		if (!m.conversation_id) continue;
-		const key = `${roomId}:${m.agent_id}`;
-		if (memberTidying.has(key)) continue;
-		await tidyMember(roomId, m.agent_id, m.conversation_id, () => instructions);
-	}
+ const instructions = instructionsFor(roomId, "delivered");
+ const jobs: Promise<void>[] = [];
+ const defaultProvider = getSetting<{ provider?: string }>("defaultModel", {})?.provider;
+ for (const m of membersOf(roomId)) {
+  if (!m.conversation_id) continue;
+  const key = `${roomId}:${m.agent_id}`;
+  if (memberTidying.has(key)) continue;
+  const provider = (db.prepare("SELECT model_provider FROM agents WHERE id=?").get(m.agent_id) as { model_provider?: string } | undefined)?.model_provider || defaultProvider || "__default__";
+  jobs.push(new Promise<void>(done => {
+   tidyQueue.push({ provider, done, run: async () => {
+    if (memberTidying.has(key)) return;
+    await tidyMember(roomId, m.agent_id, m.conversation_id!, () => instructions);
+   } });
+  }));
+ }
+ drainTidies();
+ await Promise.all(jobs);
 }
 
 async function tidyMember(roomId: string, agentId: string, conversationId: string, instructions: () => string) {

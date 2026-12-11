@@ -6,13 +6,14 @@ import { HISTORY_TOOL, readHistoryRecord, workingContextPlan, workingMessages } 
 /** Measure effective LLM context after persisting recoverable archival edits. */
 export function archiveIdleWorkingContext(session: AgentSession, contextWindow: number, opts?: { mode?: "watermark" | "tight" }): number {
 	const manager = session.sessionManager;
+	let projection = manager.buildSessionProjection();
 	if (session.getActiveToolNames().includes(HISTORY_TOOL)) {
-		const { edits } = workingContextPlan(manager.buildSessionProjection().entries, contextWindow, opts);
+		const { edits } = workingContextPlan(projection.entries, contextWindow, opts);
 		for (const edit of edits) manager.appendContextEdit(edit.targetId, edit.replacement);
-		if (edits.length) session.refreshContext();
+		if (edits.length) { session.refreshContext(); projection = manager.buildSessionProjection(); }
 	}
 	return estimateContextTokens({
-		messages: convertToLlm(manager.buildSessionProjection().messages),
+		messages: convertToLlm(projection.messages),
 		systemPrompt: session.systemPrompt || undefined,
 		tools: session.state.tools.length ? session.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) : undefined,
 	}, session.model);
@@ -24,8 +25,9 @@ export const workingContextExtension: ExtensionFactory = pi => {
 	const enabled = () => pi.getActiveTools().includes(HISTORY_TOOL);
 	pi.on("context", (event, ctx) => {
 		if (!enabled() || !ctx.model) return;
-		if (!workingContextPlan(ctx.sessionManager.buildSessionProjection().entries, ctx.model.contextWindow).triggered) return;
-		return { messages: workingMessages(event.messages, ctx.sessionManager.buildSessionProjection().entries, ctx.model.contextWindow) };
+		const entries = ctx.sessionManager.buildSessionProjection().entries;
+		if (!workingContextPlan(entries, ctx.model.contextWindow).triggered) return;
+		return { messages: workingMessages(event.messages, entries, ctx.model.contextWindow) };
 	});
 	pi.on("agent_before_settle", (event, ctx) => {
 		if (!enabled() || !ctx.model || event.outcome !== "completed") return;

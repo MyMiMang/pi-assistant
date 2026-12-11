@@ -59,7 +59,7 @@ export function workingContextPlan(entries: readonly ProjectedSessionEntry[], co
 		messageReplacements.set(message, replacement);
 		edits.push({ type: "context_edit", targetId: entry.sourceEntry.id, replacement: { content: replacement.content } });
 	};
-	const attachmentPressure = entries.reduce((n, e) => n + e.messages.reduce((s, m) => s + estimateMessageTokens(m), 0), 0) > low * 2;
+	const attachmentPressure = !triggered && entries.reduce((n, e) => n + e.messages.reduce((s, m) => s + estimateMessageTokens(m), 0), 0) > low * 2;
 	if (triggered || attachmentPressure) for (const [i, entry] of entries.entries()) {
 		if ((mode !== "compact" && i >= boundary) || entry.messages.length !== 1 || entry.sourceEntry.type !== "message") continue;
 		replaceMessage(entry, entry.messages[0], archiveAttachmentExcerpt(entry.messages[0], entry.sourceEntry.id));
