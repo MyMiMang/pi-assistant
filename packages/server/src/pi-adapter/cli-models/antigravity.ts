@@ -12,7 +12,7 @@
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完就关进程，不进对照表。
  */
 import { join } from "node:path";
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { createAgyAcpCandidate } from "../../cli-agents/agy-acp-candidate.ts";
 import { accountScope, activeAgyRtAccount } from "../../cli-agents/agy-account-journal.ts";
@@ -235,6 +235,7 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
  * 不联网、不起长驻进程；老版本或测试替身自然回落到原有 CLI 通道，CI 的旧默认行为门禁照旧有效。
  */
 const acpSupportCache = new Map<string, { ok: boolean; until: number; stamp: string }>();
+let acpCacheEpoch = 0;
 const acpSupportFlights = new Map<string, Promise<boolean>>();
 const commandStamp = (command: string) => { try { const s = statSync(command); return `${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return "missing"; } };
 /** Synchronous construction is cache-only: an unverified command is never launched. */
@@ -242,18 +243,49 @@ export function agySupportsAcp(command: string | undefined): boolean {
  const hit = command && acpSupportCache.get(command);
  return !!hit && hit.ok && hit.stamp === commandStamp(command!);
 }
-export function agySupportsAcpAsync(command: string | undefined): Promise<boolean> {
+export function clearAgyAcpSupportCache(command?: string) {
+ acpCacheEpoch++;
+ if (command === undefined) { acpSupportCache.clear(); acpSupportFlights.clear(); }
+ else {
+  acpSupportCache.delete(command);
+  for (const key of acpSupportFlights.keys()) if (JSON.parse(key)[0] === command) acpSupportFlights.delete(key);
+ }
+}
+export function agySupportsAcpAsync(command: string | undefined, timeoutMs = 15_000): Promise<boolean> {
  if (!command) return Promise.resolve(false);
  const stamp = commandStamp(command), hit = acpSupportCache.get(command);
  if (hit && hit.stamp === stamp && hit.until > Date.now()) return Promise.resolve(hit.ok);
  const key = JSON.stringify([command, stamp]);
  const flight = acpSupportFlights.get(key); if (flight) return flight;
+ const epoch = acpCacheEpoch;
  const result = new Promise<boolean>(resolve => {
-  execFile(command, ["--help"], { encoding: "utf8", timeout: 5000, windowsHide: true, env: { ...process.env, NO_COLOR: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }, (error, stdout, stderr) => {
-   const ok = !error && /(^|\s)acp(\s|$)/m.test(`${stdout}${stderr}`);
-   acpSupportCache.set(command, { ok, stamp, until: Date.now() + (ok ? 300_000 : 3000) }); resolve(ok);
-  });
- }).finally(() => { acpSupportFlights.delete(key); });
+  const child = spawn(command, ["--help"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, NO_COLOR: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
+  let output = "", bytes = 0, errored = false, timedOut = false, settled = false;
+  const collect = (chunk: Buffer) => {
+   if (bytes >= 256 * 1024) return;
+   const part = chunk.subarray(0, Math.max(0, 256 * 1024 - bytes));
+   bytes += part.length; output += part.toString("utf8");
+  };
+  child.stdout.on("data", collect); child.stderr.on("data", collect);
+  let immediate: ReturnType<typeof setImmediate> | undefined;
+  const timer = setTimeout(() => {
+   if (child.exitCode !== null || child.signalCode !== null) return;
+   // Exit notification can itself be queued behind the expired timer after a blocked loop.
+   immediate = setImmediate(() => {
+    if (settled || child.exitCode !== null || child.signalCode !== null || child.stdout?.readableEnded) return;
+    timedOut = true; child.kill("SIGKILL");
+   });
+  }, timeoutMs); timer.unref();
+  const settle = (code: number | null) => {
+   if (settled) return;
+   settled = true; clearTimeout(timer); clearImmediate(immediate);
+   const ok = !errored && !timedOut && code === 0 && /(^|\s)acp(\s|$)/m.test(output);
+   if (!timedOut && epoch === acpCacheEpoch) acpSupportCache.set(command, { ok, stamp, until: Date.now() + (ok ? 300_000 : 3000) });
+   resolve(ok);
+  };
+  child.once("error", () => { errored = true; settle(null); });
+  child.once("close", settle);
+ }).finally(() => { if (acpSupportFlights.get(key) === result) acpSupportFlights.delete(key); });
  acpSupportFlights.set(key, result); return result;
 }
 

@@ -90,3 +90,34 @@ setTimeout(()=>{console.log("25.0");},180);
  const result=await exec(process.execPath,["--import","tsx",script],{env:{...env,PATH:dir+delimiter+(env.PATH??""),PIA_DATA_DIR:join(dir,"data"),PIA_WORKSPACE:join(dir,"workspace"),PIA_OFFLINE:"1",PIA_SECRETS:"file",PIA_MOCK:"1"},timeout:20000});
  assert.match(result.stdout,/desktop-route-ok/);
 });
+
+test("ACP 探测保留阻塞期间输出，真超时不缓存，显式清理立即重探", async () => {
+ const {agySupportsAcpAsync,clearAgyAcpSupportCache}=await import("../src/pi-adapter/cli-models/antigravity.ts");
+ const {existsSync}=await import("node:fs");
+ const dir=join(config.dataDir,"acp-timer-race");mkdirSync(dir,{recursive:true});
+ const fast=join(dir,"fast"),hang=join(dir,"hang"),controlled=join(dir,"controlled"),marker=join(dir,"ready");
+ const done=join(dir,"done");
+ writeFileSync(fast,`#!/bin/sh\nprintf ' acp \\n'\n: > "${done}"\n`,{mode:0o755});
+ const pending=agySupportsAcpAsync(fast,60);
+ const started=Date.now();while ((!existsSync(done) || Date.now()-started<150) && Date.now()-started<5000) {}
+ assert.ok(existsSync(done),"子进程必须在父进程阻塞时完成输出");
+ assert.equal(await pending,true);
+ writeFileSync(hang,"#!/bin/sh\nwhile :; do :; done\n",{mode:0o755});
+ assert.equal(await agySupportsAcpAsync(hang,100),false);
+ writeFileSync(controlled,`#!/bin/sh
+if [ -f "${marker}" ]; then printf ' acp \\n'; else exit 1; fi
+`,{mode:0o755});
+ assert.equal(await agySupportsAcpAsync(controlled,5000),false);
+ writeFileSync(marker,"ready");
+ assert.equal(await agySupportsAcpAsync(controlled,5000),false,"普通失败保留负缓存");
+ clearAgyAcpSupportCache();
+ assert.equal(await agySupportsAcpAsync(controlled,5000),true);
+ // Same binary and stamp: external marker changes a hanging command into a successful one.
+ const gate=join(dir,"gate"), release=join(dir,"release");
+ writeFileSync(gate,`#!/bin/sh
+if [ -f "${release}" ]; then printf ' acp \\n'; else while :; do :; done; fi
+`,{mode:0o755});
+ assert.equal(await agySupportsAcpAsync(gate,100),false);
+ writeFileSync(release,"ready");
+ assert.equal(await agySupportsAcpAsync(gate,5000),true,"超时不得写入负缓存");
+});

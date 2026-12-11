@@ -1,6 +1,6 @@
 import { bus } from "./bus.ts";
 import { currentConversation, touchConversation } from "./conversations.ts";
-import { db, now, uid } from "./db.ts";
+import { onExternalDbChange, db, now, uid } from "./db.ts";
 
 /**
  * 引用快照（服务端生成，客户端只读）。见 docs/design/message-replies.md §3。
@@ -75,6 +75,7 @@ export const toMessage = (r: MessageRow): Message => {
 /** 对话 → 群（成员的群内隐藏对话）。缓存：对话归属不会变（有界 LRU） */
 const MAX_ROOM_OF_CONV = 2000;
 const roomOfConv = new Map<string, string | null>();
+onExternalDbChange(() => { roomOfConv.clear(); });
 export const forgetRoomConversation = (conv: string | null | undefined) => void (conv && roomOfConv.delete(conv));
 // Every SQL membership writer (including recovery and tests) invalidates both old and new bindings.
 db.function("forget_room_conversation", (conv) => { forgetRoomConversation(conv == null ? null : String(conv)); return null; });

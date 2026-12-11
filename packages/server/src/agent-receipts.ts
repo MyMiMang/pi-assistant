@@ -1,5 +1,5 @@
 /** Durable cross-agent completion receipts. Delivery is at-least-once across crashes. */
-import { db, now, uid } from "./db.ts";
+import { onExternalDbChange, db, now, uid } from "./db.ts";
 import { bus } from "./bus.ts";
 import { getAgent } from "./agent-runtime/rows.ts";
 import { canTransitionDelegation, classifyDelegationError, DEFAULT_MAX_RETRIES, DEFAULT_STALL_MS, phaseFromLegacy, phaseFromOutcome, type DelegationFailureClass, type DelegationPhase } from "./agent-delegation-fsm.ts";
@@ -84,6 +84,7 @@ function loadActiveReceipts() {
  for (const r of db.prepare("SELECT * FROM agent_receipts WHERE status='pending'").all() as unknown as AgentReceipt[]) trackReceipt(r);
 }
 loadActiveReceipts();
+onExternalDbChange(loadActiveReceipts);
 db.function("dirty_receipt", (conv, id) => { const key = String(conv); const ids = dirtyReceipts.get(key) ?? new Set<string>(); ids.add(String(id)); dirtyReceipts.set(key, ids); return null; });
 for (const event of ["INSERT", "UPDATE", "DELETE"]) {
  const rows = event === "UPDATE" ? ["OLD", "NEW"] : [event === "INSERT" ? "NEW" : "OLD"];

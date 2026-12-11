@@ -89,10 +89,26 @@ function readDir(dir: string, source: SkillSource): Skill[] {
  * 库存列表。按 Pi 的发现顺序（skillRoots 顺序）去重：同名保留第一个，和 Pi 实际加载的一致，
  * 避免「库存显示 user/foo，实际加载的却是 builtin/foo」导致启用错技能。
  */
-let inventory: { version: number; skills: Skill[] } | undefined;
+function skillsDiskSignature(): string {
+ return JSON.stringify(skillRoots().map(({ dir }) => {
+  let names: string[];
+  try { names = readdirSync(dir).sort(); } catch (error) {
+   if ((error as NodeJS.ErrnoException).code === "ENOENT") return [dir, "missing"];
+   throw error;
+  }
+  return [dir, names.map(name => {
+   try { const s = statSync(join(dir, name, "SKILL.md")); return [name, s.ino, s.mtimeMs, s.ctimeMs, s.size]; }
+   catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return [name, "missing"];
+    throw error;
+   }
+  })];
+ }));
+}
+let inventory: { version: number; signature: string; skills: Skill[] } | undefined;
 export function listSkills(): Skill[] {
-	const version = skillsVersion();
-	if (inventory?.version === version) return inventory.skills.map(s => ({ ...s }));
+	const version = skillsVersion(), signature = skillsDiskSignature();
+	if (inventory?.version === version && inventory.signature === signature) return inventory.skills.map(s => ({ ...s }));
 	const seen = new Set<string>();
 	const out: Skill[] = [];
 	for (const { source, dir } of skillRoots()) {
@@ -102,7 +118,7 @@ export function listSkills(): Skill[] {
 			out.push(s);
 		}
 	}
-	inventory = { version, skills: out.sort((a, b) => Number(a.builtin) - Number(b.builtin) || a.name.localeCompare(b.name)) };
+	inventory = { version, signature, skills: out.sort((a, b) => Number(a.builtin) - Number(b.builtin) || a.name.localeCompare(b.name)) };
 	return inventory.skills.map(s => ({ ...s }));
 }
 export const getSkill = (name: string) => listSkills().find((s) => s.name === name);

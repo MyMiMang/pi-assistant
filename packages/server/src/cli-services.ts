@@ -19,7 +19,7 @@ import type { AgyFamily } from "./cli-agents/agy-models.ts";
 import { agyAccountGate } from "./cli-agents/agy-account-gate.ts";
 import { accountScope, activeAgyRtAccount } from "./cli-agents/agy-account-journal.ts";
 import { classifyAgyFailure, failureCode } from "./cli-agents/agy-acp-errors.ts";
-import { agySupportsAcpAsync, disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
+import { clearAgyAcpSupportCache, agySupportsAcpAsync, disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
 import { registerClaudeCodeModels, registerClaudeCodeProvider } from "./pi-adapter/cli-models/claude-code.ts";
 import { registerCodexModels, registerCodexProvider } from "./pi-adapter/cli-models/codex.ts";
 import { registerOpencodeModels, registerOpencodeProvider } from "./pi-adapter/cli-models/opencode.ts";
@@ -171,6 +171,7 @@ const antigravity = createCliChannelService({
 			antigravityFailure = { code: "acp_required", message: "官方 agy 不支持 ACP：请升级官方 CLI（1.5.3 及以上）后再使用反重力渠道。" };
 			return { installed: true, loggedIn: false, error: antigravityFailure.message };
 		}
+		if (antigravityFailure?.code === "acp_required") antigravityFailure = null;
 		const revision = agyAccountGate.readRevision();
 		const status = await detectAgy({ command, ...agyOptions(), baseEnv: await agyEnv(), onAgyModels: rememberAgyFamilies });
 		if (revision !== null) lastAgyLogin = !status.error || (status.installed && /authentication required|not (?:logged|signed) in|login required/i.test(status.error))
@@ -219,7 +220,7 @@ const antigravity = createCliChannelService({
 	},
 	refresh: async (models, channel) => void (await registerAntigravityModels(models, channel, await agyFamilies(() => antigravity.command()))),
 	/** 切号 / 登出时探测结果可能已过期，先清掉按账号缓存的 families。 */
-	invalidate: () => { agyFamilyCache = undefined; },
+	invalidate: () => { agyFamilyCache = undefined; clearAgyAcpSupportCache(); antigravityFailure = null; },
 	requireLogin: true, // `agy models` 成功才有模型可选
 });
 // 改代理 / 删节点 / 切账号绑定后立刻停掉旧的长驻 agy 进程，避免继续走旧出口。

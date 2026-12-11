@@ -106,3 +106,39 @@ test("真实桥 initialize/tools-list 诊断时序，无目录时警告、不输
  d.sessionReady();d.prompt();assert.equal(warns.length,0);assert.match(logs.join('\n'),/toolsListedAt/);assert.doesNotMatch(logs.join('\n'),new RegExp(run.token));run.close();
  const missing=new AcpDiagnostics(3,1,s=>logs.push(s),s=>warns.push(s));missing.start('fixture','stdio');missing.prompt();assert.equal(warns.length,1);assert.match(warns[0],/尚未收到工具目录请求/);
 });
+
+test("技能缓存感知外部目录增删和等长编辑，不依赖版本通知", async () => {
+ const {mkdirSync,writeFileSync,rmSync,statSync,utimesSync}=await import("node:fs");
+ const {join}=await import("node:path");
+ const {listSkills,userSkillsDir,skillsVersion}=await import("../src/skills.ts");
+ const dir=join(userSkillsDir(),"external-cache-test"),file=join(dir,"SKILL.md");
+ const version=skillsVersion();
+ const content=(body:string)=>"---\nname: external-cache-test\ndescription: external fixture\n---\n\n"+body+"\n";
+ try {
+  const first=listSkills();assert.deepEqual(listSkills(),first);assert.notEqual(listSkills(),first);
+  mkdirSync(dir,{recursive:true});writeFileSync(file,content("alpha"));
+  assert.equal(listSkills().find(s=>s.name==="external-cache-test")?.body.trim(),"alpha");
+  const old=statSync(file);writeFileSync(file,content("bravo"));utimesSync(file,old.atime,old.mtime);
+  assert.equal(listSkills().find(s=>s.name==="external-cache-test")?.body.trim(),"bravo");
+  writeFileSync(file,content("longer body"));
+  assert.equal(listSkills().find(s=>s.name==="external-cache-test")?.body.trim(),"longer body");
+  rmSync(dir,{recursive:true});assert.equal(listSkills().some(s=>s.name==="external-cache-test"),false);
+  assert.equal(skillsVersion(),version);
+ } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test("settings 跨连接提交在下一微任务失效，同步链只检查一次 data_version", async () => {
+ const {DatabaseSync}=await import("node:sqlite");
+ const {config}=await import("../src/config.ts");
+ const other=new DatabaseSync(config.dbPath);
+ try {
+  setSetting("external-setting",{value:1});
+  assert.deepEqual(getSetting("external-setting",null),{value:1});
+  other.prepare("UPDATE settings SET value=? WHERE key=?").run('{"value":2}',"external-setting");
+  await Promise.resolve();
+  assert.deepEqual(getSetting("external-setting",null),{value:2});
+  assert.equal(countQueries(()=>{for(let i=0;i<35;i++)getSetting("external-setting",null);}),0);
+  await Promise.resolve();
+  assert.equal(countQueries(()=>{for(let i=0;i<35;i++)getSetting("external-setting",null);}),1);
+ } finally {other.close();}
+});

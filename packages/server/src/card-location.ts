@@ -1,6 +1,7 @@
 /** Indexed card lookup; the durable subagent pointer survives restarts, while deleted/replaced cards invalidate memory. */
-import { db } from "./db.ts";
+import { onExternalDbChange, db } from "./db.ts";
 const cache = new Map<string, string>();
+onExternalDbChange(() => { cache.clear(); });
 function remember(key: string, id: string) {
  if (db.isTransaction) return;
  cache.delete(key); cache.set(key, id);

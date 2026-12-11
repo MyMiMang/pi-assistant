@@ -243,6 +243,25 @@ if (schemaVersion < 2) {
  } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
 }
 const settings = new Map<string, string | null>();
+const externalListeners = new Set<() => void>();
+export function onExternalDbChange(listener: () => void) {
+ externalListeners.add(listener);
+ return () => { externalListeners.delete(listener); };
+}
+const readDataVersion = db.prepare("PRAGMA data_version");
+let dataVersion = readDataVersion.get()!.data_version, dvChecked = false;
+function checkExternalChanges() {
+ // Do not advance the observed version from a transaction's older snapshot.
+ if (db.isTransaction || dvChecked) return;
+ dvChecked = true;
+ queueMicrotask(() => { dvChecked = false; });
+ const current = readDataVersion.get()!.data_version;
+ if (current === dataVersion) return;
+ dataVersion = current;
+ settings.clear();
+ for (const listener of externalListeners) listener();
+}
+
 export function invalidateSettingsCache(key?: string) { if (key === undefined) settings.clear(); else settings.delete(key); }
 // TEMP triggers also invalidate direct SQL writers on this connection. Transaction reads never populate the cache.
 db.function("invalidate_setting", (key) => { invalidateSettingsCache(String(key)); return null; });
@@ -252,6 +271,7 @@ for (const [event, row] of [["INSERT", "NEW"], ["DELETE", "OLD"], ["UPDATE", "OL
 const readSetting = db.prepare("SELECT value FROM settings WHERE key = ?");
 const writeSetting = db.prepare("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
 export function getSetting<T>(key: string, fallback: T): T {
+ checkExternalChanges();
  let raw = !db.isTransaction ? settings.get(key) : undefined;
  if (raw === undefined) {
   raw = (readSetting.get(key) as { value: string } | undefined)?.value ?? null;
