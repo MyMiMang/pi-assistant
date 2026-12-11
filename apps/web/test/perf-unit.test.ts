@@ -51,6 +51,7 @@ import type { Row } from "../src/components/ChatMessages.tsx";
 const { registerWorkspace, updateWorkspace, unregisterWorkspace, useWorkspace } = await import("../src/workspace.ts");
 const { acquireBlobUrl, clearBlobUrlCache, blobUrlCacheSizeForTest } = await import("../src/hooks/useBlobUrl.ts");
 const { workspaceScope } = await import("../src/workspace-state.ts");
+const { createSerialSendQueue } = await import("../src/composer.ts");
 import type { Message } from "../src/types.ts";
 
 const origFetch = globalThis.fetch;
@@ -255,4 +256,49 @@ test("loadSystem：默认零探测请求 /api/system，显式传 true 才请求 
 	await useStore.getState().loadSystem(true);
 	assert.equal(urls[1], "/api/system?probe=1");
 	assert.equal(useStore.getState().system?.sandbox.dockerAvailable, true);
+});
+
+test("createSerialSendQueue：空闲同步启动、在途严格 FIFO 排队、失败隔离且尾指针回收", async () => {
+	const q = createSerialSendQueue();
+	const events: string[] = [];
+	let settle1!: { resolve: () => void; reject: (e: Error) => void };
+	let resolve2!: () => void;
+
+	const p1 = q.enqueue(
+		() =>
+			new Promise<void>((resolve, reject) => {
+				events.push("start:1");
+				settle1 = { resolve, reject };
+			}),
+	);
+	assert.deepEqual(events, ["start:1"], "空闲时首条任务应同步启动");
+
+	const p2 = q.enqueue(
+		() =>
+			new Promise<void>((resolve) => {
+				events.push("start:2");
+				resolve2 = resolve;
+			}),
+	);
+	const p3 = q.enqueue(async () => {
+		events.push("start:3");
+	});
+	await Promise.resolve();
+	assert.deepEqual(events, ["start:1"], "首条在途期间后续任务不得抢跑");
+
+	settle1.reject(new Error("boom-1"));
+	await assert.rejects(p1, /boom-1/);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.deepEqual(events, ["start:1", "start:2"], "前一条失败后应按 FIFO 启动第二条，且第三条仍排队");
+
+	resolve2();
+	await Promise.all([p2, p3]);
+	assert.deepEqual(events, ["start:1", "start:2", "start:3"]);
+
+	// 队列清空后再次入队仍同步启动
+	const p4 = q.enqueue(async () => {
+		events.push("start:4");
+	});
+	assert.deepEqual(events, ["start:1", "start:2", "start:3", "start:4"], "尾指针清空后再次发送应同步启动");
+	await p4;
 });

@@ -16,11 +16,16 @@ import { JumpToLatest } from "./components/JumpToLatest";
 import { useComposerInset } from "./components/MessageReply";
 import { useBrowserView } from "./browser-view";
 import { AboutTab } from "./components/Settings";
+import { getComposerDraft } from "./composerDrafts";
+import { setReplyDraft, getReplyDraft } from "./replyDrafts";
 import { useStore } from "./store";
 
 const counts = { markdownPreMounts: 0, markdownTableMounts: 0, sidebar: 0, chat: 0, dock: 0, histTurn: 0, browserView: 0 };
 (window as any).__counts = counts;
 (window as any).__store = useStore;
+(window as any).__setReplyDraft = setReplyDraft;
+(window as any).__getReplyDraft = getReplyDraft;
+(window as any).__getComposerDraft = getComposerDraft;
 
 const TINY_JPEG_B64 = (() => {
 	const c = document.createElement("canvas");
@@ -145,7 +150,19 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 
 	const reqCounts: Record<string, number> = {};
 	let subagentMode: "done" | "running" = "done";
-	const server = createServer((req, res) => {
+	let holdIncomingPost = false;
+	let expectHttp500 = false;
+	let seqId = 100;
+	const postedMessages: Array<{ text?: string; clientId?: string; replyToId?: string }> = [];
+	const heldPosts: Array<{ resolve: (mode: "ok" | "fail") => void }> = [];
+	const waitUntil = async (fn: () => boolean, msg: string) => {
+		const deadline = Date.now() + 3000;
+		while (!fn()) {
+			if (Date.now() > deadline) throw new Error(`Timeout waiting for: ${msg}`);
+			await new Promise((r) => setTimeout(r, 15));
+		}
+	};
+	const server = createServer(async (req, res) => {
 		const url = (req.url ?? "/").split("?")[0] + (req.url?.includes("?") ? `?${req.url.split("?")[1]}` : "");
 		const path = (req.url ?? "/").split("?")[0];
 		reqCounts[url] = (reqCounts[url] ?? 0) + 1;
@@ -176,6 +193,32 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 		if (path === "/api/models") return sendJson([{ provider: "mock", id: "m1", name: "M1", reasoning: false, thinking: ["off"] }]);
 		if (path === "/api/models/picks") return sendJson({ picks: {} });
 		if (path === "/api/agents/a1/conversations") return sendJson({ current: "c1", items: [{ id: "c1", title: "对话", updated_at: 1 }] });
+		if (req.method === "POST" && path === "/api/agents/a1/messages") {
+			let raw = "";
+			for await (const chunk of req) raw += chunk;
+			const body = JSON.parse(raw || "{}") as { text?: string; clientId?: string; replyToId?: string };
+			postedMessages.push(body);
+			let mode: "ok" | "fail" = "ok";
+			if (holdIncomingPost) mode = await new Promise<"ok" | "fail">((resolve) => heldPosts.push({ resolve }));
+			if (mode === "fail") {
+				res.writeHead(500, { "content-type": "application/json" });
+				return void res.end(JSON.stringify({ error: "模拟断网失败" }));
+			}
+			return sendJson({
+				id: `u-srv-${++seqId}`,
+				clientId: body.clientId,
+				agent_id: "a1",
+				conversation_id: "c1",
+				role: "user",
+				content: body.text ?? "",
+				meta: {},
+				replyToId: body.replyToId ?? null,
+				reply: body.replyToId ? { messageId: body.replyToId, author: { id: "a1", name: "一号", role: "assistant" }, source: { kind: "conversation", id: "c1" }, excerpt: "答", attachments: [], truncated: false, edited: false, createdAt: seqId } : null,
+				status: "done",
+				created_at: seqId,
+				updated_at: seqId,
+			});
+		}
 		if (path === "/api/agents/a1/messages") return sendJson([]);
 		if (path === "/api/agents/a1/delegations") return sendJson({ delegations: [] });
 		if (path === "/api/proactive/inbox") return sendJson({ items: [], count: 0, defaultLevel: "low" });
@@ -195,7 +238,11 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 		const page = await browser.newPage({ viewport: { width: 1024, height: 800 } });
 		const pageErrors: string[] = [];
 		page.on("pageerror", (e) => pageErrors.push(e.stack || e.message));
-		page.on("console", (m) => { if (m.type() === "error") pageErrors.push(m.text()); });
+		page.on("console", (m) => {
+			if (m.type() !== "error") return;
+			if (expectHttp500 && m.text().includes("status of 500")) return;
+			pageErrors.push(m.text());
+		});
 		await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
 
 		// 1. Markdown 流式追加期间 <pre> / <div data-testid="md-table-wrap"> 节点身份保持不变，零卸载重建
@@ -359,6 +406,87 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 		}, null, { timeout: 5000 });
 		assert.equal(reqCounts["/api/system?probe=1"], 1, "AboutTab 挂载仅触发 1 次 /api/system?probe=1 探测");
 		assert.equal(await dockerBtn.isDisabled(), false, "探测到 Docker 可用后按钮解除禁用");
+
+		// 9. 发送队列非阻塞插话回归：首条在途时不阻塞继续输入发送、FIFO 严格串行、不串引用、失败安全边界与双击防重
+		const composer = page.locator(".pa-composer textarea");
+		const sendBtn = page.locator('.pa-composer button[aria-label="发送"]');
+		await composer.scrollIntoViewIfNeeded();
+
+		holdIncomingPost = true;
+		await page.evaluate(() => {
+			(window as any).__setReplyDraft("a:a1:c1", { messageId: "m1", authorId: "a1", authorName: "一号", authorRole: "assistant", excerpt: "答", hasText: true, attachments: [] });
+		});
+		await composer.fill("慢慢数");
+		await composer.press("Enter");
+		await waitUntil(() => heldPosts.length === 1, "第 1 条 POST 到达服务端并挂起");
+		assert.equal(postedMessages[0].text, "慢慢数");
+		assert.equal(postedMessages[0].replyToId, "m1", "第 1 条应携带引用 m1");
+		assert.equal(await page.evaluate(() => (window as any).__getReplyDraft("a:a1:c1")), null, "发后立即清空引用避免第 2 条串用");
+
+		await composer.fill("改成数到5");
+		assert.equal(await sendBtn.isDisabled(), false, "第 1 条在途时不得阻塞第 2 条插话发送");
+		await composer.press("Enter");
+		assert.equal(await composer.inputValue(), "", "第 2 条触发发送后输入框应立即清空");
+		const optTexts = await page.locator(".pa-msg.user").allInnerTexts();
+		assert.ok(optTexts.some((txt) => txt.includes("慢慢数")), "第 1 条乐观消息可见");
+		assert.ok(optTexts.some((txt) => txt.includes("改成数到5")), "第 2 条乐观消息同时立即可见");
+		await page.waitForTimeout(80);
+		assert.equal(postedMessages.length, 1, "第 1 条未落定前，第 2 条不得抢发到服务端");
+
+		heldPosts[0].resolve("ok");
+		await waitUntil(() => heldPosts.length === 2, "第 1 条结束后 FIFO 发送第 2 条");
+		assert.equal(postedMessages[1].text, "改成数到5");
+		assert.equal(postedMessages[1].replyToId, undefined, "第 2 条不得继承第 1 条引用");
+		heldPosts[1].resolve("ok");
+		await page.waitForTimeout(60);
+
+		const beforeDbl = postedMessages.length;
+		await composer.fill("同帧防连击");
+		await page.evaluate(() => {
+			const b = document.querySelector('.pa-composer button[aria-label="发送"]') as HTMLButtonElement;
+			b.click();
+			b.click();
+		});
+		await waitUntil(() => heldPosts.length === 3, "连击后单次发送");
+		await page.waitForTimeout(60);
+		assert.equal(postedMessages.length, beforeDbl + 1, "同 tick 连击同一草稿只发 1 条 POST");
+		heldPosts[2].resolve("ok");
+		await page.waitForTimeout(60);
+
+		await composer.fill("在途失败消息");
+		await composer.press("Enter");
+		await waitUntil(() => heldPosts.length === 4, "失败用例发出");
+		await composer.fill("新打的字不能丢");
+		expectHttp500 = true;
+		heldPosts[3].resolve("fail");
+		await page.locator('[data-testid="send-error"]').waitFor({ timeout: 5000 });
+		assert.equal(await composer.inputValue(), "新打的字不能丢", "失败回滚不得覆盖用户新输入的草稿");
+		const afterFailTexts = await page.locator(".pa-msg.user").allInnerTexts();
+		assert.equal(afterFailTexts.some((txt) => txt.includes("在途失败消息")), false, "失败应撤销自身乐观消息");
+		expectHttp500 = false;
+		await composer.fill("");
+
+		await page.evaluate(() => {
+			(window as any).__setReplyDraft("a:a1:c1", { messageId: "m1", authorId: "a1", authorName: "一号", authorRole: "assistant", excerpt: "答", hasText: true, attachments: [] });
+		});
+		await composer.fill("空草稿还原重发");
+		await composer.press("Enter");
+		await waitUntil(() => heldPosts.length === 5, "重试用例首次发送");
+		assert.equal(await page.locator('[data-testid="send-error"]').count(), 0);
+		const failedClientId = postedMessages[4].clientId;
+		expectHttp500 = true;
+		heldPosts[4].resolve("fail");
+		await page.locator('[data-testid="send-error"]').waitFor({ timeout: 5000 });
+		assert.equal(await composer.inputValue(), "空草稿还原重发", "草稿为空时还原文本");
+		assert.equal(await page.evaluate(() => (window as any).__getReplyDraft("a:a1:c1")?.messageId), "m1", "引用为空时还原失败前引用");
+		expectHttp500 = false;
+		await composer.press("Enter");
+		await waitUntil(() => heldPosts.length === 6, "重试发出");
+		assert.equal(postedMessages[5].clientId, failedClientId, "失败还原重试应复用原 clientId");
+		assert.equal(postedMessages[5].replyToId, "m1", "重试应保留还原的引用");
+		heldPosts[5].resolve("ok");
+		holdIncomingPost = false;
+
 		assert.deepEqual(pageErrors, []);
 	} finally {
 		await browser.close().catch(() => {});

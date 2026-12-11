@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore, type CompositionEvent as ReactCompositionEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { getTargetEpoch } from "./api";
+import { getComposerDraft, setComposerDraft } from "./composerDrafts";
+import { draftSignature, newClientId, type ReplyRef } from "./replies";
+import { clearReplyDraft, getReplyDraft, setReplyDraft } from "./replyDrafts";
+import type { Attachment } from "./types";
 
 /**
  * 输入栏按钮里的文字标签：聊天区窄时只留图标，文字信息改由按钮的 title / aria-label 提供。
@@ -377,4 +382,121 @@ export function useComposerKeys(onSend: () => void, ownKeyDown?: (e: ReactKeyboa
 		[shortcut],
 	);
 	return { shortcut, hint: sendHint(shortcut), keyshortcuts: sendKeyshortcuts(shortcut), handlers };
+}
+
+export interface SerialSendQueue {
+	enqueue(run: () => Promise<void>): Promise<void>;
+}
+
+/** 严格 FIFO 串行请求链：空闲时同步启动首条，在途期间排队等待前一条落定后再启动下一条。 */
+export function createSerialSendQueue(): SerialSendQueue {
+	let tail: Promise<void> | null = null;
+	return {
+		enqueue(run) {
+			const exec = () => {
+				try { return Promise.resolve(run()); }
+				catch (e) { return Promise.reject(e); }
+			};
+			const p = tail ? tail.then(exec, exec) : exec();
+			const settled = p.then(
+				() => { if (tail === settled) tail = null; },
+				() => { if (tail === settled) tail = null; },
+			);
+			tail = settled;
+			return p;
+		},
+	};
+}
+
+export interface QueuedSendDraft<Extra = undefined> {
+	text: string;
+	files: Attachment[];
+	quote: ReplyRef | null;
+	extra: Extra;
+	clientId: string;
+	sig: string;
+}
+
+/** 单聊 / 群聊输入栏共用的非阻塞 FIFO 发送编排：同步清空草稿与引用、同 tick 防重发、失败仅在当前草稿为空时安全回滚。 */
+export function useQueuedComposerSend<Extra = undefined>({
+	draftKey, replyKey, files, uploading, setFiles, clearFiles, extra, onRestoreExtra, onClearExtra, onSubmit, onError,
+}: {
+	draftKey: string;
+	replyKey: string;
+	files: Attachment[];
+	uploading: number;
+	setFiles: (files: Attachment[]) => void;
+	clearFiles: () => void;
+	extra?: Extra;
+	onRestoreExtra?: (extra: Extra) => void;
+	onClearExtra?: () => void;
+	onSubmit: (draft: QueuedSendDraft<Extra>) => { post: () => Promise<void>; rollbackOptimistic: () => void };
+	onError: (msg: string) => void;
+}) {
+	const clientRef = useRef<{ sig: string; id: string } | null>(null);
+	const queueRef = useRef<SerialSendQueue | null>(null);
+	if (!queueRef.current) queueRef.current = createSerialSendQueue();
+	const scopeRef = useRef(0);
+	const propFiles = useRef(files);
+	const liveFiles = useRef(files);
+	if (propFiles.current !== files) { propFiles.current = files; liveFiles.current = files; }
+	const propExtra = useRef(extra as Extra);
+	const liveExtra = useRef(extra as Extra);
+	if (propExtra.current !== extra) { propExtra.current = extra as Extra; liveExtra.current = extra as Extra; }
+	const uploadingRef = useRef(uploading);
+	uploadingRef.current = uploading;
+
+	useEffect(() => {
+		scopeRef.current++;
+		clientRef.current = null;
+		liveFiles.current = [];
+		clearFiles();
+		return () => { scopeRef.current++; };
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [draftKey, replyKey]);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const onReset = () => { scopeRef.current++; clientRef.current = null; };
+		window.addEventListener("pia-target-reset", onReset);
+		return () => window.removeEventListener("pia-target-reset", onReset);
+	}, []);
+
+	return () => {
+		const latestText = getComposerDraft(draftKey);
+		const latestFiles = liveFiles.current;
+		const latestQuote = getReplyDraft(replyKey);
+		const latestExtra = liveExtra.current;
+		if (uploadingRef.current > 0 || (!latestText.trim() && !latestFiles.length)) return;
+		const sig = draftSignature({ text: latestText, attachmentIds: latestFiles.map((f) => f.fileId), replyToId: latestQuote?.messageId });
+		if (!clientRef.current || clientRef.current.sig !== sig) clientRef.current = { sig, id: newClientId() };
+		const clientId = clientRef.current.id;
+		const sendScope = scopeRef.current;
+		const sendEpoch = getTargetEpoch();
+		clientRef.current = null;
+		const { post, rollbackOptimistic } = onSubmit({ text: latestText, files: latestFiles, quote: latestQuote, extra: latestExtra, clientId, sig });
+		setComposerDraft(draftKey, "");
+		liveFiles.current = [];
+		clearFiles();
+		if (latestQuote) clearReplyDraft(replyKey);
+		liveExtra.current = (Array.isArray(latestExtra) ? [] : undefined) as Extra;
+		onClearExtra?.();
+		onError("");
+		void queueRef.current!.enqueue(async () => {
+			try {
+				await post();
+			} catch (e) {
+				rollbackOptimistic();
+				if (scopeRef.current !== sendScope || getTargetEpoch() !== sendEpoch) return;
+				onError((e as Error).message);
+				if (!getComposerDraft(draftKey) && !liveFiles.current.length) {
+					setComposerDraft(draftKey, latestText);
+					if (latestFiles.length) { liveFiles.current = latestFiles; setFiles(latestFiles); }
+					if (onRestoreExtra) { liveExtra.current = latestExtra; onRestoreExtra(latestExtra); }
+					clientRef.current = { sig, id: clientId };
+				}
+				if (latestQuote && !getReplyDraft(replyKey)) setReplyDraft(replyKey, latestQuote);
+			}
+		});
+	};
 }

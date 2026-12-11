@@ -16,9 +16,9 @@ import { useStore, ROOM_PAGE } from "../store";
 import type { Agent, Message, Room, RoomMember } from "../types";
 import { Activity, BotPart, SideToggle, SystemMsg, UserMsg } from "./Chat";
 import { Avatar, Button, Help, Modal, cx } from "./ui";
-import { useComposerKeys, COMPOSER_LABEL, isImeComposing } from "../composer";
+import { useComposerKeys, useQueuedComposerSend, COMPOSER_LABEL, isImeComposing } from "../composer";
 import { VoiceInput } from "./VoiceInput";
-import { buildReplyRef, optimisticMessage, draftSignature, liveMentions, newClientId, replyDraftKey, resolveRoomReplyTarget, roomSendBody } from "../replies";
+import { buildReplyRef, optimisticMessage, liveMentions, replyDraftKey, resolveRoomReplyTarget, roomSendBody } from "../replies";
 import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { locateRoomMessage, type LocateResult } from "../replies-api";
 import { peerAskDisplay, PeerWrap } from "./RoomPeer";
@@ -277,12 +277,8 @@ function RoomComposer({ onSend, room, running, drag, ref, replyKey, onJump, jump
 	// 草稿按群分桶（与 1:1 输入框同一份草稿 store）：切群不丢字、不串群
 	const text = useComposerDrafts((s) => s.drafts[replyKey] ?? "");
 	const setText = (v: string) => setComposerDraft(replyKey, v);
-	const [sending, setSending] = useState(false);
-	const clientRef = useRef<{ sig: string; id: string } | null>(null);
 	const quote = useReplyDrafts((s) => s.drafts[replyKey] ?? null);
 	const { files, setFiles, pending, uploading, error: upErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => uploadRoom(room.id, f, progress, signal));
-	// 切对话：取消上传中的附件、清掉没发出的（不用 key 重建输入框——外层量的是这个节点的高度，重建后量的还是旧节点，最后一条消息会被输入框盖住）
-	useEffect(() => clear, [replyKey]); // eslint-disable-line react-hooks/exhaustive-deps
 	if (ref && typeof ref === "object") (ref as React.RefObject<{ addFiles: typeof addFiles } | null>).current = { addFiles };
 	const [picked, setPicked] = useState<string[]>([]);
 	const [q, setQ] = useState<{ at: number; query: string } | null>(null);
@@ -340,39 +336,33 @@ function RoomComposer({ onSend, room, running, drag, ref, replyKey, onJump, jump
 			el?.setSelectionRange(pos, pos);
 		});
 	};
-	const send = async () => {
-		if (sending || uploading > 0 || (!text.trim() && !files.length)) return;
-		setSending(true);
-		const sentFiles = files;
-		// 只保留文字里还在的 @（删掉的不算）
-		const mentions = liveMentionIds;
-		const sig = draftSignature({ text, attachmentIds: sentFiles.map((f) => f.fileId), replyToId: quote?.messageId });
-		if (!clientRef.current || clientRef.current.sig !== sig) clientRef.current = { sig, id: newClientId() };
-		const clientId = clientRef.current.id;
-		const payload = roomSendBody(text, mentions, sentFiles.map((f) => f.fileId), quote?.messageId, clientId);
-		const snapshot = { text, picked };
-		onSend();
-		useStore.getState().addOptimisticRoomMessage(room.id, optimisticMessage(clientId, text, files, quote, { agentId: room.managerId ?? "", roomId: room.id }));
-		setText("");
-		setPicked([]);
-		setErr("");
-		clear();
-		try {
-			const res = await api<Message>(`/api/rooms/${room.id}/messages`, { method: "POST", json: payload });
-			useStore.getState().reconcileRoomMessage(room.id, clientId, res);
-			clearReplyDraft(replyKey); // 发送成功才清引用
-			clientRef.current = null;
-		} catch (e) {
-			useStore.getState().removeOptimisticRoomMessage(room.id, clientId);
-			// 网络失败：还原文字 / @，并**保留引用**
-			setText(snapshot.text);
-			setPicked(snapshot.picked);
-			setFiles(sentFiles);
-			setErr((e as Error).message);
-		} finally {
-			setSending(false);
-		}
-	};
+	// 切对话或发后立即清空，严格 FIFO 串行提交以免在途阻塞插话
+	const send = useQueuedComposerSend<string[]>({
+		draftKey: replyKey,
+		replyKey,
+		files,
+		uploading,
+		setFiles,
+		clearFiles: clear,
+		extra: picked,
+		onRestoreExtra: setPicked,
+		onClearExtra: () => setPicked([]),
+		onError: setErr,
+		onSubmit: ({ text: curText, files: curFiles, quote: curQuote, extra: curPicked, clientId }) => {
+			// 只保留文字里还在的 @（删掉的不算）
+			const mentions = liveMentions(curPicked, curText, (id) => members.find((m) => m.agentId === id)?.name);
+			const payload = roomSendBody(curText, mentions, curFiles.map((f) => f.fileId), curQuote?.messageId, clientId);
+			onSend();
+			useStore.getState().addOptimisticRoomMessage(room.id, optimisticMessage(clientId, curText, curFiles, curQuote, { agentId: room.managerId ?? "", roomId: room.id }));
+			return {
+				post: async () => {
+					const res = await api<Message>(`/api/rooms/${room.id}/messages`, { method: "POST", json: payload });
+					useStore.getState().reconcileRoomMessage(room.id, clientId, res);
+				},
+				rollbackOptimistic: () => useStore.getState().removeOptimisticRoomMessage(room.id, clientId),
+			};
+		},
+	});
 	const keys = useComposerKeys(send, (e) => {
 		// @ 候选列表：上下选、Enter / Tab 确认只选人，不发送（必须排在发送判定之前）
 		if (q && !sheet && options.length) {
@@ -456,7 +446,7 @@ function RoomComposer({ onSend, room, running, drag, ref, replyKey, onJump, jump
 				{running && !text.trim() && !files.length ? (
 					<button className="pa-send" onClick={() => api(`/api/rooms/${room.id}/stop`, { method: "POST" })} aria-label="停止" title="停止所有助理" data-testid="room-stop"><Square size={13} fill="currentColor" /></button>
 				) : (
-					<button className="pa-send" disabled={(!text.trim() && !files.length) || uploading > 0 || sending} onClick={send} aria-label="发送" title={keys.hint} aria-keyshortcuts={keys.keyshortcuts} data-testid="room-send"><ArrowUp className="pa-ic" /></button>
+					<button className="pa-send" disabled={(!text.trim() && !files.length) || uploading > 0} onClick={send} aria-label="发送" title={keys.hint} aria-keyshortcuts={keys.keyshortcuts} data-testid="room-send"><ArrowUp className="pa-ic" /></button>
 				)}
 				</div>
 			</div>

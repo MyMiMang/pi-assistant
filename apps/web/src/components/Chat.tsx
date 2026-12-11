@@ -19,13 +19,13 @@ import { Avatar, Button, cx, fmtSize } from "./ui";
 import { ConversationMenu } from "./Conversations";
 import { ChatProjectsButton } from "./ChatProjects";
 import { ChatHistorySearch } from "./ChatHistorySearch";
-import { COMPOSER_LABEL, useComposerKeys } from "../composer";
+import { COMPOSER_LABEL, useComposerKeys, useQueuedComposerSend } from "../composer";
 import { VoiceInput } from "./VoiceInput";
 
 import { computeReactions, group, BotTurn as SharedBotTurn, BotPart as SharedBotPart, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
 import { isOffscreenMsgRow } from "../room-group";
 import { recallActions } from "../recall-api";
-import { agentSendBody, buildReplyRef, optimisticMessage, draftSignature, newClientId, resolveAgentReplyTarget, replyDraftKey, type ReplyRef } from "../replies";
+import { agentSendBody, buildReplyRef, optimisticMessage, resolveAgentReplyTarget, replyDraftKey, type ReplyRef } from "../replies";
 import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { canFork, forkErrorMessage, forkFromMessage, newForkClientId } from "../fork-api";
 import { setComposerDraft, useComposerDrafts } from "../composerDrafts";
@@ -311,17 +311,12 @@ function ThreadSkeleton() {
 
 // ------------------------------------------------------------------ 悬浮输入框：拖拽文件 / 粘贴图片
 function Composer({ onSend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
-	const [sending, setSending] = useState(false);
 	const [sendErr, setSendErr] = useState("");
 	// 草稿按「助理 + 对话」分桶（replyKey 复用回复草稿的键）：切对话 / fork 切换不丢字、不串对话
 	const draftKey = replyKey;
 	const text = useComposerDrafts((s) => s.drafts[draftKey] ?? "");
 	const setText = (v: string) => setComposerDraft(draftKey, v);
-	// 幂等：同一份草稿（文字 + 附件 + 引用）重试复用同一 clientId；草稿一变就换新的，避免重复唤醒
-	const clientRef = useRef<{ sig: string; id: string } | null>(null);
 	const { files, setFiles, pending, uploading, error: upErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => upload(agentId, f, progress, signal));
-	// 切对话：取消上传中的附件、清掉没发出的（不用 key 重建输入框——外层量的是这个节点的高度，重建后量的还是旧节点，最后一条消息会被输入框盖住）
-	useEffect(() => clear, [replyKey]); // eslint-disable-line react-hooks/exhaustive-deps
 	const quote = useReplyDrafts((s) => s.drafts[replyKey] ?? null);
 	const ta = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
@@ -330,37 +325,30 @@ function Composer({ onSend, agentId, name, model, running, drag, ref, replyKey, 
 		el.style.height = "auto";
 		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
 	}, [text]);
-	const cannotSend = sending || uploading > 0 || (!text.trim() && !files.length);
-	const send = async () => {
-		if (cannotSend) return;
-		setSending(true);
-		setSendErr("");
-		// 幂等：同一份草稿（文字 + 附件 + 引用）重试复用同一 clientId，避免重复唤醒；草稿一变就换新的
-		const sig = draftSignature({ text, attachmentIds: files.map((f) => f.fileId), replyToId: quote?.messageId });
-		if (!clientRef.current || clientRef.current.sig !== sig) clientRef.current = { sig, id: newClientId() };
-		const state = useStore.getState(), clientId = clientRef.current.id;
-		const convId = state.convs[agentId]?.current ?? state.msgState[agentId]?.conv ?? state.agents.find((a) => a.id === agentId)?.conversation_id ?? null;
-		const body = agentSendBody(text, files.map((f) => f.fileId), convId, quote?.messageId, clientId);
-		const snapshot = { text, files };
-		onSend();
-		useStore.getState().addOptimisticAgentMessage(agentId, convId, optimisticMessage(clientId, text, files, quote, { agentId, convId }));
-		setText("");
-		clear();
-		try {
-			const res = await api<Message>(`/api/agents/${agentId}/messages`, { method: "POST", json: body });
-			useStore.getState().reconcileAgentMessage(agentId, clientId, res);
-			clearReplyDraft(replyKey); // 发送成功才清引用
-			clientRef.current = null; // 下次是一份新草稿
-		} catch (e) {
-			useStore.getState().removeOptimisticAgentMessage(agentId, clientId);
-			// 网络失败：还原文字 / 附件，且**保留引用**
-			setText(snapshot.text);
-			setFiles(snapshot.files);
-			setSendErr((e as Error).message);
-		} finally {
-			setSending(false);
-		}
-	};
+	const cannotSend = uploading > 0 || (!text.trim() && !files.length);
+	const send = useQueuedComposerSend({
+		draftKey,
+		replyKey,
+		files,
+		uploading,
+		setFiles,
+		clearFiles: clear,
+		onError: setSendErr,
+		onSubmit: ({ text: curText, files: curFiles, quote: curQuote, clientId }) => {
+			const state = useStore.getState();
+			const convId = state.convs[agentId]?.current ?? state.msgState[agentId]?.conv ?? state.agents.find((a) => a.id === agentId)?.conversation_id ?? null;
+			const body = agentSendBody(curText, curFiles.map((f) => f.fileId), convId, curQuote?.messageId, clientId);
+			onSend();
+			state.addOptimisticAgentMessage(agentId, convId, optimisticMessage(clientId, curText, curFiles, curQuote, { agentId, convId }));
+			return {
+				post: async () => {
+					const res = await api<Message>(`/api/agents/${agentId}/messages`, { method: "POST", json: body });
+					useStore.getState().reconcileAgentMessage(agentId, clientId, res);
+				},
+				rollbackOptimistic: () => useStore.getState().removeOptimisticAgentMessage(agentId, clientId),
+			};
+		},
+	});
 	// 按键统一走 composer.ts 的判定（发送快捷键偏好 + 输入法防误发）；这里只补页面自己的 Esc。
 	const keys = useComposerKeys(send, (e) => {
 		if (e.key === "Escape" && quote) {
