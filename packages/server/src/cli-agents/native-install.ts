@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { appNodeNpmPaths, npmBinPath } from "../app-node-npm.ts";
 import { fetchWithProgress, registerDownload, trackDownload, watchDir } from "../downloads.ts";
 import { NATIVE_ACP_AGENTS, type NativeAcpDefinition } from "@pi-assistant/shared";
@@ -41,6 +41,57 @@ export async function runPrivateNpm(request: NpmRequest): Promise<string> {
 		child.on("error", reject);
 		child.on("close", (code) => code === 0 ? resolve(output) : reject(new Error(errors.trim() || `npm 退出码 ${code}`)));
 	});
+}
+
+let hostLibc: string | null | undefined;
+function getHostLibc(): string | null {
+ if (hostLibc === undefined) hostLibc = process.platform === "linux"
+  ? ((process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime ? "glibc" : "musl")
+  : null;
+ return hostLibc;
+}
+
+/** Inspect only platform-qualified direct optional dependencies; never execute package code. */
+export function inspectPlatformOptionalDeps(dir: string, packageName: string, env: { platform?: NodeJS.Platform; arch?: string; libc?: string | null } = {}): { missing: string[]; presentPaths: string[] } {
+ const empty = { missing: [] as string[], presentPaths: [] as string[] };
+ let lock;
+ try {
+  const file = join(dir, "package-lock.json");
+  if (!lstatSync(file).isFile()) return { ...empty, missing: ["package-lock.json"] };
+  lock = JSON.parse(readFileSync(file, "utf8"));
+ } catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? empty : { ...empty, missing: ["package-lock.json"] }; }
+ const platform = env.platform ?? process.platform, arch = env.arch ?? process.arch;
+ const libc = env.libc !== undefined ? env.libc : platform === "linux" ? getHostLibc() : null;
+ const matches = (list: unknown, value: string) => {
+  if (!Array.isArray(list)) return true;
+  if (list.includes("!" + value)) return false;
+  const positive = list.filter(x => typeof x === "string" && !x.startsWith("!"));
+  return !positive.length || positive.includes("any") || positive.includes(value);
+ };
+ const groups = new Map<string, { name: string; key: string }[]>();
+ for (const name of Object.keys(lock?.packages?.["node_modules/" + packageName]?.optionalDependencies ?? {})) {
+  const key = lock.packages["node_modules/" + name] ? "node_modules/" + name : "node_modules/" + packageName + "/node_modules/" + name;
+  const meta = lock.packages[key];
+  if (!meta || !(Array.isArray(meta.os) || Array.isArray(meta.cpu)) || !matches(meta.os, platform) || !matches(meta.cpu, arch) || (platform === "linux" && libc && !matches(meta.libc, libc))) continue;
+  const group = name.replace(/-(?:musl|gnu|glibc)$/, "");
+  groups.set(group, [...(groups.get(group) ?? []), { name, key }]);
+ }
+ for (const entries of groups.values()) {
+  let found = false;
+  for (const { key } of entries) {
+   try {
+    const parts = [...key.split("/"), "package.json"];
+    if (parts.some(p => !p || p === "." || p === ".." || p.includes("\\"))) continue;
+    let path = dir;
+    if (lstatSync(path).isSymbolicLink()) continue;
+    for (const part of parts) { path = join(path, part); if (lstatSync(path).isSymbolicLink()) throw Error("symlink"); }
+    const st = lstatSync(path);
+    if (st.isFile() && st.size > 0) { empty.presentPaths.push(path); found = true; }
+   } catch { /* Missing or unsafe dependency is not installed. */ }
+  }
+  if (!found) empty.missing.push(entries.map(e => e.name).join(" / "));
+ }
+ return empty;
 }
 
 export class NativeInstaller {
@@ -93,6 +144,13 @@ export class NativeInstaller {
   const value = this.readInstalled(id), root = join(this.options.dataDir, "cli-agents", id);
   const paths = [join(this.options.dataDir, "cli-agents"), root, join(root, "current.json")];
   if (value) paths.push(join(root, value.version), join(root, value.version, ".pia-installed.json"), value.command, ...value.args.filter(a => a.startsWith(root)));
+  if (value && this.release(id).source !== "binary") {
+   const dir = join(root, value.version);
+   paths.push(join(dir, "package-lock.json"));
+   for (const file of inspectPlatformOptionalDeps(dir, this.release(id).packageName).presentPaths) {
+    for (let path = file; path !== dir; path = dirname(path)) paths.push(path);
+   }
+  }
   this.installedCache.set(id, { value, paths, signature: this.installSignature(paths), until: Date.now() + 1000 });
   return value ? structuredClone(value) : null;
  }
@@ -106,12 +164,27 @@ export class NativeInstaller {
 			if (release.version !== current.version || release.packageName !== this.release(id).packageName) return null;
 			if (release.source !== this.release(id).source) return null;
 			const dir = join(root, current.version);
+			if (release.source !== "binary" && inspectPlatformOptionalDeps(dir, release.packageName).missing.length) return null;
 			const entry = release.source === "binary" ? undefined : npmBinPath(dir, release.packageName, release.bin);
 			if (id === "antigravity" && release.source === "binary") validateAntigravityAsset(release);
 			const launch = release.source === "binary" ? binaryLaunch(dir, release) : npmLaunch(entry!, release.executable);
 			return { version: release.version, ...launch, integrity: release.integrity, verified: release.verified };
 		} catch { return null; }
 	}
+ installIssue(id: NativeAcpId): string | undefined {
+  try {
+   const root = join(this.options.dataDir, "cli-agents", id);
+   if (lstatSync(root).isSymbolicLink() || lstatSync(join(this.options.dataDir, "cli-agents")).isSymbolicLink()) return;
+   const current = JSON.parse(readFileSync(join(root, "current.json"), "utf8"));
+   if (!versionOk(current.version)) return;
+   const dir = join(root, current.version);
+   if (!lstatSync(dir).isDirectory() || lstatSync(dir).isSymbolicLink()) return;
+   const release = JSON.parse(readFileSync(join(dir, ".pia-installed.json"), "utf8")) as NativeRelease;
+   if (release.source === "binary" || release.source !== this.release(id).source || release.packageName !== this.release(id).packageName || release.version !== current.version) return;
+   const { missing } = inspectPlatformOptionalDeps(dir, release.packageName);
+   if (missing.length) return `v${release.version} 安装不完整（缺少当前平台组件：${missing.join("、")}），请点击「安装」重新安装`;
+  } catch { /* Read-only diagnosis must not create directories or throw. */ }
+ }
 	/** 两种来源共用版本身份校验、原子 current 切换和失败保旧。 */
 	private activate(id: NativeAcpId, release: NativeRelease, staging: string, target: string, signal: AbortSignal): NativeInstallation {
 		signal.throwIfAborted();
@@ -124,7 +197,16 @@ export class NativeInstaller {
 				if (binaryAssetIdentity(binaryAsset(marker)) !== binaryAssetIdentity(binaryAsset(release)) || marker.executable !== release.executable) throw new Error("同版本目录已有不同启动清单");
 				binaryLaunch(target, marker);
 			}
-			else npmLaunch(npmBinPath(target, release.packageName, release.bin), release.executable);
+			else {
+    let complete = false;
+    try { npmLaunch(npmBinPath(target, release.packageName, release.bin), release.executable); complete = !inspectPlatformOptionalDeps(target, release.packageName).missing.length; } catch { /* Repair matching but incomplete installation. */ }
+    if (!complete) {
+     const broken = join(this.root(id), ".broken-" + randomUUID());
+     renameSync(target, broken);
+     try { renameSync(staging, target); } catch (e) { renameSync(broken, target); throw e; }
+     try { rmSync(broken, { recursive: true, force: true }); } catch { /* Windows may briefly retain handles; the repaired target is valid. */ }
+    }
+   }
 		}
 		signal.throwIfAborted();
 		const pointer = join(this.root(id), `.current-${randomUUID()}.json`);
@@ -215,11 +297,13 @@ export class NativeInstaller {
 					if (integrity !== release.integrity) throw new Error("npm 包完整性校验失败");
 					writeFileSync(join(staging, "package.json"), '{"private":true}');
 					progress.detail("安装私有依赖");
-					await request(["install", "--no-audit", "--no-fund", "--omit=dev", "--prefix", staging, archive]);
+					await request(["install", "--no-audit", "--no-fund", "--omit=dev", "--fetch-retries=5", "--fetch-timeout=600000", "--prefix", staging, archive]);
 					controller.signal.throwIfAborted();
 					npmLaunch(npmBinPath(staging, release.packageName, release.bin), release.executable);
 					const pkg = JSON.parse(readFileSync(join(staging, "node_modules", release.packageName, "package.json"), "utf8"));
 					if (pkg.version !== release.version) throw new Error("安装版本与请求版本不符");
+     const { missing } = inspectPlatformOptionalDeps(staging, release.packageName);
+     if (missing.length) throw new Error(`安装不完整：缺少当前平台组件（${missing.join("、")}），可能是网络中断导致，已保留原版本，请重试。`);
 					writeFileSync(join(staging, ".pia-installed.json"), JSON.stringify({ ...release, verified: false }));
 					return this.activate(id, release, staging, target, controller.signal);
 				});

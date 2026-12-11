@@ -52,12 +52,12 @@ export function nativeService(tool: NativeAcpId) {
    cache = { command, value }; return value;
   },
   requireLogin: true,
-  extra: () => ({ platformSupported: supported(), authType: cache?.value.authType ?? definition.auth,
-   version: nativeInstaller.installed(tool)?.version, verified: nativeInstaller.installed(tool)?.verified,
-   latestVersion: latest?.version, updateAvailable: !!latest && latest.version !== nativeInstaller.installed(tool)?.version,
+  extra: () => { const installed = nativeInstaller.installed(tool); const issue = !operation && !installed ? nativeInstaller.installIssue(tool) : undefined; return ({ platformSupported: supported(), authType: cache?.value.authType ?? definition.auth,
+   version: installed?.version, verified: installed?.verified,
+   latestVersion: latest?.version, updateAvailable: !!latest && latest.version !== installed?.version,
    updateBlocked: latest?.updateBlocked,
-   untestedVersion: !!nativeInstaller.installed(tool) && nativeInstaller.installed(tool)?.version !== release.version,
-   operation, ...(actionError ? { error: actionError } : {}) }),
+   untestedVersion: !!installed && installed?.version !== release.version,
+   operation, ...((actionError ?? issue) ? { error: actionError ?? issue } : {}) }); },
   actions: {
    login: () => start("login"), install: () => start("install"), update: () => start("update"),
    "check-update": async () => { if (operation) throw new Error("请等当前操作完成"); latest = await nativeInstaller.checkUpdate(tool); return { ok: true }; },

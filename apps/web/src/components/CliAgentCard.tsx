@@ -115,6 +115,27 @@ const KINDS = {
 } as Record<CliKind, CardCopy>;
 type StatusReport = (kind: CliKind, info: CliInfo) => void;
 
+const ACTIONABLE_CLI_ERROR_RE = /官方登录命令未完成|安装不完整|缺少.*组件|运行\s*.*\s*失败|检测登录状态失败|proxy|egress|network|timeout|代理|网络|隔离出口/i;
+const BENIGN_NOT_LOGGED_IN_RE = /(?:^(?:请先登录|尚未登录|需要登录|未登录|旧版登录已停用)(?:$|[\s，,。！!：:])|\b(?:not (?:logged|signed) in|authentication required|login required)\b)/i;
+const SELF_DESCRIBED_INSTALL_ERR_RE = /^(?:v\d|安装|运行)/;
+
+/** 仅在「已装但未登录」且报错仅为纯登录提示时隐藏，真实动作/安装/网络故障一律展示。 */
+export function shouldShowCliError(info: CliInfo | null | undefined, acpRequired: boolean): boolean {
+	const msg = info?.error?.trim();
+	if (!msg || !info) return false;
+	if (!info.installed || info.loggedIn || info.loginUnverified || acpRequired) return true;
+	if (ACTIONABLE_CLI_ERROR_RE.test(msg)) return true;
+	return !BENIGN_NOT_LOGGED_IN_RE.test(msg);
+}
+
+/** 规范化错误文案：未装场景若已带版本号或动作主语（如 `v0.177.1 ...`、`安装...`、`运行...`），不再重复拼 `安装失败：`。 */
+export function formatCliErrorText(info: CliInfo, isAgy: boolean): string {
+	const msg = isAgy ? sanitizeAntigravityText(info.error) : (info.error ?? "").trim();
+	if (info.installed) return msg || "检测异常，请稍后重试。";
+	if (!msg) return "安装失败：请重试安装";
+	return SELF_DESCRIBED_INSTALL_ERR_RE.test(msg) ? msg : `安装失败：${msg}`;
+}
+
 export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onChanged?: () => void; onStatus?: StatusReport }) {
 	const k = KINDS[kind];
 	const [info, setInfo] = useState<CliInfo | null>(null);
@@ -418,12 +439,10 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 			{err && info && <div role="alert" className="break-words text-xs text-red-500">{err}</div>}
 			{kind === "claude-code" && <ClaudeEgressSection disabled={busy || !!info?.operation} onChanged={() => void check(false)} />}
 			{kind === "claude-code" && <ClaudeCustomModels onChanged={onChanged} />}
-			{/* 装好但没登录时检测报的「需要登录」不显示：「未登录」标签已经说明了；只显示安装失败、acp_required 升级提示、网络/代理异常与真正的检测异常 */}
-			{info?.error && (!info.installed || info.loggedIn || info.loginUnverified || acpRequired || (isAgy && /proxy|egress|network|timeout|代理|网络|隔离出口/i.test(info.error))) && (
+			{/* 装好但没登录时仅隐藏纯「需要登录」提示；真实登录/运行/安装/网络失败一律展示 */}
+			{info && shouldShowCliError(info, acpRequired) && (
 				<div className="break-all text-[11px] text-red-500" role="alert" data-testid={`${kind}-error`}>
-					{info.installed
-						? (isAgy ? (sanitizeAntigravityText(info.error) || "检测异常，请稍后重试。") : info.error)
-						: `安装失败：${isAgy ? (sanitizeAntigravityText(info.error) || "请重试安装") : info.error}`}
+					{formatCliErrorText(info, isAgy)}
 				</div>
 			)}
 		</div>

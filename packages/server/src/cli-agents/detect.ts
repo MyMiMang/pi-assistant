@@ -44,6 +44,13 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs:
 	});
 }
 
+function versionFailure(command: string, cliName: string, ver: Ran) {
+ const match = /Missing optional dependency\s+([@\w./-]+)/i.exec(ver.stderr);
+ const pkg = match?.[1]?.replace(/\.+$/, "");
+ return { installed: false, command, loggedIn: false, error: pkg
+  ? `运行 ${cliName} 失败：缺少平台运行组件（${pkg}），请重新安装`
+  : `运行 ${cliName} 失败（退出码 ${ver.code}），安装可能不完整，请重新安装` };
+}
 export interface DetectOptions {
 	/** 指定 claude 路径（默认自己找） */
 	command?: string;
@@ -73,6 +80,7 @@ export async function detectClaude(opts: DetectOptions = {}): Promise<ClaudeStat
 	const timeout = opts.timeoutMs ?? 15_000;
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], env, timeout);
 	if (ver.failed) return { installed: false, command, loggedIn: false, error: `运行 claude 失败：${ver.failed}` };
+ if (ver.code !== 0) return versionFailure(command, "claude", ver);
 	const version = /\d+\.\d+\.\d+\S*/.exec(ver.stdout)?.[0];
 	const st = await run(command, [...(opts.commandArgs ?? []), "auth", "status"], env, timeout);
 	if (st.failed) return { installed: true, command, version, loggedIn: false, error: `检测登录状态失败：${st.failed}` };
@@ -107,6 +115,7 @@ export async function detectCodex(opts: DetectOptions = {}): Promise<CodexStatus
 	const timeout = opts.timeoutMs ?? 15_000;
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], env, timeout);
 	if (ver.failed) return { installed: false, command, loggedIn: false, error: `运行 codex 失败：${ver.failed}` };
+ if (ver.code !== 0) return versionFailure(command, "codex", ver);
 	const version = /\d+\.\d+\.\d+\S*/.exec(ver.stdout)?.[0];
 	const st = await run(command, [...(opts.commandArgs ?? []), "login", "status"], env, timeout);
 	if (st.failed) return { installed: true, command, version, loggedIn: false, error: `检测登录状态失败：${st.failed}` };
@@ -140,6 +149,7 @@ export async function detectAgy(opts: DetectOptions = {}): Promise<AgyStatus> {
 	const env = buildAgyEnv({ dataDir: opts.dataDir, homeOverride: opts.homeOverride, baseEnv: opts.baseEnv, command, extra: opts.extraEnv });
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], env, opts.timeoutMs ?? 15_000, opts.signal);
 	if (ver.failed) return { installed: false, command, loggedIn: false, error: `运行 agy 失败：${ver.failed}` };
+ if (ver.code !== 0) return versionFailure(command, "agy", ver);
 	const version = /\d+\.\d+\.\d+\S*/.exec(ver.stdout)?.[0];
 	try {
 		const families = await listAgyModels(command, opts);
@@ -183,6 +193,7 @@ export async function detectOpencode(opts: OpencodeDetectOptions): Promise<Openc
 	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 OpenCode：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。" };
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], buildOpencodeEnv({ baseEnv: opts.baseEnv, command, dataDir: opts.dataDir, extra: opts.extraEnv }), opts.timeoutMs ?? 15_000);
 	if (ver.failed) return { installed: false, command, loggedIn: false, error: `运行 opencode 失败：${ver.failed}` };
+ if (ver.code !== 0) return versionFailure(command, "opencode", ver);
 	const version = /\d+\.\d+\.\d+\S*/.exec(ver.stdout)?.[0];
 	const auth = opencodeAuthPath(buildOpencodeEnv({ baseEnv: opts.baseEnv, dataDir: opts.dataDir }), null);
 	return { installed: true, command, version, loggedIn: !!auth && existsSync(auth) };

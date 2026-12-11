@@ -31,9 +31,9 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
  let exclusiveRevision: number | undefined;
  let error: string | undefined;
  let latest: NativeRelease | undefined;
- function updateAvailable() {
+ function updateAvailable(current = nativeInstaller.installed(id)) {
   if (!latest || latest.updateBlocked) return false;
-  const installed = nativeInstaller.installed(id)?.version;
+  const installed = current?.version;
   return !installed || (id === "antigravity" ? (compareAgyVersions(latest.version, installed) ?? 0) > 0 : latest.version !== installed);
  }
  function start(kind: typeof operation) {
@@ -87,7 +87,7 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
  }
  return {
   busyRevision: () => exclusiveRevision !== undefined && agyAccountGate.readExclusiveRevision() === exclusiveRevision ? exclusiveRevision : undefined,
-  extra: () => ({ ...(nativeInstaller.installed(id)?.version ? { version: nativeInstaller.installed(id)!.version } : {}), ...(operation ? { operation } : {}), ...(error ? { error } : {}), latestVersion: latest?.version, updateBlocked: latest?.updateBlocked, updateAvailable: updateAvailable(), untestedVersion: !!nativeInstaller.installed(id) && nativeInstaller.installed(id)?.version !== releaseFor(id === "claude-code" ? "@anthropic-ai/claude-code" : id === "codex" ? "@openai/codex" : id === "antigravity" ? "antigravity-cli" : "opencode-ai").version }),
+  extra: () => { const installed = nativeInstaller.installed(id); const issue = !operation && !installed ? nativeInstaller.installIssue(id) : undefined; return ({ ...(installed?.version ? { version: installed!.version } : {}), ...(operation ? { operation } : {}), ...((error ?? issue) ? { error: error ?? issue } : {}), latestVersion: latest?.version, updateBlocked: latest?.updateBlocked, updateAvailable: updateAvailable(installed), untestedVersion: !!installed && installed?.version !== releaseFor(id === "claude-code" ? "@anthropic-ai/claude-code" : id === "codex" ? "@openai/codex" : id === "antigravity" ? "antigravity-cli" : "opencode-ai").version }); },
   actions: {
    install: () => start("install"), login: () => start("login"), update: () => start("update"),
    "check-update": async () => { if (operation || (id === "antigravity" && agyOfficialLogin.peek?.()?.operation === "login")) throw new Error("请等当前操作完成"); latest = undefined; latest = await nativeInstaller.checkUpdate(id); return { ok: true }; },
