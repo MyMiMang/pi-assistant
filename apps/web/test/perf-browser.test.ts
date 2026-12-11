@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { test } from "node:test";
 import { buildFrontendTestBundle, findChromeExecutable } from "./browser-test-harness";
 
@@ -16,6 +16,7 @@ import { JumpToLatest } from "./components/JumpToLatest";
 import { useComposerInset } from "./components/MessageReply";
 import { useBrowserView } from "./browser-view";
 import { AboutTab } from "./components/Settings";
+import { CustomChannelDetail } from "./components/CustomChannelDetail";
 import { getComposerDraft } from "./composerDrafts";
 import { setReplyDraft, getReplyDraft } from "./replyDrafts";
 import { useStore } from "./store";
@@ -82,6 +83,7 @@ function App() {
 	const [showJumpProbe, setShowJumpProbe] = useState(false);
 	const [browserOn, setBrowserOn] = useState(false);
 	const [aboutOn, setAboutOn] = useState(false);
+	const [channelOn, setChannelOn] = useState(false);
 
 	(window as any).__setMd = (t: string, s: boolean) => { setMdText(t); setMdStreaming(s); };
 	(window as any).__mountApp = () => setShowChat(true);
@@ -89,6 +91,7 @@ function App() {
 	(window as any).__showJumpProbe = () => setShowJumpProbe(true);
 	(window as any).__startBrowser = () => setBrowserOn(true);
 	(window as any).__startAbout = () => setAboutOn(true);
+	(window as any).__startChannel = () => setChannelOn(true);
 
 	return (
 		<div>
@@ -107,7 +110,28 @@ function App() {
 			{showJumpProbe && <JumpAndInsetProbe />}
 			{browserOn && <BrowserViewProbe />}
 			{aboutOn && <div data-testid="about-host"><AboutTab /></div>}
+			{channelOn && <ChannelProbe />}
 		</div>
+	);
+}
+
+function ChannelProbe() {
+	const [models, setModels] = useState<Array<{ id: string }>>([]);
+	const reloadsRef = useRef<Array<() => void>>([]);
+	const meta = { id: "relay1", name: "中转渠道", api: "openai-completions", baseUrl: "https://relay.example/v1", headerNames: [], noKey: false, configured: true, models };
+	(window as any).__setRelayModels = (next: Array<{ id: string }>) => setModels(next);
+	(window as any).__resolveReload = (idx: number) => reloadsRef.current[idx]?.();
+	(window as any).__reloadCount = () => reloadsRef.current.length;
+	return (
+		<CustomChannelDetail
+			provider={{ id: "relay1", name: "中转渠道", kind: "custom", configured: true, protocols: ["openai-completions"], models: [] }}
+			meta={meta as any}
+			apis={[{ id: "openai-completions", label: "OpenAI" }]}
+			classifierProtocols={[]}
+			images={null}
+			onReload={() => new Promise<void>((resolve) => { reloadsRef.current.push(resolve); })}
+			onDelete={async () => {}}
+		/>
 	);
 }
 
@@ -139,33 +163,33 @@ function BrowserViewProbe() {
 createRoot(document.getElementById("app")!).render(<App />);
 `;
 
-test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请求去重与静置零轮询、JumpToLatest 短路与 BrowserView 布尔化", async (t) => {
+let bundlePromise: Promise<{ jsCode: string; cssCode: string }> | null = null;
+const getBundle = () => (bundlePromise ??= buildFrontendTestBundle(HARNESS, [
+	"components/Markdown.tsx", "components/Chat.tsx", "components/Sidebar.tsx", "components/SidePanel.tsx", "components/ChatMessages.tsx", "components/Settings.tsx", "components/CustomChannelDetail.tsx", "components/ChannelAddModels.tsx",
+]));
+
+const waitUntil = async (fn: () => boolean, msg: string) => {
+	const deadline = Date.now() + 3000;
+	while (!fn()) {
+		if (Date.now() > deadline) throw new Error(`Timeout waiting for: ${msg}`);
+		await new Promise((r) => setTimeout(r, 15));
+	}
+};
+
+type ApiHandler = (req: IncomingMessage, res: ServerResponse, path: string, url: string, sendJson: (v: unknown) => void) => Promise<void> | void;
+
+async function withHarnessPage(
+	t: { skip: (msg?: string) => void },
+	onApi: ApiHandler,
+	run: (ctx: { page: import("playwright-core").Page; pageErrors: string[]; setExpectHttp500: (v: boolean) => void }) => Promise<void>,
+) {
 	const { chromium } = await import("playwright-core");
 	const executablePath = findChromeExecutable(chromium.executablePath());
 	if (!executablePath) return void t.skip("未检测到本地 Chrome 可执行文件");
-
-	const { jsCode, cssCode } = await buildFrontendTestBundle(HARNESS, [
-		"components/Markdown.tsx", "components/Chat.tsx", "components/Sidebar.tsx", "components/SidePanel.tsx", "components/ChatMessages.tsx", "components/Settings.tsx",
-	]);
-
-	const reqCounts: Record<string, number> = {};
-	let subagentMode: "done" | "running" = "done";
-	let holdIncomingPost = false;
-	let expectHttp500 = false;
-	let seqId = 100;
-	const postedMessages: Array<{ text?: string; clientId?: string; replyToId?: string }> = [];
-	const heldPosts: Array<{ resolve: (mode: "ok" | "fail") => void }> = [];
-	const waitUntil = async (fn: () => boolean, msg: string) => {
-		const deadline = Date.now() + 3000;
-		while (!fn()) {
-			if (Date.now() > deadline) throw new Error(`Timeout waiting for: ${msg}`);
-			await new Promise((r) => setTimeout(r, 15));
-		}
-	};
+	const { jsCode, cssCode } = await getBundle();
 	const server = createServer(async (req, res) => {
-		const url = (req.url ?? "/").split("?")[0] + (req.url?.includes("?") ? `?${req.url.split("?")[1]}` : "");
-		const path = (req.url ?? "/").split("?")[0];
-		reqCounts[url] = (reqCounts[url] ?? 0) + 1;
+		const url = req.url ?? "/";
+		const path = url.split("?")[0];
 		if (path === "/") {
 			res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 			return void res.end(`<!doctype html><html><head><meta charset="utf-8"><style>${cssCode}</style></head><body><div id="app"></div><script type="module" src="/app.js"></script></body></html>`);
@@ -178,62 +202,14 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 			res.writeHead(200, { "content-type": "application/json" });
 			res.end(JSON.stringify(v));
 		};
-		if (path === "/api/system") {
-			return sendJson({
-				serverId: "srv1", deviceId: "dev1", local: true, onboarded: true, modelReady: true, modelSetupDone: true,
-				pi: { compatible: true, message: "ok" }, app: { version: "0.1.0", launcher: "source" }, credentialBackend: "file", workspaceRoot: "/tmp",
-				tunnel: { enabled: false, state: "off" },
-				sandbox: { mode: "workspace", preference: "workspace", dockerAvailable: url.includes("probe=1") },
-			});
-		}
-		if (path === "/api/host-control") return sendJson({ settings: { enabled: false, agents: "all", apps: [], workspaceFiles: true, tiers: {}, defaultTier: "bounded" }, tiers: {}, status: { enabled: false, tiers: {}, paused: false, daemon: { state: "idle", detail: "" }, platform: "darwin", installed: true, version: "1" }, manifest: "", manifestHash: "h" });
-		if (path === "/api/subagents") return sendJson([{ id: "sa1", agent_id: "a1", conversation_id: "c1", task: "old", status: subagentMode, model_provider: "mock", model_id: "m", model_reason: "", thinking: null, last_activity_at: 1, error_reason: null, result_summary: null }]);
-		if (path === "/api/conversations/c1/projects") return sendJson({ projects: [] });
-		if (path === "/api/models/providers") return sendJson([{ id: "mock", name: "Mock", configured: true, modelCount: 1 }]);
-		if (path === "/api/models") return sendJson([{ provider: "mock", id: "m1", name: "M1", reasoning: false, thinking: ["off"] }]);
-		if (path === "/api/models/picks") return sendJson({ picks: {} });
-		if (path === "/api/agents/a1/conversations") return sendJson({ current: "c1", items: [{ id: "c1", title: "对话", updated_at: 1 }] });
-		if (req.method === "POST" && path === "/api/agents/a1/messages") {
-			let raw = "";
-			for await (const chunk of req) raw += chunk;
-			const body = JSON.parse(raw || "{}") as { text?: string; clientId?: string; replyToId?: string };
-			postedMessages.push(body);
-			let mode: "ok" | "fail" = "ok";
-			if (holdIncomingPost) mode = await new Promise<"ok" | "fail">((resolve) => heldPosts.push({ resolve }));
-			if (mode === "fail") {
-				res.writeHead(500, { "content-type": "application/json" });
-				return void res.end(JSON.stringify({ error: "模拟断网失败" }));
-			}
-			return sendJson({
-				id: `u-srv-${++seqId}`,
-				clientId: body.clientId,
-				agent_id: "a1",
-				conversation_id: "c1",
-				role: "user",
-				content: body.text ?? "",
-				meta: {},
-				replyToId: body.replyToId ?? null,
-				reply: body.replyToId ? { messageId: body.replyToId, author: { id: "a1", name: "一号", role: "assistant" }, source: { kind: "conversation", id: "c1" }, excerpt: "答", attachments: [], truncated: false, edited: false, createdAt: seqId } : null,
-				status: "done",
-				created_at: seqId,
-				updated_at: seqId,
-			});
-		}
-		if (path === "/api/agents/a1/messages") return sendJson([]);
-		if (path === "/api/agents/a1/delegations") return sendJson({ delegations: [] });
-		if (path === "/api/proactive/inbox") return sendJson({ items: [], count: 0, defaultLevel: "low" });
-		if (path.endsWith("/context")) return sendJson({ tokens: 100, contextWindow: 1000, ratio: 0.1, source: "none" });
-		if (path === "/api/agent-folders") return sendJson([]);
-		if (path === "/api/remote-peers") return sendJson({ peers: [] });
-		if (path === "/api/agents/a1/browser/ticket") return sendJson({ ticket: "tk1" });
-		if (path.endsWith("/read")) return sendJson({ ok: true });
-		sendJson([]);
+		await onApi(req, res, path, url, sendJson);
+		if (!res.writableEnded) sendJson([]);
 	});
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	const port = (server.address() as { port: number }).port;
 	const browser = await chromium.launch({ executablePath, headless: true });
-
+	let expectHttp500 = false;
 	try {
 		const page = await browser.newPage({ viewport: { width: 1024, height: 800 } });
 		const pageErrors: string[] = [];
@@ -244,6 +220,66 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 			pageErrors.push(m.text());
 		});
 		await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
+		await run({ page, pageErrors, setExpectHttp500: (v) => { expectHttp500 = v; } });
+	} finally {
+		await browser.close().catch(() => {});
+		server.close();
+	}
+}
+
+test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请求去重与静置零轮询、JumpToLatest 短路与 BrowserView 布尔化", async (t) => {
+	const reqCounts: Record<string, number> = {};
+	let subagentMode: "done" | "running" = "done";
+	let holdIncomingPost = false;
+	let seqId = 100;
+	const postedMessages: Array<{ text?: string; clientId?: string; replyToId?: string }> = [];
+	const heldPosts: Array<{ resolve: (mode: "ok" | "fail") => void }> = [];
+	await withHarnessPage(
+		t,
+		async (req, res, path, url, sendJson) => {
+			reqCounts[url] = (reqCounts[url] ?? 0) + 1;
+			if (path === "/api/system") {
+				return sendJson({
+					serverId: "srv1", deviceId: "dev1", local: true, onboarded: true, modelReady: true, modelSetupDone: true,
+					pi: { compatible: true, message: "ok" }, app: { version: "0.1.0", launcher: "source" }, credentialBackend: "file", workspaceRoot: "/tmp",
+					tunnel: { enabled: false, state: "off" },
+					sandbox: { mode: "workspace", preference: "workspace", dockerAvailable: url.includes("probe=1") },
+				});
+			}
+			if (path === "/api/host-control") return sendJson({ settings: { enabled: false, agents: "all", apps: [], workspaceFiles: true, tiers: {}, defaultTier: "bounded" }, tiers: {}, status: { enabled: false, tiers: {}, paused: false, daemon: { state: "idle", detail: "" }, platform: "darwin", installed: true, version: "1" }, manifest: "", manifestHash: "h" });
+			if (path === "/api/subagents") return sendJson([{ id: "sa1", agent_id: "a1", conversation_id: "c1", task: "old", status: subagentMode, model_provider: "mock", model_id: "m", model_reason: "", thinking: null, last_activity_at: 1, error_reason: null, result_summary: null }]);
+			if (path === "/api/conversations/c1/projects") return sendJson({ projects: [] });
+			if (path === "/api/models/providers") return sendJson([{ id: "mock", name: "Mock", configured: true, modelCount: 1 }]);
+			if (path === "/api/models") return sendJson([{ provider: "mock", id: "m1", name: "M1", reasoning: false, thinking: ["off"] }]);
+			if (path === "/api/models/picks") return sendJson({ picks: {} });
+			if (path === "/api/agents/a1/conversations") return sendJson({ current: "c1", items: [{ id: "c1", title: "对话", updated_at: 1 }] });
+			if (req.method === "POST" && path === "/api/agents/a1/messages") {
+				let raw = "";
+				for await (const chunk of req) raw += chunk;
+				const body = JSON.parse(raw || "{}") as { text?: string; clientId?: string; replyToId?: string };
+				postedMessages.push(body);
+				let mode: "ok" | "fail" = "ok";
+				if (holdIncomingPost) mode = await new Promise<"ok" | "fail">((resolve) => heldPosts.push({ resolve }));
+				if (mode === "fail") {
+					res.writeHead(500, { "content-type": "application/json" });
+					return void res.end(JSON.stringify({ error: "模拟断网失败" }));
+				}
+				return sendJson({
+					id: `u-srv-${++seqId}`, clientId: body.clientId, agent_id: "a1", conversation_id: "c1", role: "user", content: body.text ?? "", meta: {}, replyToId: body.replyToId ?? null,
+					reply: body.replyToId ? { messageId: body.replyToId, author: { id: "a1", name: "一号", role: "assistant" }, source: { kind: "conversation", id: "c1" }, excerpt: "答", attachments: [], truncated: false, edited: false, createdAt: seqId } : null,
+					status: "done", created_at: seqId, updated_at: seqId,
+				});
+			}
+			if (path === "/api/agents/a1/messages") return sendJson([]);
+			if (path === "/api/agents/a1/delegations") return sendJson({ delegations: [] });
+			if (path === "/api/proactive/inbox") return sendJson({ items: [], count: 0, defaultLevel: "low" });
+			if (path.endsWith("/context")) return sendJson({ tokens: 100, contextWindow: 1000, ratio: 0.1, source: "none" });
+			if (path === "/api/agent-folders") return sendJson([]);
+			if (path === "/api/remote-peers") return sendJson({ peers: [] });
+			if (path === "/api/agents/a1/browser/ticket") return sendJson({ ticket: "tk1" });
+			if (path.endsWith("/read")) return sendJson({ ok: true });
+		},
+		async ({ page, pageErrors, setExpectHttp500 }) => {
 
 		// 1. Markdown 流式追加期间 <pre> / <div data-testid="md-table-wrap"> 节点身份保持不变，零卸载重建
 		await page.evaluate(() => {
@@ -457,13 +493,13 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 		await composer.press("Enter");
 		await waitUntil(() => heldPosts.length === 4, "失败用例发出");
 		await composer.fill("新打的字不能丢");
-		expectHttp500 = true;
+		setExpectHttp500(true);
 		heldPosts[3].resolve("fail");
 		await page.locator('[data-testid="send-error"]').waitFor({ timeout: 5000 });
 		assert.equal(await composer.inputValue(), "新打的字不能丢", "失败回滚不得覆盖用户新输入的草稿");
 		const afterFailTexts = await page.locator(".pa-msg.user").allInnerTexts();
 		assert.equal(afterFailTexts.some((txt) => txt.includes("在途失败消息")), false, "失败应撤销自身乐观消息");
-		expectHttp500 = false;
+		setExpectHttp500(false);
 		await composer.fill("");
 
 		await page.evaluate(() => {
@@ -474,12 +510,12 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 		await waitUntil(() => heldPosts.length === 5, "重试用例首次发送");
 		assert.equal(await page.locator('[data-testid="send-error"]').count(), 0);
 		const failedClientId = postedMessages[4].clientId;
-		expectHttp500 = true;
+		setExpectHttp500(true);
 		heldPosts[4].resolve("fail");
 		await page.locator('[data-testid="send-error"]').waitFor({ timeout: 5000 });
 		assert.equal(await composer.inputValue(), "空草稿还原重发", "草稿为空时还原文本");
 		assert.equal(await page.evaluate(() => (window as any).__getReplyDraft("a:a1:c1")?.messageId), "m1", "引用为空时还原失败前引用");
-		expectHttp500 = false;
+		setExpectHttp500(false);
 		await composer.press("Enter");
 		await waitUntil(() => heldPosts.length === 6, "重试发出");
 		assert.equal(postedMessages[5].clientId, failedClientId, "失败还原重试应复用原 clientId");
@@ -488,8 +524,59 @@ test("真实无头 Chromium：Markdown 挂载零重建、selector 隔离、请�
 		holdIncomingPost = false;
 
 		assert.deepEqual(pageErrors, []);
-	} finally {
-		await browser.close().catch(() => {});
-		server.close();
-	}
+	});
+});
+
+test("真实无头 Chromium：连续两次添加模型不被首轮未落定 onReload 误关或阻塞保存", async (t) => {
+	const putBodies: Array<{ models?: Array<{ id: string }> }> = [];
+	await withHarnessPage(
+		t,
+		async (req, _res, path, _url, sendJson) => {
+			if (path === "/api/models/custom/fetch-models") return sendJson({ models: [] });
+			if (path === "/api/models/custom/relay1/add-preview") return sendJson({});
+			if (req.method === "PUT" && path === "/api/models/custom/relay1") {
+				let raw = "";
+				for await (const chunk of req) raw += chunk;
+				putBodies.push(JSON.parse(raw || "{}"));
+				return sendJson({ ok: true });
+			}
+		},
+		async ({ page, pageErrors }) => {
+			await page.evaluate(() => (window as any).__startChannel());
+			await page.getByTestId("relay-detail").waitFor();
+
+			await page.getByTestId("relay-add-open").click();
+			await page.getByTestId("relay-add-manual").click();
+			await page.getByTestId("relay-add-input").fill("m-a");
+			await page.getByTestId("relay-add-save").click();
+			await waitUntil(() => putBodies.length === 1, "第 1 次 PUT 到达");
+			assert.deepEqual(putBodies[0].models?.map((m) => m.id), ["m-a"]);
+			await page.waitForFunction(() => (window as any).__reloadCount() === 1, null, { timeout: 3000 });
+			await page.evaluate(() => (window as any).__setRelayModels([{ id: "m-a" }]));
+			await page.locator('[data-testid="service-model"][data-model="m-a"]').waitFor();
+
+			await page.getByTestId("relay-add-open").click();
+			await page.getByTestId("relay-add-manual").click();
+			assert.equal(await page.getByTestId("relay-add-input").inputValue(), "", "第 2 次打开应挂载空输入新面板");
+			await page.getByTestId("relay-add-input").fill("m-b");
+
+			await page.evaluate(() => (window as any).__resolveReload(0));
+			await page.waitForTimeout(80);
+			assert.equal(await page.getByTestId("relay-add-panel").count(), 1, "首轮延迟 onReload 结束不得误关闭当前面板");
+			assert.equal(await page.getByTestId("relay-add-input").inputValue(), "m-b", "新面板输入保持完整");
+			assert.equal(await page.getByTestId("relay-add-save").isDisabled(), false, "新面板保存按钮不得被上一轮 saving 禁用");
+
+			await page.getByTestId("relay-add-save").click();
+			await waitUntil(() => putBodies.length === 2, "第 2 次 PUT 到达");
+			assert.deepEqual(putBodies[1].models?.map((m) => m.id), ["m-a", "m-b"], "第 2 次 PUT 应保留 m-a 并追加 m-b");
+			await page.waitForFunction(() => (window as any).__reloadCount() === 2, null, { timeout: 3000 });
+			await page.evaluate(() => {
+				(window as any).__setRelayModels([{ id: "m-a" }, { id: "m-b" }]);
+				(window as any).__resolveReload(1);
+			});
+			await page.getByTestId("relay-add-panel").waitFor({ state: "detached", timeout: 3000 });
+			await page.locator('[data-testid="service-model"][data-model="m-b"]').waitFor();
+			assert.deepEqual(pageErrors, []);
+		},
+	);
 });

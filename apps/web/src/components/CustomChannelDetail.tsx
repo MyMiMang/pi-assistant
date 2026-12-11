@@ -6,7 +6,7 @@
  */
 import { THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { Activity, Brain, Check, CheckCircle2, Eye, Loader2, Plus, RotateCcw, Search, Settings2, SlidersHorizontal, Trash2, X, XCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { THINKING_LABEL } from "../thinking-slider";
 import type { CustomModel, CustomModelPatchItem, CustomProviderMeta, RegistryProvider } from "../types";
@@ -41,7 +41,8 @@ export function CustomChannelDetail({
 	const [q, setQ] = useState("");
 	const [selected, setSelected] = useState<string[]>([]);
 	const [openPanel, setOpenPanel] = useState<{ id: string; kind: "thinking" | "limits" } | null>(null);
-	const [addOpen, setAddOpen] = useState(false);
+	const addSeq = useRef(0);
+	const [addSession, setAddSession] = useState<number | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [err, setErr] = useState("");
 	const [tests, setTests] = useState<Record<string, RowTest>>({});
@@ -52,7 +53,7 @@ export function CustomChannelDetail({
 		setQ("");
 		setSelected([]);
 		setOpenPanel(null);
-		setAddOpen(false);
+		setAddSession(null);
 		setErr("");
 		setTests({});
 		setHeadTest(null);
@@ -187,7 +188,7 @@ export function CustomChannelDetail({
 					className="ml-auto"
 					onClick={() => {
 						setTab("models");
-						setAddOpen(true);
+						setAddSession(++addSeq.current);
 					}}
 					data-testid="relay-add-open"
 				>
@@ -206,7 +207,15 @@ export function CustomChannelDetail({
 					</div>
 				</div>
 
-				{addOpen && <AddModelsModal open meta={meta} onClose={() => setAddOpen(false)} onAdded={onReload} />}
+				{addSession !== null && (
+					<AddModelsModal
+						key={addSession}
+						open
+						meta={meta}
+						onClose={() => setAddSession((cur) => (cur === addSession ? null : cur))}
+						onAdded={onReload}
+					/>
+				)}
 
 					{/* 多选批量操作条 */}
 					{selected.length > 0 && (
