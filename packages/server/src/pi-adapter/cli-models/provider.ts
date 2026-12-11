@@ -99,7 +99,7 @@ export const isCliQuotaError = (message?: string): boolean => !!message?.include
 export function describeCliError(style: CliErrorStyle, text: string): string {
 	const raw = text.trim() || "（没有错误内容）";
 	if (style.notLoggedIn.test(raw)) return style.loginHint ? `${style.label} 未登录，${style.loginHint}。原文：${raw}` : `本机 ${style.label} 未登录，请在终端运行 ${style.loginCommand}。原文：${raw}`;
-	if (style.authFailed?.test(raw)) return `${style.label} 认证失败，请在终端运行 ${style.loginCommand} 重新登录。原文：${raw}`;
+	if (style.authFailed?.test(raw)) return `${style.label} 认证失败，${style.loginHint ?? `请在终端运行 ${style.loginCommand} 重新登录`}。原文：${raw}`;
 	if (QUOTA.test(raw)) return `${style.label} 的${CLI_QUOTA_HINT}（服务方返回额度不足），可以换个模型，或等额度恢复后再试。原文：${raw}`;
 	return `${style.label} 出错：${raw}`;
 }

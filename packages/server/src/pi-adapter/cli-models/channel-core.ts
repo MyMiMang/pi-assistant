@@ -25,6 +25,8 @@ export type CliInput = string | ClaudeBlock[];
 
 /** 一次启动的请求（骨架算好，交给 `backend.launch`） */
 export interface LaunchRequest {
+	contextWindow?: number;
+	protectFreshFallback?: boolean;
 	signal?: AbortSignal;
 	/** Pi 会话键；单次请求（没有工具）没有 */
 	key?: string;
@@ -41,7 +43,7 @@ export interface LaunchRequest {
 	/** native 协商后无法 load 时的新会话完整输入；不用于任意错误重试。 */
 	freshInput: CliInput;
 	/** Validate additional backend framing before a protected request can enter RPC. */
-	checkFramed?: (input: CliInput, value: unknown) => void;
+	checkFramed?: (input: CliInput, value: unknown, force?: boolean) => void;
 	tools: Tool[];
 	/** 启动时冻结的账号档案（与 generation 一起绑定一次启动；launchEnv 用它，不再回读当前） */
 	scope?: string | null;
@@ -90,7 +92,7 @@ export type Step =
 	/** 这一轮正常结束；`sessionId` 用来写对照表 */
 	| { type: "finish"; reason: "stop" | "length"; sessionId?: string; fallbackUsage?: TokenUsage; remainderUsage?: TokenUsage }
 	/** 出错 / 被中止；`resumeFailed`：是「续用的会话找不到」，骨架会改成新开重来一次 */
-	| { type: "fail"; reason: "error" | "aborted"; message: string; resumeFailed?: boolean; fallbackUsage?: TokenUsage; remainderUsage?: TokenUsage };
+	| { type: "fail"; reason: "error" | "aborted"; message: string; cause?: unknown; resumeFailed?: boolean; fallbackUsage?: TokenUsage; remainderUsage?: TokenUsage };
 
 /** 每家要实现的协议适配 */
 export interface CliBackend<L extends CliLive> {
@@ -248,7 +250,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						if (s.resumeFailed && ctx.canRetryFresh && !b.message.content.length) return "retry-fresh";
 						if (s.fallbackUsage) b.useFallbackUsage(s.fallbackUsage);
 						if (s.remainderUsage) b.addUsage(s.remainderUsage);
-						b.fail(s.reason, s.message);
+						b.fail(s.reason, s.message, s.cause);
 						return;
 				}
 			}
@@ -414,7 +416,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 			const projection = project(plan);
 			const base = payloadFor(plan, projection.input);
 			const expectedWire = options?.onPayload ? projectionWire(base) : undefined;
-			const protectProjection = toolPackHandoff || (hasSummary && (plan.mode === "fresh" || backend.checkContinuationComposite));
+			const protectProjection = toolPackHandoff || (hasSummary && plan.mode === "fresh");
 			const originalInput = protectProjection && plan.mode === "fresh" ? JSON.stringify(base.input) : undefined;
 			const payload = applyPayload(base, await options?.onPayload?.(base, model));
 			const unchangedWire = expectedWire === undefined || projectionWire(payload) === expectedWire;
@@ -430,7 +432,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						throw new Error("请求改动了整理后的历史，尚未发送。");
 					if (payload.model !== model.id) throw new Error("请求目标已变化，尚未发送。");
 					check(payload.input, { ...payload, tools });
-					if (backend.checkContinuationComposite) check(fresh, { ...payload, input: fresh, tools });
+					if (backend.checkContinuationComposite && (plan.mode === "fresh" || protectedSend())) check(fresh, { ...payload, input: fresh, tools });
 				}
 				// Once a resume enters the backend it may have been partially accepted even
 				// if it later fails. Keep unchanged hashes, but retry ambiguous sections.
@@ -443,7 +445,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 						memory: before.memory === after.memory ? before.memory : null,
 					} : unknownTurnState);
 				}
-				l = await backend.launch({ ctx: p.launchCtx, signal: options?.signal && intent?.piaModelSelection ? AbortSignal.any([options.signal, intent.piaModelSelection]) : options?.signal ?? intent?.piaModelSelection, key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
+				l = await backend.launch({ contextWindow: model.contextWindow, protectFreshFallback: Boolean(protectedSend()), ctx: p.launchCtx, signal: options?.signal && intent?.piaModelSelection ? AbortSignal.any([options.signal, intent.piaModelSelection]) : options?.signal ?? intent?.piaModelSelection, key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame, force) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (force || protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
 				const msg = e instanceof Error ? e.message : String(e);

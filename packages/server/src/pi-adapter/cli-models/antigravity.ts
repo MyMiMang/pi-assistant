@@ -278,7 +278,7 @@ export function createAntigravityChannel(deps: AntigravityDeps) {
 			models: [],
 			// 家族 + 思考档位 → 官方 ACP 的模型 id（合并形态如 gemini-4-neon-xhigh；拆分形态原样返回家族）
 			resolveModel: (model, effort) => (state.families.length ? resolveAgyModel(state.families, model, effort) : model),
-			notFound: "还没在 Pi 里安装 Antigravity：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
+			notFound: "还没在 Pi 里安装 Antigravity：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 		});
 		const registered = { disposeAll: () => acp.channel.disposeAll() };
 		liveAcpChannels.add(registered);

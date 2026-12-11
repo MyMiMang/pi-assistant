@@ -7,13 +7,16 @@ export interface AcpClock {
 
 export const acpClock: AcpClock = { now: Date.now, setTimeout, clearTimeout };
 
+export const ACP_IDLE_MS = 10 * 60_000;
+export const ACP_TOOL_IDLE_MS = 30 * 60_000;
+
 export class AcpInactivity {
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private last = 0;
 	private running = false;
 
 	constructor(
-		private readonly ms: number,
+		private readonly ms: number | (() => number),
 		private readonly waiting: () => boolean,
 		private readonly cancel: () => void,
 		private readonly clock: AcpClock = acpClock,
@@ -26,7 +29,7 @@ export class AcpInactivity {
 
 	activity(): void {
 		this.last = this.clock.now();
-		if (this.running) this.arm(this.ms);
+		if (this.running) this.arm(this.resolveMs());
 	}
 
 	stop(): void {
@@ -34,6 +37,8 @@ export class AcpInactivity {
 		if (this.timer) this.clock.clearTimeout(this.timer);
 		this.timer = undefined;
 	}
+
+	private resolveMs(): number { return typeof this.ms === "number" ? this.ms : this.ms(); }
 
 	private arm(ms: number): void {
 		if (this.timer) this.clock.clearTimeout(this.timer);
@@ -44,7 +49,7 @@ export class AcpInactivity {
 				this.activity();
 				return;
 			}
-			const left = this.ms - (this.clock.now() - this.last);
+			const left = this.resolveMs() - (this.clock.now() - this.last);
 			if (left > 0) {
 				this.arm(left);
 			} else {

@@ -29,18 +29,18 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 
 | 路径（packages/server/ 下） | 职责 |
 |---|---|
-| `src/cli-agents/acp-inactivity.ts` | 原生轮次十分钟无事件保护；等待审批时不取消，可注入时钟 |
+| `src/cli-agents/acp-inactivity.ts` | 原生轮次无事件保护（无工具 10 分钟、运行中原生工具 30 分钟宽限）；等待审批时不取消，可注入时钟 |
 | `src/cli-agents/native-env.ts` | 受管工具独立 home、白名单环境与 HTTP MCP 定义 |
 | `src/cli-agents/managed-runtime-env.ts` | 全部受管 CLI 共用私有 npm prefix / 空配置 / cache；运行 PATH 按私有 Node、受管命令目录、原始用户 PATH 排序去重，安装 npm 保持精简 PATH；二次白名单保留最终边界 |
 | `src/cli-agents/agy-account-gate.ts` | 受管 agy 进程与账号切换共用的进程内互斥；忙碌状态只读核对独占代际，不获取租约；回滚核对失败后禁止启动 |
 | `e2e/agy-busy-status.mjs` | 真实回环 HTTP、合成登录验证 AGY 忙碌状态查询不探测，成功/失败/取消后恢复检测 |
-| `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 只读额度聚合（User-Agent 自动跟随本机已装/固定 Antigravity 版本，兼容 proto3 零值周期桶与忽略 epoch<=0 占位时间，官方统一 Gemini 分组不重复拆组）、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制；取得 project 后并行查询额度摘要与模型；显式刷新复用 vault 的隔离 CLI 探测 |
-| `src/cli-agents/agy-account-vault.ts` | 官方档案登录控制器、切号及代理门禁内可取消后台校验；旧 RT 写入/切换生产禁用，保留测试兼容路径 |
+| `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 官方只读额度查询（通过官方 `antigravity usage --json` 隔离采集，不读凭据、不调用旧内部接口；固定代理启用时 fail-closed；过滤 1970 占位时间与敏感字段）、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制 |
+| `src/cli-agents/agy-account-vault.ts` | 官方档案登录控制器、原地备注改名、切号及代理门禁内可取消后台校验；旧 RT 写入/切换生产禁用，保留测试兼容路径 |
 | `src/cli-agents/agy-acp-adapter.ts`、`agy-acp-errors.ts`、`agy-acp-session.ts` | ACP 适配、错误分类、会话身份与世代隔离 |
 | `src/cli-agents/agy-acp-candidate.ts`、`agy-acp-profile.ts` | 正式渠道与测试共用 ACP 装配、冻结启动票、独立档案目录及环境隔离；AGY 独有无工具单次整理与输入预算接线 |
-| `src/provider-quota/index.ts` | 统一额度装配；AGY 查询/刷新直接返回官方不支持，不调用旧额度服务，Codex 及被动额度保持原逻辑 |
-| `src/cli-agents/agy-official-profile.ts`、`agy-official-store.ts`、`agy-login-hook.ts` | 官方协议登录判定、非敏感档案元数据与稳定目录、测试无头登录注入 |
-| `src/routes/agy-rt-import.ts`、`src/cli-agents/agy-quota.ts` | 官方登录/档案管理 HTTP 入口，旧 RT 操作 410；官方额度明确不可用，不调用内部接口 |
+| `src/provider-quota/index.ts` | 统一额度装配；AGY 接入官方只读额度查询（未注入时明确降级），Codex 及被动额度保持原逻辑 |
+| `src/cli-agents/agy-official-profile.ts`、`agy-official-store.ts`、`agy-login-hook.ts` | 官方协议登录判定、非敏感档案元数据（含备注名更新）与稳定目录、测试无头登录注入 |
+| `src/routes/agy-rt-import.ts`、`src/cli-agents/agy-quota.ts` | 官方登录、备注改名、档案管理与官方只读额度 HTTP 入口，旧 RT 操作 410 |
 | `src/cli-agents/agy-oauth-identity.ts` | 旧 RT 测试兼容模块：私有凭据读写及身份校验；官方档案生产路径不调用这些凭据操作 |
 | `src/cli-agents/agy-rt-import.ts`、`src/routes/agy-rt-import.ts` | 旧 RT 显式注入测试兼容；生产添加与旧切换固定 410，官方档案管理复用 vault |
 | `src/cli-agents/managed-env.ts` | 四家只借脑子渠道的私有环境，复用 native-env 强制覆盖 HOME / XDG；Antigravity 固定 AGY_CLI_DISABLE_AUTO_UPDATE=true |
@@ -467,9 +467,10 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `ClaudeIsolatedBrowserCard.tsx` | Claude 专属隔离浏览器控制卡（防泄露保护展示、官网/账单快捷打开、关闭窗口与行内确认清空隔离目录） |
 | `CodexAccountImportPanel.tsx` | 内嵌万能 JSON 批量导入区（多选/拖拽文件 + 文本粘贴 + 逐条结果与告警明细） |
 | `CodexAccountsSection.tsx` | OpenAI Codex 直连与 Codex 命令行共用的多账号管理面板（在线加号、切号、冷却、续期与限流自动切号开关） |
-| `AgyAccountsSection.tsx` | Antigravity 官方 Google 登录、档案切换与移除确认；旧 RT 账号只读提示，不提供导入；官方额度不可用提示 |
+| `AgyAccountRow.tsx` | Antigravity 单个账号行（官方档案展示、含当前账号的行内备注改名、隔离代理绑定、只读历史 RT 与单号额度卡片） |
+| `AgyAccountsSection.tsx` | Antigravity 官方 Google 登录、备注改名编排、档案切换与移除确认；旧 RT 账号只读提示，不提供导入；兼容官方额度展示与降级提示 |
 | `CliAgentCard.tsx` | 复用 AgyAccountsSection 平铺账号管理；本机命令行模型卡片（Claude Code / Codex / Antigravity / 原生 ACP 共用；`cliTitle`、`useCliStatuses`、`CLI_KINDS` 供左侧渠道栏分组） |
-| `AgyQuotaPanel.tsx` | Antigravity 额度兼容展示（卡片摘要、账号区与 `useAgyQuota`）；官方不支持时不渲染刷新/百分比，明确显示「官方未提供额度查询」 |
+| `AgyQuotaPanel.tsx` | Antigravity 额度展示与兼容降级（卡片摘要、双周期重置时间与 1970 占位时间过滤、`useAgyQuota`；不支持时明确显示「官方暂未提供额度查询」） |
 | `ProviderQuotaSection.tsx` | 聊天上下文弹窗与 Codex 卡片共用的多渠道额度/限额展示区块（active 实时刷新/折叠，passive 最近对话限额，其他 unsupported 隐藏；AGY 官方不支持时保留明确原因） |
 | `CustomProvider.tsx` | 自定义渠道共用工具：常用服务商兜底预设、`useCustomProviders`、原子批量更新 `patchCustomModels`、`LimitField` 与 `deleteImpact` |
 | `provider-icons.ts` | 自动生成的服务图标（勿手改） |

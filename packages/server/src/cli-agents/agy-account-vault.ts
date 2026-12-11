@@ -1,3 +1,4 @@
+import { renameOfficialProfile, validOfficialProfileLabel } from "./agy-official-store.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, renameSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -10,8 +11,6 @@ import { agyAccountGate } from "./agy-account-gate.ts";
 import { activeAgyRtAccount, agyRtHomeDir, setActiveAgyRtAccount } from "./agy-account-journal.ts";
 import { buildAgyEnv } from "./agy-launch.ts";
 import { listAgyModels } from "./detect.ts";
-import { managedCliHome } from "./managed-env.ts";
-import { AGY_QUOTA_DEFAULT, AgyQuotaFailure } from "./agy-quota.ts";
 import {
 	AGY_SEED_ACCESS_MARKER,
 	agyTokenFilePath,
@@ -201,16 +200,14 @@ export function createAgyAccountVault({
 	let busy = false;
 	let googleLogin: AgyGoogleLoginStatus | null = null;
 	let googleLoginController: AbortController | null = null;
-	let quotaRefreshing = 0;
 	/** 官方档案后台校验世代：新切号推进，旧校验结果一律作废。 */
-	let officialVerifyGen = 0;
-	let officialVerifyController: AbortController | null = null;
-	const defaultHome = () => managedCliHome(dataDir(), "antigravity");
 	const freshAccess = (file: ReturnType<typeof readAgyTokenFile>) => {
 		const value = file?.parsed;
 		return value?.accessToken && value.accessToken !== AGY_SEED_ACCESS_MARKER && value.accessToken !== "expired"
 			&& Date.parse(value.expiry ?? "") > Date.now() + 60_000 ? value.accessToken : null;
 	};
+	let officialVerifyGen = 0;
+	let officialVerifyController: AbortController | null = null;
 	/**
 	 * 秒切后的后台轻量校验：一次 probe 同时完成身份确认与模型刷新——拿到 families 就地更新，不再多跑一次；
 	 * 连切账号时先中止上一次的后台校验，保证最新账号一定被校验、旧结果不污染新状态。
@@ -253,52 +250,20 @@ export function createAgyAccountVault({
 	}
 	return {
 		async quotaTargets() {
-			const s = vault();
-			const keys = s ? load(s).map(row => row.account.subject) : [];
-			if (readAgyTokenFile(defaultHome())) keys.push(AGY_QUOTA_DEFAULT);
-			const active = activeAgyRtAccount()?.subject ?? AGY_QUOTA_DEFAULT;
-			return { keys, activeKey: keys.includes(active) ? active : null };
+			const keys = listOfficialProfiles(dataDir()).map(row => row.profileId);
+			const active = activeAgyRtAccount()?.subject;
+			return { keys, activeKey: active && keys.includes(active) ? active : null };
 		},
-		async quotaToken(key: string, refresh: boolean, signal: AbortSignal): Promise<string | null> {
-			signal.throwIfAborted();
-			const s = vault();
-			const isDefault = key === AGY_QUOTA_DEFAULT;
-			const row = !isDefault && s ? load(s).find(x => x.account.subject === key) : undefined;
-			if (!isDefault && !row) return null;
-			const home = isDefault ? defaultHome() : agyRtHomeDir(dataDir(), key);
-			const before = readAgyTokenFile(home);
-			const access = freshAccess(before);
-			if (access || !refresh) return access;
-			const material = before?.parsed.refreshToken?.trim() || row?.material;
-			if (!material) return null;
-			if (busy || googleLoginController) throw new AgyQuotaFailure("busy");
-			if (!probeCli && !resolveCliCommand()) throw new AgyQuotaFailure("cli_not_installed");
-			quotaRefreshing++;
-			let stageDir: string | undefined;
-			try {
-				stageDir = await makeStage("quota-");
-				if (isDefault && before) writeAgyTokenFileAtomic(agyTokenFilePath(stageDir), before.raw);
-				else writeAgySeedTokenFile(stageDir, material);
-				signal.throwIfAborted();
-				await withEgress({ purpose: "quota", subject: isDefault ? undefined : row?.account.subject ?? key, signal }, ctx => verifyStageCli(stageDir as string, signal, ctx));
-				signal.throwIfAborted();
-				const after = readAgyTokenFile(stageDir);
-				const token = freshAccess(after);
-				if (!after || !token) return null;
-				// Do not overwrite a token rotated by an existing CLI session during the probe.
-				const current = readAgyTokenFile(home);
-				if (current?.raw !== before?.raw) return freshAccess(current);
-				writeAgyTokenFileAtomic(agyTokenFilePath(home), after.raw);
-				const rotated = after.parsed.refreshToken;
-				if (s && row && rotated && rotated !== row.material) save(s, load(s).map(x => x.account.subject === key ? { ...x, material: rotated } : x));
-				return token;
-			} catch (err) {
-				if (err instanceof AgyRtError && err.code === "invalid_account") return null;
-				throw err;
-			} finally {
-				if (stageDir) await rm(stageDir, { recursive: true, force: true }).catch(() => {});
-				quotaRefreshing--;
+		rename(subject: unknown, label: unknown) {
+			if (typeof subject !== "string" || !subject.trim() || subject.length > 128 || !validOfficialProfileLabel(label)) throw new AgyRtError("invalid_input");
+			const next = renameOfficialProfile(dataDir(), subject, label);
+			if (!next) throw new AgyRtError("invalid_account");
+			const active = activeAgyRtAccount();
+			if (active?.subject === subject) {
+				setActiveAgyRtAccount({ ...active, email: next.label });
+				bus.emit({ type: "settings.changed" });
 			}
+			return { ok: true as const, subject: next.profileId, label: next.label, email: next.label };
 		},
 		async status() {
 			// 官方档案只存非敏感元数据：可用性不看旧 RT 的加密库，旧记录读不到就展示为空。
@@ -308,7 +273,7 @@ export function createAgyAccountVault({
 			const hasGoogleLogin = (!!loginCli || !!resolveCliCommand()) && hasCli;
 			const current = activeAgyRtAccount();
 			// 忙态只读：不触发任何探测/刷新，只报告当前占用方，供前端禁用入口。
-			const busyNow = !!googleLoginController || busy || quotaRefreshing;
+			const busyNow = !!googleLoginController || busy;
 			return {
 				available: true,
 				canAdd: hasCli,
@@ -316,7 +281,7 @@ export function createAgyAccountVault({
 				canGoogleLogin: hasGoogleLogin,
 				googleLogin,
 				busy: busyNow,
-				operation: googleLoginController ? ("login" as const) : quotaRefreshing ? ("quota" as const) : busy ? ("switch" as const) : null,
+				operation: googleLoginController ? ("login" as const) : busy ? ("switch" as const) : null,
 				statusPending: googleLogin?.state === "running" || busyNow,
 				current,
 				// 官方档案：只暴露非敏感元数据；旧 RT 记录只读展示且一律禁用。
@@ -339,7 +304,7 @@ export function createAgyAccountVault({
 			const requestedProxy = typeof input?.proxyId === "string" && input.proxyId.trim() ? input.proxyId.trim() : null;
 			if (requestedProxy && requestedProxy.length > 128) throw new AgyRtError("invalid_input");
 			if ((!loginCli && !resolveCliCommand()) || (!probeCli && !resolveCliCommand())) throw new AgyRtError("import_unavailable");
-			if (busy || googleLoginController || quotaRefreshing || externalBusy?.()) throw new AgyRtError("occupied");
+			if (busy || googleLoginController || externalBusy?.()) throw new AgyRtError("occupied");
 			const controller = new AbortController();
 			googleLoginController = controller;
 			googleLogin = { state: "running" };
@@ -414,7 +379,7 @@ export function createAgyAccountVault({
 			// 官方档案动作走元数据，不需要旧 RT 的加密库；旧 add/switch 需要。
 			const s = vault();
 			if (op !== "switch-google" && !s) throw new AgyRtError("import_unavailable");
-			if (busy || googleLoginController || quotaRefreshing || externalBusy?.()) throw new AgyRtError("occupied");
+			if (busy || googleLoginController || externalBusy?.()) throw new AgyRtError("occupied");
 			const officialTarget = (() => {
 				const subject = (input as Record<string, unknown> | null)?.subject;
 				if (typeof subject !== "string") return null;
@@ -473,8 +438,9 @@ export function createAgyAccountVault({
 					await withEgress({ purpose: "cli", subject: target.profileId, signal }, async () => {});
 					// 先停旧常驻进程与旧隔离窗口，再发布新 current，避免串号。
 					await onActiveAccountChanged?.();
-					setActiveAgyRtAccount({ subject: target.profileId, email: target.label, source: "google", state: "ready" } as AgyAccount);
-					saveOfficialProfile(dataDir(), { ...target, lastUsedAt: Date.now() });
+					const latest = listOfficialProfiles(dataDir()).find(p => p.profileId === target.profileId) ?? target;
+					setActiveAgyRtAccount({ subject: target.profileId, email: latest.label, source: "google", state: "ready" } as AgyAccount);
+					saveOfficialProfile(dataDir(), { ...latest, lastUsedAt: Date.now() });
 					onQuotaTargetChanged?.(target.profileId);
 					notifyChanged = true;
 					refreshAfterRelease = true;
@@ -509,7 +475,7 @@ export function createAgyAccountVault({
 							finally { if (officialVerifyController === controller) officialVerifyController = null; }
 						})();
 					}, 0);
-					return { ok: true, email: target.label, subject: target.profileId, refreshing: true };
+					return { ok: true, email: latest.label, subject: target.profileId, refreshing: true };
 				}
 
 				if (!probeCli && !resolveCliCommand()) throw new AgyRtError("import_unavailable");

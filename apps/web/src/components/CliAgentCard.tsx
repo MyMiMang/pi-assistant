@@ -88,9 +88,9 @@ const BRAIN_CARDS: Record<BrainKind, CardCopy> = {
 		command: "agy",
 		login: "agy",
 		tone: "bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300",
-		summary: "用 Antigravity 当模型，工具由 Pi 助理执行；通过官方 Google 登录使用，Pi 单独保存配置、档案和对话历史。",
+		summary: "通过官方 Antigravity（ACP）使用模型与工具，同时可使用 Pi 助理工具；官方 Google 登录与多账号档案均保存在 Pi 私有目录中。",
 		models: "模型：Antigravity · 以 agy 自己的列表为准（Gemini 在部分地区不可用）",
-		help: <>只当「大脑」用：Antigravity 自带的工具都会被关掉，工具全部由 Pi 助理执行并走审批。安装时从 Google 下载专有软件，不随 App 分发；由你手动更新。<br />启动比较慢（每个对话首次约半分钟），看不到思考过程；你在它干活时插的话，会等它用完下一个工具后才看到。<br />Gemini 模型在部分地区不可用，可选 Claude 或 GPT-OSS。配置和会话在 Pi 专用 HOME 下；由官方 Antigravity 程序完成 Google 登录（不再支持网页输入 RT 令牌）。<br />用量只显示 token 数，不显示钱。</>,
+		help: <>通过官方 Antigravity 程序（ACP）连接：支持显示思考过程，可在助理工作文件夹内使用官方自带工具与 Pi 工具（权限仍按助理档位审批）；你在它干活时插的话，会等当前步骤或下一个工具边界送达。<br />安装时从 Google 下载专有软件，不随 App 分发，由你手动更新；Gemini 模型在部分地区不可用，可选 Claude 或其他可用模型。<br />账号档案、配置和对话历史均存放在 Pi 专用目录，支持多账号备注与切换，不动你电脑上单独打开的 Antigravity；额度通过官方命令只读查询，用量只显示 token 数，不显示钱。</>,
 	},
 	"opencode-cli": {
 		title: "OpenCode",
@@ -357,7 +357,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 								<span className="break-all">
 									{acpRequired
 										? `已保存官方档案：${agyProfileDisplay}`
-										: info.authMode === "official-cli" ? "官方登录已就绪（official-cli）" : "当前已登录"}
+										: info.authMode === "official-cli" ? "官方登录已就绪" : "当前已登录"}
 									{!acpRequired && agyProfileDisplay ? ` · 当前官方档案：${agyProfileDisplay}` : ""}
 								</span>
 							)}

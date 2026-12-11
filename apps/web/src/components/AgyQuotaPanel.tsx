@@ -12,7 +12,7 @@ import { Button, cx } from "./ui";
 
 export const AGY_ACCOUNTS_URL = "/api/agy-rt-import";
 export const AGY_DEFAULT_QUOTA_KEY = "__default__";
-export const OFFICIAL_QUOTA_UNSUPPORTED_TEXT = "官方暂未提供额度（官方未提供额度查询）";
+export const OFFICIAL_QUOTA_UNSUPPORTED_TEXT = "官方暂未提供额度查询";
 
 export function isOfficialUnsupportedReason(reason?: string | null): boolean {
 	return reason === "official_unsupported" || reason === "official-unsupported";
@@ -65,11 +65,12 @@ function pad2(n: number) {
 	return String(n).padStart(2, "0");
 }
 
-/** 将 ISO 重置时间格式化为「今天 HH:mm 重置」「明天 HH:mm 重置」或「M月D日 HH:mm 重置」。 */
+/** 将 ISO 重置时间格式化为「今天 HH:mm 重置」「明天 HH:mm 重置」或「M月D日 HH:mm 重置」（过滤 1970 占位时间戳）。 */
 export function formatQuotaResetTime(iso?: string | null, now = new Date()): string {
 	if (!iso) return "";
 	const d = new Date(iso);
-	if (Number.isNaN(d.getTime())) return "";
+	const ms = d.getTime();
+	if (Number.isNaN(ms) || ms <= 86_400_000) return "";
 	const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 	const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 	if (sameDay(d, now)) return `今天 ${hm} 重置`;
@@ -265,29 +266,38 @@ export function useAgyQuota(enabled: boolean, refreshTick = 0): AgyQuotaControll
 	);
 }
 
-function QuotaGroupsList({ groups, compact }: { groups: AgyQuotaGroup[]; compact?: boolean }) {
+export function QuotaGroupsList({ groups, compact }: { groups: AgyQuotaGroup[]; compact?: boolean }) {
 	if (!groups.length) return <div className="text-[11px] text-mut2">暂无模型分组额度数据</div>;
 	return (
 		<div className={cx("space-y-2", compact && "space-y-1.5")}>
 			{groups.map((g) => {
 				const pct = toQuotaPercent(g.remainingFraction);
-				const reset = formatQuotaResetTime(g.resetTime);
+				const bucketItems = sortAgyBuckets(g.buckets).map((b) => ({
+					bucket: b,
+					pct: toQuotaPercent(b.remainingFraction),
+					reset: formatQuotaResetTime(b.resetTime),
+				}));
+				const anyBucketReset = bucketItems.some((item) => Boolean(item.reset));
+				const groupReset = formatQuotaResetTime(g.resetTime);
+				const showGroupReset = Boolean(groupReset) && !anyBucketReset;
 				return (
 					<div key={g.id} className="space-y-1">
 						<div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11.5px]">
 							<span className="font-medium text-fg">{g.label}</span>
 							<div className="flex items-baseline gap-2 tabular-nums">
 								<span className="font-medium text-fg">{pct}%</span>
-								{reset && <span className="text-[11px] text-mut2">{reset}</span>}
+								{showGroupReset && <span className="text-[11px] text-mut2">{groupReset}</span>}
 							</div>
 						</div>
 						<div className="h-[3px] w-full overflow-hidden rounded-full bg-hover" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`${g.label} 剩余 ${pct}%`}>
 							<div className="h-full rounded-full transition-[width] duration-200" data-quota-bar="" style={{ width: `${pct}%`, backgroundColor: quotaBarColor(pct) }} />
 						</div>
-						{g.buckets.length > 0 && (
-							<div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10.5px] text-mut2 tabular-nums">
-								{sortAgyBuckets(g.buckets).map((b) => (
-									<span key={b.id}>{b.label} {toQuotaPercent(b.remainingFraction)}%{b.disabled ? "（已停用）" : ""}</span>
+						{bucketItems.length > 0 && (
+							<div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] text-mut2 tabular-nums">
+								{bucketItems.map(({ bucket: b, pct: bucketPct, reset: bucketReset }) => (
+									<span key={b.id} className="break-words">
+										{b.label} {bucketPct}%{b.disabled ? "（已停用）" : ""}{bucketReset ? ` · ${bucketReset}` : ""}
+									</span>
 								))}
 							</div>
 						)}

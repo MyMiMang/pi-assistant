@@ -23,10 +23,20 @@ export function mountAgyRtImport(app: Hono<Env>, backend?: AgyRtBackend, account
 	const validPost = (c: import("hono").Context<Env>) => c.req.header("origin") === new URL(c.req.url).origin && /^application\/json(?:;|$)/i.test(c.req.header("content-type") ?? "");
 	for (const refresh of [false, true]) app.on(refresh ? "POST" : "GET", `${path}/quota${refresh ? "/refresh" : ""}`, guard, bodyLimit({ maxSize: 8192 }), async c => {
 		if (refresh && !validPost(c)) return c.json({ error: "invalid_input" }, 403);
-		// 官方 ACP 没有公开额度接口：显式不可用，内部额度请求已废止，绝不回落内部 HTTP。
 		if (!quota) return c.json({ error: "import_unavailable" }, 503);
-		void quota;
-		return c.json({ available: false, reason: "official_unsupported", buckets: [] });
+		if (!refresh) return c.json(await quota.get(c.req.raw.signal));
+		const body = await c.req.json().catch(() => null);
+		if (!body || typeof body !== "object" || Array.isArray(body)
+			|| (body.subject !== undefined && (typeof body.subject !== "string" || !body.subject.trim() || body.subject.length > 128 || /[\x00-\x1f\x7f]/.test(body.subject)))
+			|| (body.all !== undefined && typeof body.all !== "boolean")) return c.json({ error: "invalid_input" }, 400);
+		return c.json(await quota.refresh({ subject: body.subject?.trim(), all: body.all }, c.req.raw.signal));
+	});
+	app.post(`${path}/rename`, guard, bodyLimit({ maxSize: 8192 }), async c => {
+		if (!validPost(c)) return c.json({ error: "invalid_input" }, 403);
+		if (!accountVault) return c.json({ error: "import_unavailable" }, 503);
+		const body = await c.req.json().catch(() => null);
+		try { return c.json(accountVault.rename(body?.subject, body?.label)); }
+		catch (err) { return c.json({ error: err instanceof AgyRtError ? err.code : "import_failed" }, err instanceof AgyRtError ? 400 : 502); }
 	});
 	/**
 	 * 官方档案时代：`add`（写入旧 RT）与 `switch`（切旧 RT 账号）已废止，固定返回 410。

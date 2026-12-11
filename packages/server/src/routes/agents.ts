@@ -316,8 +316,8 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		const a = getAgent(conv.agent_id);
 		const pick = a ? rt.modelFor(a) : null;
 		const model = pick ? models.getModel(pick.provider, pick.id) : null;
-		const tokens = lastContextTokens(conv.id);
 		const contextWindow = model?.contextWindow ?? null;
+		const tokens = lastContextTokens(conv.id, contextWindow);
 		const percent = contextWindow ? Math.min(100, Math.round((tokens / contextWindow) * 1000) / 10) : null;
 		return c.json({ tokens, contextWindow, percent, model: model ? withProviderName({ provider: model.provider, id: model.id, name: model.name }) : null, session: null });
 	});

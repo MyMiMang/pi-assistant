@@ -129,7 +129,7 @@ const makeQuotas = () => ({
 		windows: [
 			{ id: "gemini-pro", label: "Gemini Pro", remainingFraction: 0.35, resetTime: futureIso(4), current: true },
 			{ id: "gemini-flash", label: "Gemini Flash", remainingFraction: 0.15, resetTime: futureIso(2) },
-			{ id: "claude-gpt-weekly", label: "Claude & GPT · 周额度", remainingFraction: 0.62, resetTime: null },
+			{ id: "claude-gpt-weekly", label: "Claude & GPT · 周额度", remainingFraction: 0.62, resetTime: "1970-01-01T00:00:00Z" },
 			{ id: "claude-gpt-5h", label: "Claude & GPT · 5 小时额度", remainingFraction: 0.85, resetTime: futureIso(3) },
 			{ id: "image-gen", label: "图像生成额度", remainingFraction: 0.62, resetTime: futureIso(12) },
 		],
@@ -144,7 +144,7 @@ const makeQuotas = () => ({
 		windows: [
 			{ id: "gemini-pro", label: "Gemini Pro", remainingFraction: 0.35, resetTime: futureIso(4), current: true },
 			{ id: "gemini-flash", label: "Gemini Flash", remainingFraction: 0.15, resetTime: futureIso(2) },
-			{ id: "claude-gpt-weekly", label: "Claude & GPT · 周额度", remainingFraction: 0.62, resetTime: null },
+			{ id: "claude-gpt-weekly", label: "Claude & GPT · 周额度", remainingFraction: 0.62, resetTime: "1970-01-01T00:00:00Z" },
 			{ id: "claude-gpt-5h", label: "Claude & GPT · 5 小时额度", remainingFraction: 0.85, resetTime: futureIso(3) },
 		],
 	},
@@ -393,8 +393,8 @@ try {
 	assert.equal(await secAgy.getAttribute("data-mode"), "active");
 	assert.equal(await secAgy.getAttribute("data-status"), "unavailable");
 	assert.equal(await secAgy.getAttribute("data-reason"), "official_unsupported");
-	assert.match(await secAgy.innerText(), /官方暂未提供额度/);
-	assert.match(await secAgy.innerText(), /官方未提供额度查询/);
+	assert.match(await secAgy.innerText(), /官方暂未提供额度查询/);
+	assert.doesNotMatch(await secAgy.innerText(), /官方未提供额度查询/);
 	assert.equal(await secAgy.getByTestId("context-quota-refresh").count(), 0);
 	assert.doesNotMatch(await secAgy.innerText(), /0%/);
 	assert.equal(await page.evaluate(() => document.documentElement.dataset.mode), "dark");
@@ -445,6 +445,7 @@ try {
 		await secBoundary5.locator('[data-testid^="context-quota-window-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid"))),
 		["context-quota-window-gemini-pro", "context-quota-window-gemini-flash", "context-quota-window-claude-gpt-5h", "context-quota-window-claude-gpt-weekly"],
 	);
+	assert.doesNotMatch(await secBoundary5.getByTestId("context-quota-window-claude-gpt-weekly").innerText(), /重置|1月1日/);
 	assert.match(await secBoundary5.getByTestId("context-quota-expand").innerText(), /展开其余 1 项/);
 
 	await selectAgent(agents[9]);
@@ -477,7 +478,8 @@ try {
 	await page.getByTestId("cli-nav-antigravity").click();
 	const agyCard = page.getByTestId("antigravity-card");
 	await agyCard.getByTestId("agy-accounts-quota-unsupported").waitFor();
-	assert.match(await agyCard.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方未提供额度查询/);
+	assert.match(await agyCard.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方暂未提供额度查询/);
+	assert.doesNotMatch(await agyCard.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方未提供额度查询/);
 	assert.doesNotMatch(await agyCard.innerText(), /5 小时额度|用 RT 导入账号/);
 	assert.equal(await agyCard.getByTestId("agy-quota-refresh-all").count(), 0);
 

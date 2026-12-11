@@ -41,18 +41,29 @@ if (typeof globalThis.window === "undefined") {
 }
 
 const { buildFrontendTestBundle, findChromeExecutable } = await import("./browser-test-harness.ts");
-const { classifyAgyGoogleFailure } = await import("../src/components/AgyAccountsSection.tsx");
-const { isOfficialUnsupportedReason, sanitizeAntigravityText } = await import("../src/components/AgyQuotaPanel.tsx");
+const { AgyAccountsSection, classifyAgyGoogleFailure } = await import("../src/components/AgyAccountsSection.tsx");
+const { OFFICIAL_QUOTA_UNSUPPORTED_TEXT, isOfficialUnsupportedReason, sanitizeAntigravityText } = await import("../src/components/AgyQuotaPanel.tsx");
 const { ProviderQuotaSection, clearProviderQuotaCache, readCachedProviderQuota, writeCachedProviderQuota } = await import("../src/components/ProviderQuotaSection.tsx");
+assert.ok(AgyAccountsSection);
 
 test("静态与纯函数契约：停用 RT 入口、隐私清理、失败分类区分与 official_unsupported 语义统一", () => {
-	for (const rel of ["AgyAccountsSection.tsx", "CliAgentCard.tsx", "AgyQuotaPanel.tsx", "AgyEgressSection.tsx", "ProviderQuotaSection.tsx"]) {
+	for (const rel of ["AgyAccountRow.tsx", "AgyAccountsSection.tsx", "CliAgentCard.tsx", "AgyQuotaPanel.tsx", "AgyEgressSection.tsx", "ProviderQuotaSection.tsx"]) {
 		const src = readFileSync(new URL(`../src/components/${rel}`, import.meta.url), "utf8");
 		assert.ok(src.split("\n").length <= 600, `${rel} 超出 600 行红线`);
 		assert.doesNotMatch(src, /用 RT 导入账号|刷新令牌（RT）|请填写 RT|RT 刷新/);
 	}
+	assert.ok(readFileSync(new URL("./agy-official-login.test.ts", import.meta.url), "utf8").split("\n").length <= 600, "agy-official-login.test.ts 超出 600 行红线");
 	const accountsSrc = readFileSync(new URL("../src/components/AgyAccountsSection.tsx", import.meta.url), "utf8");
+	const rowSrc = readFileSync(new URL("../src/components/AgyAccountRow.tsx", import.meta.url), "utf8");
+	const cardSrc = readFileSync(new URL("../src/components/CliAgentCard.tsx", import.meta.url), "utf8");
 	assert.doesNotMatch(accountsSrc, /agyAccountsApi[^(]*\(["']\/switch["']/);
+	assert.doesNotMatch(rowSrc, /agyAccountsApi[^(]*\(["']\/switch["']/);
+	assert.equal(OFFICIAL_QUOTA_UNSUPPORTED_TEXT, "官方暂未提供额度查询");
+	assert.doesNotMatch(cardSrc, /看不到思考过程|自带工具都会被关掉|每个对话首次约半分钟|官方登录已就绪（official-cli）/);
+	assert.match(cardSrc, /通过官方 Antigravity（ACP）使用模型与工具/);
+	assert.match(cardSrc, /官方登录已就绪/);
+	assert.match(rowSrc, /useImeEnter/);
+	assert.match(rowSrc, /isImeComposing/);
 
 	// 隐私文本清理：清除登录 URL、OAuth 回调参数、RT 与访问令牌，保留中文说明与档案名
 	const dirty = "登录失败 https://accounts.google.com/o/oauth2?code=secret_code&state=s1 rt:legacy_999 1//04longrefreshtokenvalue ya29.longaccesstokenvalue {\"refresh_token\":\"sec\"} 固定代理异常";
@@ -177,36 +188,17 @@ test("真实无头 Chromium：双栏设置入口、契约端点、额度与 Code
 			}
 			createRoot(document.getElementById("app")!).render(React.createElement(App));
 		`,
-		[
-			"components/SettingsShell.tsx",
-			"components/ModelServices.tsx",
-			"components/CliAgentCard.tsx",
-			"components/AgyAccountsSection.tsx",
-			"components/AgyQuotaPanel.tsx",
-			"components/AgyEgressSection.tsx",
-			"components/EgressChannelSection.tsx",
-			"components/IsolatedBrowserCard.tsx",
-			"components/ProviderQuotaSection.tsx",
-			"components/ContextRing.tsx",
-			"components/ModelPicker.tsx",
-			"components/ui.tsx",
-		],
+		["SettingsShell", "ModelServices", "CliAgentCard", "AgyAccountRow", "AgyAccountsSection", "AgyQuotaPanel", "AgyEgressSection", "EgressChannelSection", "IsolatedBrowserCard", "ProviderQuotaSection", "ContextRing", "ModelPicker", "ui"].map((n) => `components/${n}.tsx`),
 	);
 
 	let cliState: Record<string, any> = {
-		installed: true,
-		platformSupported: true,
-		loggedIn: false,
-		registered: true,
-		authMode: "official-cli",
-		needsLogin: true,
+		installed: true, platformSupported: true, loggedIn: false, registered: true, authMode: "official-cli", needsLogin: true,
 		account: { profileId: "prof_work", label: "Work Official" },
 		proxy: { enabled: true, ready: false, reason: "固定代理已启用但无法保证反重力的隔离出口 https://secret-proxy.local/cb?token=ya29.leakproxy" },
-		quota: { available: false, reason: "official-unsupported" },
-		legacy: { rtImport: "deprecated" },
-		version: "2.0.0",
+		quota: { available: false, reason: "official-unsupported" }, legacy: { rtImport: "deprecated" }, version: "2.0.0",
 	};
 	let agyGetMode: "ok" | "disabled" | "502" = "ok";
+	let agyRenameMode: "ok" | "400" | "409" | "503" = "ok";
 	let agyQuotaMode: "official_unsupported" | "import_unavailable" | "ok_then_unsupported" = "official_unsupported";
 	let agyAccountsData = {
 		available: true,
@@ -247,68 +239,33 @@ test("真实无头 Chromium：双栏设置入口、契约端点、额度与 Code
 		};
 
 		if (url.pathname === "/api/models/providers") {
-			return sendJson(200, [
-				{ id: "antigravity", name: "Antigravity", api: "antigravity-cli", configured: true, modelCount: 1 },
-				{ id: "codex", name: "Codex", configured: true, modelCount: 1 },
-			]);
+			return sendJson(200, [{ id: "antigravity", name: "Antigravity", api: "antigravity-cli", configured: true, modelCount: 1 }, { id: "codex", name: "Codex", configured: true, modelCount: 1 }]);
 		}
 		if (url.pathname === "/api/models") {
-			return sendJson(200, [
-				{ provider: "antigravity", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", api: "antigravity-cli", thinking: ["low", "high"] },
-				{ provider: "codex", id: "gpt-5", name: "GPT-5", thinking: ["medium"] },
-			]);
+			return sendJson(200, [{ provider: "antigravity", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", api: "antigravity-cli", thinking: ["low", "high"] }, { provider: "codex", id: "gpt-5", name: "GPT-5", thinking: ["medium"] }]);
 		}
-		if (url.pathname === "/api/models/picks") {
-			return sendJson(200, { picks: {} });
-		}
+		if (url.pathname === "/api/models/picks") return sendJson(200, { picks: {} });
 		if (url.pathname === "/api/models/antigravity/login" && method === "POST") {
 			cliState = { ...cliState, operation: "login" };
-			return sendJson(200, {
-				started: true,
-				mode: "official-cli",
-				loginUrl: "https://accounts.google.com/o/oauth2/auth?code=secret_oauth&state=123",
-				refresh_token: "1//04leak_token_never_render",
-			});
+			return sendJson(200, { started: true, mode: "official-cli", loginUrl: "https://accounts.google.com/o/oauth2/auth?code=secret_oauth&state=123", refresh_token: "1//04leak_token_never_render" });
 		}
-		if (url.pathname === "/api/models/antigravity" || url.pathname === "/api/models/antigravity/recheck") {
-			return sendJson(200, cliState);
-		}
-		if (url.pathname === "/api/models/registry") {
-			return sendJson(200, { providers: [] });
-		}
-		if (url.pathname === "/api/models/custom") {
-			return sendJson(200, { providers: [], apis: [], classifierProtocols: [] });
-		}
-		if (url.pathname === "/api/models/custom/presets") {
-			return sendJson(200, { presets: [] });
-		}
-		if (url.pathname.startsWith("/api/models/")) {
-			return sendJson(200, { installed: url.pathname.includes("codex"), platformSupported: true, loggedIn: false, registered: false });
-		}
-		if (url.pathname === "/api/image-models") {
-			return sendJson(200, { kinds: [], providers: [], models: [], default: null, reusable: [] });
-		}
-		if (url.pathname === "/api/model-strengths") {
-			return sendJson(200, { labels: [], models: [] });
-		}
-		if (url.pathname === "/api/egress") {
-			return sendJson(200, { available: false, proxies: [], bindings: { claude: { enabled: false }, antigravity: { enabled: false, accountProxyIds: {} } }, probes: {}, activeProxyIds: [] });
-		}
-		if (url.pathname.startsWith("/api/conversations/")) {
-			return sendJson(404, {});
-		}
+		if (url.pathname === "/api/models/antigravity" || url.pathname === "/api/models/antigravity/recheck") return sendJson(200, cliState);
+		if (url.pathname === "/api/models/registry") return sendJson(200, { providers: [] });
+		if (url.pathname === "/api/models/custom") return sendJson(200, { providers: [], apis: [], classifierProtocols: [] });
+		if (url.pathname === "/api/models/custom/presets") return sendJson(200, { presets: [] });
+		if (url.pathname.startsWith("/api/models/")) return sendJson(200, { installed: url.pathname.includes("codex"), platformSupported: true, loggedIn: false, registered: false });
+		if (url.pathname === "/api/image-models") return sendJson(200, { kinds: [], providers: [], models: [], default: null, reusable: [] });
+		if (url.pathname === "/api/model-strengths") return sendJson(200, { labels: [], models: [] });
+		if (url.pathname === "/api/egress") return sendJson(200, { available: false, proxies: [], bindings: { claude: { enabled: false }, antigravity: { enabled: false, accountProxyIds: {} } }, probes: {}, activeProxyIds: [] });
+		if (url.pathname.startsWith("/api/conversations/")) return sendJson(404, {});
 		if (url.pathname === "/api/quota") {
 			const p = url.searchParams.get("provider");
 			if (p === "antigravity") {
 				if (agyQuotaMode === "import_unavailable") return sendJson(503, { error: "import_unavailable" });
-				if (agyQuotaMode === "ok_then_unsupported") {
-					return sendJson(200, { provider: "antigravity", mode: "active", status: "ok", fetchedAt: 1796000000000, cached: false, windows: [{ id: "w5h", label: "5 小时额度", remainingFraction: 0.65, current: true }] });
-				}
+				if (agyQuotaMode === "ok_then_unsupported") return sendJson(200, { provider: "antigravity", mode: "active", status: "ok", fetchedAt: 1796000000000, cached: false, windows: [{ id: "w5h", label: "5 小时额度", remainingFraction: 0.65, current: true }] });
 				return sendJson(200, { available: false, reason: "official_unsupported", buckets: [] });
 			}
-			if (p === "codex") {
-				return sendJson(200, { provider: "codex", mode: "active", status: "ok", fetchedAt: 1796000000000, cached: false, windows: [{ id: "w5h", label: "5 小时额度", remainingFraction: 0.91, current: true }] });
-			}
+			if (p === "codex") return sendJson(200, { provider: "codex", mode: "active", status: "ok", fetchedAt: 1796000000000, cached: false, windows: [{ id: "w5h", label: "5 小时额度", remainingFraction: 0.91, current: true }] });
 		}
 		if (url.pathname === "/api/quota/refresh") {
 			if (body?.provider === "antigravity") return sendJson(200, { available: false, reason: "official_unsupported", buckets: [] });
@@ -321,9 +278,7 @@ test("真实无头 Chromium：双栏设置入口、契约端点、额度与 Code
 		}
 		if (url.pathname === "/api/agy-rt-import/quota") {
 			if (agyQuotaMode === "import_unavailable") return sendJson(503, { error: "import_unavailable" });
-			if (agyQuotaMode === "ok_then_unsupported") {
-				return sendJson(200, { activeKey: "acct_2", quotas: { acct_2: { status: "ok", groups: [{ id: "g1", label: "Claude", remainingFraction: 0.65, buckets: [] }] } } });
-			}
+			if (agyQuotaMode === "ok_then_unsupported") return sendJson(200, { activeKey: "acct_2", quotas: { acct_2: { status: "ok", groups: [{ id: "g1", label: "Claude", remainingFraction: 0.65, buckets: [] }] } } });
 			return sendJson(200, { available: false, reason: "official_unsupported", buckets: [] });
 		}
 		if (url.pathname === "/api/agy-rt-import/quota/refresh") {
@@ -344,13 +299,23 @@ test("真实无头 Chromium：双栏设置入口、契约端点、额度与 Code
 			agyAccountsData = { ...agyAccountsData, googleLogin: { state: "cancelled" } };
 			return sendJson(200, { state: "cancelled" });
 		}
+		if (url.pathname === "/api/agy-rt-import/rename" && method === "POST") {
+			if (agyRenameMode === "400") return sendJson(400, { error: "invalid_input", message: "RAW_RENAME_LEAK_400" });
+			if (agyRenameMode === "409") return sendJson(409, { error: "occupied", message: "RAW_RENAME_LEAK_409" });
+			if (agyRenameMode === "503") return sendJson(503, { error: "import_unavailable", message: "RAW_RENAME_LEAK_503" });
+			const subject = typeof body?.subject === "string" ? body.subject : "";
+			const label = typeof body?.label === "string" ? body.label.trim() : "";
+			const target = agyAccountsData.accounts.find((a) => a.subject === subject && a.source !== "rt");
+			if (!target || !label || label.length > 64 || /[\x00-\x1f\x7f]/.test(label)) return sendJson(400, { error: "invalid_input" });
+			agyAccountsData = { ...agyAccountsData, accounts: agyAccountsData.accounts.map((a) => (a.subject === subject ? { ...a, label, email: label } : a)) };
+			if (agyAccountsData.current === subject) cliState = { ...cliState, account: { profileId: subject, label } };
+			return sendJson(200, { ok: true, subject, label, email: label });
+		}
 		if (url.pathname === "/api/agy-rt-import/remove" && method === "POST") {
 			agyAccountsData = { ...agyAccountsData, accounts: agyAccountsData.accounts.filter((a) => a.subject !== body?.subject) };
 			return sendJson(200, { ok: true });
 		}
-		if (url.pathname === "/api/agy-rt-import" || url.pathname === "/api/agy-rt-import/switch") {
-			return sendJson(410, { error: "rt_import_deprecated" });
-		}
+		if (url.pathname === "/api/agy-rt-import" || url.pathname === "/api/agy-rt-import/switch") return sendJson(410, { error: "rt_import_deprecated" });
 		return sendJson(200, {});
 	});
 
@@ -396,7 +361,18 @@ test("真实无头 Chromium：双栏设置入口、契约端点、额度与 Code
 		assert.equal(await page.getByTestId("antigravity-proxy-badge").innerText(), "代理阻塞");
 		assert.match(await page.getByTestId("antigravity-auth-panel").innerText(), /需要重新登录.*Work Official/);
 		assert.match(await page.getByTestId("antigravity-proxy-panel").innerText(), /网络或代理阻塞.*固定代理已启用但无法保证反重力的隔离出口.*\[已隐藏链接\]/);
-		assert.match(await page.getByTestId("antigravity-quota-panel").innerText(), /官方暂未提供额度（官方未提供额度查询）/);
+		assert.match(await page.getByTestId("antigravity-quota-panel").innerText(), /官方暂未提供额度查询/);
+		assert.doesNotMatch(await page.getByTestId("antigravity-quota-panel").innerText(), /官方未提供额度查询/);
+		const cardHelpBtn = card.getByTestId("help").first();
+		await cardHelpBtn.focus();
+		const helpPop = page.getByTestId("help-pop");
+		await helpPop.waitFor();
+		const helpText = await helpPop.innerText();
+		assert.match(helpText, /支持显示思考过程/);
+		assert.doesNotMatch(helpText, /看不到思考过程|自带工具都会被关掉|每个对话首次约半分钟/);
+		await page.keyboard.press("Escape");
+		await helpPop.waitFor({ state: "hidden" });
+		await cardHelpBtn.evaluate((el) => (el as HTMLElement).blur());
 		assert.match(await page.getByTestId("antigravity-legacy-notice").innerText(), /旧版 RT 令牌导入与旧切号入口已停用/);
 		assert.equal(await card.getByRole("button", { name: "用 RT 导入账号" }).count(), 0);
 		assert.equal(await card.getByLabel("刷新令牌（RT）").count(), 0);
@@ -446,6 +422,77 @@ test("真实无头 Chromium：双栏设置入口、契约端点、额度与 Code
 		const switchCall = reqs.find((r) => r.path === "/api/agy-rt-import/switch-google" && r.method === "POST");
 		assert.deepEqual(switchCall?.body, { subject: "acct_2" });
 
+		// 3b. 官方账号行内改名：旧 RT 行无改名按钮；空值拦截、Esc 取消不关设置、400/409/503 友好错误、当前使用中账号原地改名同步上方卡片
+		assert.equal(await rtRow.getByTestId("agy-account-rename-acct_rt_old").count(), 0, "旧 RT 行不得提供改名按钮");
+		assert.equal(await rtRow.getByRole("button", { name: "改名" }).count(), 0);
+		await accSec.getByTestId("agy-account-rename-acct_1").waitFor();
+		await accSec.getByTestId("agy-account-rename-acct_2").click();
+		const renameInput = accSec.getByTestId("agy-account-rename-input-acct_2");
+		await renameInput.waitFor();
+		assert.equal(await renameInput.inputValue(), "two@example.com");
+		assert.equal(await accSec.getByTestId("agy-account-rename-save").isDisabled(), true, "未改动原名时禁用保存");
+
+		await renameInput.fill("   ");
+		assert.equal(await accSec.getByTestId("agy-account-rename-save").isDisabled(), true, "空白备注名禁用保存");
+		await renameInput.press("Enter");
+		await accSec.getByTestId("agy-account-rename-error").waitFor();
+		assert.match(await accSec.getByTestId("agy-account-rename-error").innerText(), /不能为空/);
+		assert.equal(reqs.some((r) => r.path === "/api/agy-rt-import/rename"), false, "空值拦截不得发请求");
+
+		await renameInput.fill("临时改名");
+		await renameInput.press("Escape");
+		await renameInput.waitFor({ state: "hidden" });
+		assert.equal(await dialog.isVisible(), true, "行内 Esc 取消不应关闭全屏设置工作台");
+		assert.equal(reqs.some((r) => r.path === "/api/agy-rt-import/rename"), false);
+
+		await accSec.getByTestId("agy-account-rename-acct_2").click();
+		await renameInput.waitFor();
+		for (const [mode, expectedRe, forbidden] of [
+			["400", /备注名格式无效/, "RAW_RENAME_LEAK_400"],
+			["409", /正在使用或刷新操作进行中/, "RAW_RENAME_LEAK_409"],
+			["503", /暂不可用/, "RAW_RENAME_LEAK_503"],
+		] as const) {
+			agyRenameMode = mode;
+			await renameInput.fill("测试失败备注");
+			await accSec.getByTestId("agy-account-rename-save").click();
+			const errEl = accSec.getByTestId("agy-account-rename-error");
+			await errEl.waitFor();
+			const errTxt = await errEl.innerText();
+			assert.match(errTxt, expectedRe);
+			assert.equal(errTxt.includes(forbidden), false, "不得回显原始接口错误");
+		}
+
+		agyRenameMode = "ok";
+		await renameInput.fill("输入法组合");
+		await renameInput.evaluate((el) => {
+			// Chrome/Firefox：compositionstart -> keydown(Enter, isComposing) -> compositionend
+			el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "输入法" }));
+			el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, isComposing: true }));
+			el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "输入法" }));
+			// Safari/WebKit：compositionstart -> compositionend -> keydown(Enter, isComposing=false)
+			el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "组合" }));
+			el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "组合" }));
+			el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+		});
+		assert.equal(await renameInput.isVisible(), true, "IME 组合态及确认选字回车不得误提交");
+		assert.equal(reqs.some((r) => r.path === "/api/agy-rt-import/rename" && r.body?.label === "输入法组合"), false);
+
+		await page.setViewportSize({ width: 390, height: 844 });
+		assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, "390px 行内编辑态无溢出");
+		await page.setViewportSize({ width: 1280, height: 860 });
+
+		await renameInput.fill("  主力工作号  ");
+		await renameInput.press("Enter");
+		await renameInput.waitFor({ state: "hidden" });
+		await accSec.getByText("当前账号：主力工作号", { exact: true }).waitFor();
+		await accSec.getByRole("listitem").filter({ hasText: "主力工作号" }).waitFor();
+		await page.waitForFunction(() => {
+			const txt = document.querySelector('[data-testid="antigravity-auth-panel"]')?.textContent ?? "";
+			return txt.includes("官方登录已就绪") && txt.includes("主力工作号") && !txt.includes("official-cli");
+		});
+		const renameCall = reqs.findLast((r) => r.path === "/api/agy-rt-import/rename" && r.method === "POST");
+		assert.deepEqual(renameCall?.body, { subject: "acct_2", label: "主力工作号" });
+
 		// 确认模型选择(antigravity/antigravity-cli)、对话历史与输入/引用草稿全部完好
 		const chatState = await page.evaluate(() => (window as any).__inspectChatState());
 		assert.equal(chatState.agent.model.provider, "antigravity");
@@ -487,7 +534,7 @@ test("真实无头 Chromium：双栏设置入口、契约端点、额度与 Code
 		await page.getByTestId("antigravity-recheck").click();
 		await page.waitForFunction(() => document.querySelector('[data-testid="agy-accounts-section"]')?.textContent?.includes("65%"));
 		await accSec.getByTestId("agy-quota-refresh-all").click();
-		await page.waitForFunction(() => document.querySelector('[data-testid="agy-accounts-quota-unsupported"]')?.textContent?.includes("官方未提供额度查询"));
+		await page.waitForFunction(() => document.querySelector('[data-testid="agy-accounts-quota-unsupported"]')?.textContent?.includes("官方暂未提供额度查询"));
 		assert.equal(await accSec.getByTestId("agy-quota-refresh-all").count(), 0);
 		assert.doesNotMatch(await accSec.innerText(), /0%|额度充足|65%/);
 

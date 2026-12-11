@@ -42,8 +42,8 @@ export async function runInstantLoadingChecks({ page, agents, makeQuotas, quotaR
 	await quotaReady(pop).waitFor();
 	assert.equal(await coldAgy.getAttribute("data-status"), "unavailable");
 	assert.equal(await coldAgy.getAttribute("data-reason"), "official_unsupported");
-	assert.match(await coldAgy.innerText(), /官方暂未提供额度/);
-	assert.match(await coldAgy.innerText(), /官方未提供额度查询/);
+	assert.match(await coldAgy.innerText(), /官方暂未提供额度查询/);
+	assert.doesNotMatch(await coldAgy.innerText(), /官方未提供额度查询/);
 	assert.equal(await coldAgy.getByTestId("context-quota-refresh").count(), 0);
 	assert.doesNotMatch(await coldAgy.innerText(), /85%/);
 

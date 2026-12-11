@@ -88,3 +88,49 @@ test("官方切号后台校验：代理拒绝零探测，只有认证拒绝标�
 		assert.equal(listOfficialProfiles(dataDir)[0]?.state, mode === "auth" ? "invalid" : "ready");
 	}
 });
+
+test("改官方档案备注只更新标签，拒绝非法标签与不存在的档案", async () => {
+	const { renameOfficialProfile } = await import("../src/cli-agents/agy-official-store.ts");
+	const { rmSync } = await import("node:fs");
+	const dataDir = dir();
+	const profile = { profileId: "p_rename", label: "账号 1", state: "ready" as const, createdAt: 1, lastUsedAt: 2, email: "fixture@example.test" };
+	try {
+		saveOfficialProfile(dataDir, profile);
+		for (const label of [" ", "a".repeat(65), "bad\nname", "bad\x7f"]) assert.throws(() => renameOfficialProfile(dataDir, profile.profileId, label), /invalid_input/);
+		assert.equal(renameOfficialProfile(dataDir, "old-rt", "新备注"), undefined);
+		const updated = { ...profile, label: "新备注" };
+		assert.deepEqual(renameOfficialProfile(dataDir, profile.profileId, "  新备注  "), updated);
+		assert.deepEqual(listOfficialProfiles(dataDir), [updated]);
+	} finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test("官方备注 HTTP：只更新当前档案元数据，不占账号门禁或停止进程", async () => {
+	const { Hono } = await import("hono");
+	const { mountAgyRtImport } = await import("../src/routes/agy-rt-import.ts");
+	const { createAgyAccountVault } = await import("../src/cli-agents/agy-account-vault.ts");
+	const { agyAccountGate } = await import("../src/cli-agents/agy-account-gate.ts");
+	const { activeAgyRtAccount, setActiveAgyRtAccount } = await import("../src/cli-agents/agy-account-journal.ts");
+	const { rmSync } = await import("node:fs");
+	const dataDir = dir(), subject = "p_active_rename", previous = activeAgyRtAccount();
+	const vault = createAgyAccountVault({ dataDir: () => dataDir, command: () => null, storage: () => { throw Error("不读旧库"); },
+		onActiveAccountChanged: async () => { throw Error("不停进程"); } });
+	const app = new Hono<import("../src/routes/common.ts").Env>();
+	app.use("*", (c, next) => { c.set("caller", { local: !c.req.header("x-remote"), deviceId: null, ip: "127.0.0.1" }); return next(); });
+	mountAgyRtImport(app, undefined, vault);
+	const post = (id: string, label: string, headers = {}) => app.request("http://localhost/api/agy-rt-import/rename", {
+		method: "POST", headers: { origin: "http://localhost", "content-type": "application/json", ...headers }, body: JSON.stringify({ subject: id, label }),
+	});
+	const release = await agyAccountGate.manage();
+	assert.ok(release);
+	try {
+		saveOfficialProfile(dataDir, { profileId: subject, label: "旧备注", state: "ready", lastUsedAt: 2, createdAt: 1 });
+		setActiveAgyRtAccount({ subject, email: "旧备注" });
+		assert.equal((await post(subject, "备注", { "x-remote": "1" })).status, 403);
+		assert.equal((await post(subject, "备注", { origin: "http://other" })).status, 403);
+		assert.deepEqual(await (await post(subject, "  ")).json(), { error: "invalid_input" });
+		assert.deepEqual(await (await post("old-rt", "备注")).json(), { error: "invalid_account" });
+		assert.deepEqual(await (await post(subject, " 新备注 ")).json(), { ok: true, subject, label: "新备注", email: "新备注" });
+		assert.equal(activeAgyRtAccount()?.email, "新备注");
+		assert.deepEqual(await vault.quotaTargets(), { keys: [subject], activeKey: subject });
+	} finally { release(); setActiveAgyRtAccount(previous); rmSync(dataDir, { recursive: true, force: true }); }
+});

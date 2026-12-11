@@ -528,20 +528,21 @@ export async function deliverSubagentEvents() {
 	for (const e of events) {
 		if (delivering.has(e.id)) continue;
 		const r = getSubagent(e.subagent_id);
-		if (!r || !db.prepare("SELECT 1 FROM conversations WHERE id = ?").get(r.conversation_id)) continue;
-		// resumed 只更新卡片，不再起一次模型回合：直接标记已投递，避免每 30 秒重试
+		if (!r) { db.prepare("UPDATE subagent_events SET delivered_at = ? WHERE id = ?").run(Date.now(), e.id); continue; }
+		if (!db.prepare("SELECT 1 FROM agents WHERE id = ?").get(r.agent_id) || !db.prepare("SELECT 1 FROM conversations WHERE id = ?").get(r.conversation_id)) {
+			releaseSubagentWake(wakeClaimKey(r.id, r.agent_id, r.conversation_id, e.generation ?? r.finished_at ?? 0), "notify");
+			markSubagentEventDelivered(e.id, r.id);
+			continue;
+		}
 		if (!WAKE_KINDS.has(e.kind) || r.kind || r.parent_subagent_id) { // 下一层帮手的结果由上一层帮手收（subagent-driver）
 			markSubagentEventDelivered(e.id, r.id);
 			continue;
 		}
-		// 晚到的旧代际终态：子代理已进入新一轮（live）或已产生更新的终态 → 只收尾不唤醒，避免旧 attempt 覆盖新的。
 		if (TERMINAL_KINDS.has(e.kind) && (isLiveSubagent(r.status) || (r.finished_at ?? 0) > (e.generation ?? 0))) {
 			markSubagentEventDelivered(e.id, r.id);
 			continue;
 		}
-		// 跨机制去重：终态事件与 task_wait 共抢一个持久 owner（claim），保证正常并发下只唤醒一次模型。
-		// 先看已有等待（waiting / fired-pending）是否已经为这一代终态负责：是就让位给等待路径投递。
-		// 否则原子抢 claim：抢不到（另一机制正在投递）就等下一轮；已送达就只收尾。
+		// 通知与 task_wait 共用持久 claim。
 		let claimKey: string | null = null;
 		if (TERMINAL_KINDS.has(e.kind)) {
 			const gen = e.generation ?? r.finished_at ?? 0;
@@ -558,7 +559,6 @@ export async function deliverSubagentEvents() {
 			if (claimKey) markSubagentWakeDelivered(claimKey, "notify");
 			markSubagentEventDelivered(e.id, r.id);
 		}).catch((err) => {
-			// 投递失败：释放 claim，让等待路径补位（终态不丢）
 			if (claimKey) releaseSubagentWake(claimKey, "notify");
 			console.warn("[subagent] 通知待重试", String(err));
 		}).finally(() => delivering.delete(e.id));

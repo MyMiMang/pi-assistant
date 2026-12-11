@@ -2,6 +2,7 @@
  * 上下文圆圈与多渠道额度首帧展示 / 缓存 / 状态保持单测（Node SSR + 纯状态，不启动服务或浏览器）。
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -36,6 +37,11 @@ Object.assign(globalThis, {
 	},
 });
 
+const {
+	OFFICIAL_QUOTA_UNSUPPORTED_TEXT,
+	QuotaGroupsList,
+	formatQuotaResetTime,
+} = await import("../src/components/AgyQuotaPanel.tsx");
 const {
 	ProviderQuotaSection,
 	clearProviderQuotaCache,
@@ -189,4 +195,65 @@ test("(c) ContextDetails 复用 initialContext 首帧立即可见，且同 cid �
 	const switchedEmpty = resolveContextDetailsState(loadedState, "c3", null);
 	assert.equal(switchedEmpty.cid, "c3");
 	assert.equal(switchedEmpty.ctx, null, "切换 cid 且无 initialContext 时才重置为 null");
+});
+
+test("(d) 官方额度文案去重、1970 占位时间防御、双分组双周期排序与卡片文案修正", () => {
+	assert.equal(OFFICIAL_QUOTA_UNSUPPORTED_TEXT, "官方暂未提供额度查询");
+	assert.equal(formatQuotaResetTime("1970-01-01T00:00:00Z"), "");
+	assert.equal(formatQuotaResetTime("1970-01-01T08:00:00Z"), "");
+	assert.equal(formatQuotaResetTime("1970-01-02T00:00:00Z"), "");
+	assert.equal(formatQuotaResetTime(null), "");
+
+	const now = new Date();
+	const reset5hIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 53, 0).toISOString();
+	const expected5hReset = formatQuotaResetTime(reset5hIso, now);
+	assert.equal(expected5hReset, "今天 11:53 重置");
+
+	const resetClaudeIso = new Date(now.getTime() + 48 * 3600_000).toISOString();
+	const expectedClaudeReset = formatQuotaResetTime(resetClaudeIso);
+	assert.ok(expectedClaudeReset.endsWith("重置"));
+
+	const html = renderToStaticMarkup(React.createElement(QuotaGroupsList, {
+		groups: [
+			{
+				id: "gemini",
+				label: "Gemini",
+				models: ["gemini-3-pro"],
+				remainingFraction: 0.91,
+				resetTime: reset5hIso,
+				buckets: [
+					{ id: "g-weekly", label: "周额度", window: "weekly", remainingFraction: 1, resetTime: "1970-01-01T00:00:00Z" },
+					{ id: "g-5h", label: "5 小时额度", window: "5h", remainingFraction: 0.91, resetTime: reset5hIso },
+				],
+			},
+			{
+				id: "claude-gpt",
+				label: "Claude & GPT",
+				models: ["claude-sonnet-4-5"],
+				remainingFraction: 0.62,
+				resetTime: resetClaudeIso,
+				buckets: [
+					{ id: "c-weekly", label: "周额度", window: "weekly", remainingFraction: 0.62, resetTime: null },
+					{ id: "c-5h", label: "5 小时额度", window: "5h", remainingFraction: 0.85, resetTime: resetClaudeIso },
+				],
+			},
+		],
+	}));
+
+	assert.match(html, /Gemini/);
+	assert.match(html, /Claude &amp; GPT/);
+	assert.ok(html.indexOf("5 小时额度 91%") < html.indexOf("周额度 100%"), "5 小时额度必须排在周额度前");
+	assert.ok(html.indexOf("5 小时额度 85%") < html.indexOf("周额度 62%"), "第二分组 5 小时额度也必须排在周额度前");
+	assert.match(html, new RegExp(`5 小时额度 91% · ${expected5hReset}`));
+	assert.match(html, new RegExp(`5 小时额度 85% · ${expectedClaudeReset}`));
+	assert.match(html, /周额度 100%<\/span>/);
+	assert.match(html, /周额度 62%<\/span>/);
+	assert.doesNotMatch(html, /1月1日|1970/);
+	assert.equal(html.split(expected5hReset).length - 1, 1, "周期桶已展示重置时间时，组标题行不得重复堆叠同一重置时间");
+	assert.equal(html.split(expectedClaudeReset).length - 1, 1);
+
+	const cardSrc = readFileSync(new URL("../src/components/CliAgentCard.tsx", import.meta.url), "utf8");
+	assert.doesNotMatch(cardSrc, /看不到思考过程|自带工具都会被关掉|每个对话首次约半分钟|官方登录已就绪（official-cli）/);
+	assert.match(cardSrc, /通过官方 Antigravity 程序（ACP）连接：支持显示思考过程/);
+	assert.match(cardSrc, /官方登录已就绪/);
 });

@@ -51,7 +51,7 @@ export function reportedContextTokens(s: Pick<AgentSession, "model" | "messages"
 		const m = s.messages[i];
 		if (m.role !== "assistant" || m.provider !== s.model?.provider || m.model !== s.model?.id || m.stopReason === "error" || m.stopReason === "aborted") continue;
 		const tokens = calculateContextTokens(m.usage);
-		if (Number.isFinite(tokens) && tokens > 0) return tokens;
+		if (Number.isFinite(tokens) && tokens > 0 && (!s.model?.contextWindow || tokens <= s.model.contextWindow)) return tokens;
 	}
 	return null;
 }

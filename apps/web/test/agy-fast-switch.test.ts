@@ -77,6 +77,7 @@ test("真实无头 Chromium：快速切号零阻塞更新、后台刷新提示�
 		`,
 		[
 			"components/CliAgentCard.tsx",
+			"components/AgyAccountRow.tsx",
 			"components/AgyAccountsSection.tsx",
 			"components/AgyQuotaPanel.tsx",
 			"components/AgyEgressSection.tsx",

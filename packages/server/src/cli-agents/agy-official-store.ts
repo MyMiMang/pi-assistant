@@ -87,3 +87,18 @@ export function removeOfficialProfile(dataDir: string, profileId: string): void 
 export function nextProfileLabel(dataDir: string, now: number): string {
 	return defaultProfileLabel(now, listOfficialProfiles(dataDir).length + 1);
 }
+
+export function validOfficialProfileLabel(label: unknown): label is string {
+	return typeof label === "string" && label.trim().length > 0 && label.trim().length <= 64 && !/[\x00-\x1f\x7f]/.test(label);
+}
+
+export function renameOfficialProfile(dataDir: string, profileId: string, label: string): AgyOfficialProfile | undefined {
+	if (!validOfficialProfileLabel(label)) throw new TypeError("invalid_input");
+	const profiles = listOfficialProfiles(dataDir);
+	const index = profiles.findIndex(p => p.profileId === profileId);
+	if (index < 0) return undefined;
+	const next = { ...profiles[index], label: label.trim() };
+	profiles[index] = next;
+	writeAll(dataDir, profiles);
+	return next;
+}

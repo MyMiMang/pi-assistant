@@ -241,7 +241,7 @@ test("native异步审批超过无事件阈值继续等待，批准后恢复计�
 
 test("native运行无事件达到注入阈值会发cancel，拒绝并发prompt", async () => {
 	const clock = new FakeClock();
-	const r = await run("hang", { clock, inactivityMs: 100 }, async (p, items) => {
+	const r = await run("hang", { clock, inactivityMs: 100, toolInactivityMs: 300 }, async (p, items) => {
 		await waitFor(() => text(items) === "started");
 		assert.equal(p.sendPrompt([], "model-a", undefined), false);
 		clock.advance(100);
@@ -250,4 +250,36 @@ test("native运行无事件达到注入阈值会发cancel，拒绝并发prompt",
 	assert.equal(r.items.filter((i) => i.type === "result").length, 1);
 	assert.equal(r.items.some((i) => i.type === "result" && i.stopReason === "inactivity"), true);
 	assert.equal(r.log.some((x) => x.method === "session/cancel"), true);
+});
+
+test("运行中的原生工具享受更长宽限，超过普通阈值后仍可正常结束", async () => {
+	const clock = new FakeClock();
+	const result = await run("native-long-tool", { clock, inactivityMs: 100, toolInactivityMs: 300 }, async (_p, items, root) => {
+		await waitFor(() => items.some(i => i.type === "native_tool" && i.status === "in_progress"));
+		clock.advance(299);
+		assert.equal(items.some(i => i.type === "result"), false);
+		writeFileSync(join(root, "work", "tool-done"), "");
+		await waitFor(() => items.some(i => i.type === "result"));
+	});
+	assert.ok(result.items.some(i => i.type === "native_tool" && i.status === "completed"));
+	assert.ok(result.items.some(i => i.type === "result" && !i.isError && i.stopReason === "end_turn"));
+	assert.equal(result.log.some(x => x.method === "session/cancel"), false);
+	assert.equal(clock.timers.size, 0);
+});
+
+test("原生工具真卡死达到工具阈值仍会取消", async () => {
+	const clock = new FakeClock();
+	const result = await run("native-stuck-tool", { clock, inactivityMs: 100, toolInactivityMs: 300 }, async (p, items) => {
+		await waitFor(() => items.some(i => i.type === "native_tool" && i.status === "in_progress"));
+		clock.advance(299);
+		assert.equal(items.some(i => i.type === "result"), false);
+		clock.advance(1);
+		await p.done;
+	});
+	const terminal = result.items.filter(i => i.type === "result");
+	assert.equal(terminal.length, 1);
+	assert.equal(terminal[0].stopReason, "inactivity");
+	assert.match(terminal[0].text, /工具执行长时间没有任何新进展/);
+	assert.equal(result.log.some(x => x.method === "session/cancel"), true);
+	assert.equal(clock.timers.size, 0);
 });

@@ -1,3 +1,4 @@
+import { officialProfileOf } from "./cli-agents/agy-official-store.ts";
 import { codexVault } from "./codex-accounts/vault.ts";
 import type { ProviderQuotaSnapshot } from "@pi-assistant/shared";
 /**
@@ -39,7 +40,7 @@ const claudeCode = createCliChannelService({
 	managed: true,
 	allowCommandOverride: () => process.env.NODE_ENV !== "production" && (config.mock || process.env.NODE_ENV === "test" || process.env.PIA_DEV === "1"),
 	find: () => nativeInstaller.installed("claude-code")?.command ?? null,
-	notFound: "还没在 Pi 里安装 Claude Code：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
+	notFound: "还没在 Pi 里安装 Claude Code：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 	detect: (command) => detectClaude({ command, commandArgs: managedArgs("claude-code", "CLAUDE_COMMAND"), baseEnv: managedCliEnv(config.dataDir, "claude-code") }),
 	register: (models, command) => registerClaudeCodeProvider(models, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: () => managedArgs("claude-code", "CLAUDE_COMMAND"), customModels: claudeCustomModels }),
 	refresh: async (models, channel) => void (await registerClaudeCodeModels(models, channel)),
@@ -56,7 +57,7 @@ const codex = createCliChannelService({
 	managed: true,
 	allowCommandOverride: () => process.env.NODE_ENV !== "production" && (config.mock || process.env.NODE_ENV === "test" || process.env.PIA_DEV === "1"),
 	find: () => nativeInstaller.installed("codex")?.command ?? null,
-	notFound: "还没在 Pi 里安装 Codex：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
+	notFound: "还没在 Pi 里安装 Codex：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 	detect: (command) => detectCodex({ command, commandArgs: managedArgs("codex", "CODEX_COMMAND"), baseEnv: managedCliEnv(config.dataDir, "codex") }),
 	register: async (models, command) => {
 		const channel = await registerCodexProvider(models, { dataDir: config.dataDir, command, commandArgs: () => managedArgs("codex", "CODEX_COMMAND") });
@@ -99,7 +100,7 @@ export const codexQuotaRuntime = {
 /** 要用的 agy 命令（注册 / 刷新时问 `agy models`） */
 const agyCommand = (command: () => string | null): string => {
 	const cmd = command();
-	if (!cmd) throw new Error("还没在 Pi 里安装 Antigravity：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。");
+	if (!cmd) throw new Error("还没在 Pi 里安装 Antigravity：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。");
 	return cmd;
 };
 
@@ -145,7 +146,7 @@ const antigravity = createCliChannelService({
 	managed: true,
 	allowCommandOverride: () => process.env.NODE_ENV !== "production" && (config.mock || process.env.NODE_ENV === "test" || process.env.PIA_DEV === "1"),
 	find: () => nativeInstaller.installed("antigravity")?.command ?? null,
-	notFound: "还没在 Pi 里安装 Antigravity：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
+	notFound: "还没在 Pi 里安装 Antigravity：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 	busyStatus: (command) => {
 		// 官方档案登录进行中：与 vault 共用同一份忙态，只读，不触发探测。
 		if (agyOfficialLogin.peek?.()?.operation === "login") {
@@ -160,6 +161,11 @@ const antigravity = createCliChannelService({
 	},
 	extra: () => ({ ...agyManaged.extra(), ...(antigravityFailure ? { reason: antigravityFailure.code, reasonMessage: antigravityFailure.message } : {}) }),
 	detect: (command) => probeManagedAgy(async () => {
+		const active = activeAgyRtAccount();
+		if (command && active && !officialProfileOf(config.dataDir, active.subject)) {
+			antigravityFailure = null;
+			return { installed: true, loggedIn: false, error: "旧版登录已停用，请到 设置 › 模型与渠道 › Antigravity 里点「登录」完成官方 Google 授权" };
+		}
 		// 官方 CLI 缺 ACP 能力：明确标记为需升级，绝不回落旧 CLI 通道。
 		if (command && !agySupportsAcp(command)) {
 			antigravityFailure = { code: "acp_required", message: "官方 agy 不支持 ACP：请升级官方 CLI（1.5.3 及以上）后再使用反重力渠道。" };
@@ -233,7 +239,7 @@ const refreshAgyInBackground = () => {
 /** 要用的 opencode 命令（注册 / 刷新时问 `opencode models --verbose`） */
 const opencodeCommand = (command: () => string | null): string => {
 	const cmd = command();
-	if (!cmd) throw new Error("还没在 Pi 里安装 OpenCode：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。");
+	if (!cmd) throw new Error("还没在 Pi 里安装 OpenCode：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。");
 	return cmd;
 };
 
@@ -246,7 +252,7 @@ const opencode = createCliChannelService({
 	managed: true,
 	allowCommandOverride: () => process.env.NODE_ENV !== "production" && (config.mock || process.env.NODE_ENV === "test" || process.env.PIA_DEV === "1"),
 	find: () => nativeInstaller.installed("opencode")?.command ?? null,
-	notFound: "还没在 Pi 里安装 OpenCode：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。",
+	notFound: "还没在 Pi 里安装 OpenCode：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 	detect: (command) => detectOpencode({ command, commandArgs: managedArgs("opencode", "OPENCODE_COMMAND"), dataDir: config.dataDir }),
 	register: async (models, command) => registerOpencodeProvider(models, { dataDir: config.dataDir, commandArgs: () => managedArgs("opencode", "OPENCODE_COMMAND"), bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, models: await listOpencodeModels(opencodeCommand(command), { commandArgs: managedArgs("opencode", "OPENCODE_COMMAND"), dataDir: config.dataDir }) }),
 	refresh: async (models, channel) => void (await registerOpencodeModels(models, channel, await listOpencodeModels(opencodeCommand(opencode.command), { commandArgs: managedArgs("opencode", "OPENCODE_COMMAND"), dataDir: config.dataDir }))),
@@ -324,7 +330,7 @@ export function cliModelError(provider: string | null | undefined): string | nul
 	const svc = cliServiceFor(provider);
 	if (!svc) return null;
 	const reason = (svc.error() || (svc.registering() ? "模型列表仍在加载，请稍后再试" : "所选模型尚未注册或已不在模型列表中")).replace(/\s+/g, " ").slice(0, 300);
-	return `${svc.label} 暂时没连上（${reason}），这一轮没有改用其他模型。稍后再发一次，或到 设置 › 模型服务 里点「重新检测」。`;
+	return `${svc.label} 暂时没连上（${reason}），这一轮没有改用其他模型。稍后再发一次，或到 设置 › 模型与渠道 里点「重新检测」。`;
 }
 
 /** 只为缺失的本机渠道模型触发注册；等待上限与启动等待共用。 */

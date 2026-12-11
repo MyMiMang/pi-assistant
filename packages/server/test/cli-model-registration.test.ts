@@ -124,7 +124,7 @@ test("有默认模型时 CLI 注册失败：单聊和群回合中文报错，保
 		const messages = db.prepare("SELECT content, meta FROM messages WHERE conversation_id = ? AND role = 'system' AND json_extract(meta, '$.action') = 'open-models'").all(conv.id) as { content: string; meta: string }[];
 		assert.equal(messages.length, 2);
 		for (const m of messages) {
-			assert.match(m.content, /设置 › 模型服务/);
+			assert.match(m.content, /设置 › 模型与渠道/);
 			assert.equal(JSON.parse(m.meta).action, "open-models");
 		}
 		assert.equal((db.prepare("SELECT model_provider FROM agents WHERE id = ?").get(id) as { model_provider: string }).model_provider, svc.id);

@@ -1,136 +1,42 @@
 import { LogIn, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api } from "../api";
 import { bindAntigravityAccountProxy, fetchEgressPool, formatProxyOptionLabel, friendlyEgressError, type EgressSnapshot } from "../egress-api";
 import { useStore } from "../store";
 import {
-	AGY_ACCOUNTS_URL,
+	AGY_IMPORT_UNAVAILABLE,
+	AgyAccountRow,
+	agyAccountError,
+	agyAccountsApi,
+	classifyAgyGoogleFailure,
+	currentIdentityOf,
+	currentSubjectOf,
+	displayIdentity,
+	isCliUnverifiedError,
+	isRtImportDeprecatedError,
+	type AgyAccountItem,
+	type AgyAccountStatus,
+	type AgyCliStatusProps,
+	type AgyFailureClassification,
+	type AgyFailureKind,
+	type AgyGoogleLoginStatus,
+} from "./AgyAccountRow";
+import {
 	AGY_DEFAULT_QUOTA_KEY,
 	AgyAccountQuotaCard,
 	AgyQuotaSummary,
 	agyQuotaUnsupportedMessage,
-	isImportUnavailableApiError,
-	isLocalAgyPage,
 	isOfficialUnsupportedReason,
 	sanitizeAntigravityText,
 	type AgyQuotaController,
 } from "./AgyQuotaPanel";
 import { deleteCachedProviderQuota } from "./ProviderQuotaSection";
-import { Badge, Button, Help, Select, cx, useConfirm } from "./ui";
+import { Badge, Button, Help, Select, useConfirm } from "./ui";
 
-const AGY_IMPORT_UNAVAILABLE = "此版本暂不支持多账号管理，请使用官方登录方式。";
 const AGY_GOOGLE_ADD_LABEL = "用 Google 登录添加";
-const AGY_RT_DEPRECATED_ERROR = "旧版 RT 导入与旧切号接口已停用，请改用官方 Google 登录档案。";
-const AGY_ACCOUNT_STATES = { ready: "可用", invalid: "已失效", unknown: "状态未知" } as const;
-type AgyIdentity = { subject: string; email: string; profileId?: string; label?: string };
-type RawCurrentIdentity = string | AgyIdentity | null;
 type AgySwitchResponse = { ok?: boolean; refreshing?: boolean; email?: string; subject?: string; profileId?: string; label?: string };
-type AgyGoogleLoginStatus = { state: "running" } | { state: "succeeded"; email?: string } | { state: "failed"; code?: string } | { state: "cancelled" };
-export interface AgyAccountItem extends AgyIdentity {
-	state: keyof typeof AGY_ACCOUNT_STATES;
-	source?: "google" | "rt" | "official";
-}
-export interface AgyAccountStatus {
-	available: boolean;
-	canAdd?: boolean;
-	canSwitch?: boolean;
-	canGoogleLogin?: boolean;
-	googleLogin?: AgyGoogleLoginStatus | null;
-	addReason?: string | null;
-	current: RawCurrentIdentity;
-	accounts: AgyAccountItem[];
-}
-export interface AgyCliStatusProps {
-	installed?: boolean;
-	loggedIn?: boolean;
-	authMode?: string | null;
-	needsLogin?: boolean;
-	reason?: string | null;
-	reasonMessage?: string | null;
-	account?: { profileId?: string | null; label?: string | null } | null;
-	proxy?: { enabled?: boolean; ready?: boolean; reason?: string | null } | null;
-	quota?: { available?: boolean; reason?: string | null } | null;
-	legacy?: { rtImport?: string | null } | null;
-}
-
-export type AgyFailureKind = "auth" | "proxy" | "service" | "unknown";
-export interface AgyFailureClassification {
-	kind: AgyFailureKind;
-	needsReauth: boolean;
-	message: string;
-}
-
-/** 根据后端 error/code 精确区分「明确认证拒绝」与「网络/代理故障/服务异常」，避免 failed 一律要求重登。 */
-export function classifyAgyGoogleFailure(code?: string | null): AgyFailureClassification {
-	const raw = (code ?? "").trim();
-	if (/^(invalid|invalid_account|auth_rejected|auth_failed|unauthorized|unauthenticated|token_revoked|invalid_grant|login_required|access_denied|expired|reauth_required)$/i.test(raw)
-		|| /invalid_account|auth_rejected|invalid_grant|access_denied|unauthorized/i.test(raw)) {
-		return { kind: "auth", needsReauth: true, message: "认证未通过或登录已失效，请通过官方登录重新授权。" };
-	}
-	if (/proxy|egress|network|timeout|timed_out|econn|enotfound|dns|tls|ssl|socket|unreachable|isolated/i.test(raw)) {
-		return { kind: "proxy", needsReauth: false, message: "网络或固定代理连接异常（不会回落直连），请检查代理配置与出口体检后重试。" };
-	}
-	if (/^(cli_unverified|cli_not_installed)$/i.test(raw)) {
-		return { kind: "service", needsReauth: false, message: "官方 Antigravity 客户端状态探测失败或未安装，请先点击「重新检测」。" };
-	}
-	if (/^protected_storage_unavailable$/i.test(raw)) {
-		return { kind: "service", needsReauth: false, message: "安全存储不可用，暂不能保存或更新账号档案。" };
-	}
-	if (/^import_unavailable$/i.test(raw)) {
-		return { kind: "service", needsReauth: false, message: AGY_IMPORT_UNAVAILABLE };
-	}
-	if (/^occupied$/i.test(raw)) {
-		return { kind: "service", needsReauth: false, message: "当前已有登录或刷新操作正在进行，请稍后重试。" };
-	}
-	return { kind: "unknown", needsReauth: false, message: "未能完成 Google 登录，请检查官方程序窗口及网络/代理状态后重试。" };
-}
-
-function errorCodeOf(error: unknown): string {
-	if (!(error instanceof ApiError)) return "";
-	const code = error.data && typeof error.data === "object" ? (error.data as { error?: unknown }).error : undefined;
-	return typeof code === "string" ? code : error.message;
-}
-function isRtImportDeprecatedError(error: unknown): boolean {
-	return error instanceof ApiError && (error.status === 410 || errorCodeOf(error) === "rt_import_deprecated");
-}
-function isCliUnverifiedError(error: unknown): boolean {
-	return error instanceof ApiError && (error.status === 502 || errorCodeOf(error) === "cli_unverified");
-}
-function agyAccountsApi<T>(suffix = "", json?: object, signal?: AbortSignal) {
-	// 不向配对服务器或重定向目标发送凭据；服务端仍须独立验证请求来自本机。
-	if (!isLocalAgyPage()) throw new ApiError(403, "local_only");
-	return api<T>(AGY_ACCOUNTS_URL + suffix, { method: json ? "POST" : "GET", json, signal, redirect: "error", cache: "no-store" });
-}
-function agyAccountError(error: unknown, operation: "switch-google" | "remove" | "google-login/start" | "google-login/cancel") {
-	// 只显示固定文案，不回显接口错误、URL、回调或凭据输出。
-	if (isRtImportDeprecatedError(error)) return AGY_RT_DEPRECATED_ERROR;
-	if (isCliUnverifiedError(error)) return "官方 Antigravity 客户端状态探测失败，请检查安装与代理连接后重试。";
-	if (isImportUnavailableApiError(error)) return AGY_IMPORT_UNAVAILABLE;
-	if (error instanceof ApiError) {
-		if ([403, 404, 501].includes(error.status)) return error.status === 403 && errorCodeOf(error) === "invalid_input" ? "请求校验未通过，请刷新页面后重试。" : AGY_IMPORT_UNAVAILABLE;
-		if (error.status === 409) return "账号正在使用或刷新操作进行中，请稍后再试。";
-	}
-	if (operation === "switch-google") return "未能确认官方账号已切换，请核对当前账号。";
-	if (operation === "remove") return "未能确认账号已移除，请核对列表。";
-	if (operation === "google-login/start") return "未能启动 Google 登录，请稍后重试。";
-	return "未能取消 Google 登录，请关闭官方登录窗口后重试。";
-}
-
-function currentSubjectOf(current?: RawCurrentIdentity): string | null {
-	if (!current) return null;
-	if (typeof current === "string") return current || null;
-	return current.profileId || current.subject || null;
-}
-function currentIdentityOf(status?: AgyAccountStatus | null): AgyIdentity | null {
-	if (!status?.current) return null;
-	if (typeof status.current === "object") return status.current;
-	const matched = status.accounts.find((a) => a.subject === status.current || a.profileId === status.current);
-	return matched ? { subject: matched.subject, email: matched.email, ...(matched.profileId ? { profileId: matched.profileId } : {}), ...(matched.label ? { label: matched.label } : {}) } : { subject: status.current, email: status.current };
-}
-function displayIdentity(id?: { label?: string | null; email?: string | null; profileId?: string | null; subject?: string | null } | null): string {
-	if (!id) return "";
-	return sanitizeAntigravityText(id.label) || sanitizeAntigravityText(id.email) || sanitizeAntigravityText(id.profileId) || sanitizeAntigravityText(id.subject);
-}
+type AgyRenameResponse = { ok?: boolean; subject?: string; label?: string; email?: string };
+export { classifyAgyGoogleFailure };
+export type { AgyAccountItem, AgyAccountStatus, AgyCliStatusProps, AgyFailureClassification, AgyFailureKind };
 
 export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliInfo, refreshTick = 0 }: {
 	disabled: boolean; loggedIn?: boolean; quota: AgyQuotaController; onChanged: () => void; cliInfo?: AgyCliStatusProps | null; refreshTick?: number;
@@ -146,8 +52,11 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 	const [busy, setBusy] = useState(false);
 	const [bgRefreshing, setBgRefreshing] = useState(false);
 	const [error, setError] = useState("");
+	const [renamingSubject, setRenamingSubject] = useState<string | null>(null);
+	const [renamingBusy, setRenamingBusy] = useState(false);
 	const [confirmDialog, confirm] = useConfirm();
 	const pending = useRef(false);
+	const renamePendingRef = useRef(false);
 	const statusRequest = useRef(0);
 	const egressRequest = useRef(0);
 	const mutateSeq = useRef(0);
@@ -269,8 +178,15 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 		if (addProxyId && egress && !egress.proxies.some((p) => p.id === addProxyId)) setAddProxyId("");
 	}, [addProxyId, egress]);
 
+	useEffect(() => {
+		if (!renamingSubject) return;
+		if (!status?.available || !status.accounts.some((a) => a.subject === renamingSubject && a.source !== "rt")) {
+			setRenamingSubject(null);
+		}
+	}, [renamingSubject, status]);
+
 	const handleAccountProxyChange = async (subject: string, label: string, proxyId: string | null) => {
-		if (disabled || busy || googleRunning || bindingSubject !== null) return;
+		if (disabled || busy || googleRunning || bindingSubject !== null || renamePendingRef.current) return;
 		stopBgRefreshing();
 		setBindingSubject(subject);
 		setBindingNotice("");
@@ -290,6 +206,41 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 		}
 	};
 
+	const handleAccountRename = async (subject: string, label: string): Promise<string | null> => {
+		if (disabled || busy || googleRunning || renamePendingRef.current) return "当前状态暂不可修改备注名。";
+		renamePendingRef.current = true;
+		setRenamingBusy(true);
+		try {
+			const res = await agyAccountsApi<AgyRenameResponse>("/rename", { subject, label });
+			if (!mounted.current) return null;
+			const nextLabel = sanitizeAntigravityText(res?.label) || sanitizeAntigravityText(label);
+			const nextEmail = sanitizeAntigravityText(res?.email) || nextLabel;
+			const targetSub = sanitizeAntigravityText(res?.subject) || subject;
+			setStatus((cur) => {
+				if (!cur) return cur;
+				const accounts = cur.accounts.map((item) => (
+					item.subject === subject || item.subject === targetSub || item.profileId === targetSub
+						? { ...item, label: nextLabel, email: nextEmail }
+						: item
+				));
+				const curSub = currentSubjectOf(cur.current);
+				const isCurrent = curSub === subject || curSub === targetSub;
+				const current = isCurrent && typeof cur.current === "object" && cur.current !== null
+					? { ...cur.current, label: nextLabel, email: nextEmail }
+					: cur.current;
+				return { ...cur, current, accounts };
+			});
+			setRenamingSubject(null);
+			onChanged();
+			return null;
+		} catch (e) {
+			return agyAccountError(e, "rename");
+		} finally {
+			renamePendingRef.current = false;
+			if (mounted.current) setRenamingBusy(false);
+		}
+	};
+
 	const cliAcpRequired = cliInfo?.reason === "acp_required";
 	const rtDeprecated = cliInfo?.legacy?.rtImport === "deprecated" || apiRtDeprecated;
 	const officialQuotaUnsupported = cliInfo?.quota?.available === false || isOfficialUnsupportedReason(quota.unsupportedReason);
@@ -302,7 +253,8 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 		| ["switch-google" | "remove", { subject: string }]
 		| ["google-login/cancel", Record<string, never>]
 		| ["google-login/start", { proxyId?: string | null }]) => {
-		if (pending.current || disabled || status?.available !== true || (operation === "switch-google" && !canSwitch) || (operation === "google-login/start" && !canGoogleLogin)) return;
+		if (pending.current || renamePendingRef.current || disabled || status?.available !== true || (operation === "switch-google" && !canSwitch) || (operation === "google-login/start" && !canGoogleLogin)) return;
+		if (operation !== "google-login/cancel") setRenamingSubject(null);
 		const fastSwitch = operation === "switch-google";
 		const opSeq = ++mutateSeq.current;
 		const settingsVerBefore = settingsVersionRef.current;
@@ -464,61 +416,45 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 								{status.accounts.map((account) => {
 									const accId = account.profileId ?? account.subject;
 									const current = currentSub === accId || currentSub === account.subject;
-									const isLegacyRtRow = account.source === "rt";
-									const isInvalid = account.state === "invalid";
 									const accLabel = displayIdentity(account);
-									const sourceLabel = account.source === "official" ? "官方档案 · " : account.source === "google" ? "官方登录 · " : isLegacyRtRow ? "历史 RT（只读） · " : "";
-									const boundProxyId = egress?.bindings.antigravity.accountProxyIds?.[account.subject] ?? "";
 									return (
-										<li key={account.subject} className={cx("rounded-lg border p-3", current ? "border-accent bg-hover/40" : "border-line")} data-testid={current ? "agy-quota-summary" : isLegacyRtRow ? `agy-rt-readonly-${account.subject}` : undefined}>
-											<div className="flex flex-wrap items-center gap-2">
-												<div className="min-w-0 w-full break-all sm:w-auto sm:flex-1">
-													<div className="flex flex-wrap items-center gap-2">
-														<span>{accLabel}</span>
-														{current && <Badge tone="green">当前使用</Badge>}
-														{isLegacyRtRow && <Badge tone="zinc">旧 RT（只读）</Badge>}
-														{isInvalid && <Badge tone="amber">已失效</Badge>}
-													</div>
-													<div className="text-xs text-mut">{current ? "当前使用 · " : ""}{sourceLabel}{AGY_ACCOUNT_STATES[account.state] ?? "状态未知"}</div>
-													{isInvalid && !isLegacyRtRow && (
-														<div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300" data-testid={`agy-account-invalid-${account.subject}`}>登录状态已失效，请通过官方登录重新授权。</div>
-													)}
-													{isLegacyRtRow && (
-														<div className="mt-0.5 text-[11px] text-mut2">历史 RT 记录仅保留只读展示，不支持切换，请改用官方 Google 登录。</div>
-													)}
-												</div>
-												{!isLegacyRtRow && isInvalid && canGoogleLogin && (
-													<Button size="sm" variant="outline" disabled={disabled || busy || googleRunning} onClick={() => void mutate("google-login/start", egressActive ? { proxyId: boundProxyId || addProxyId || null } : {})}>
-														<LogIn size={13} /> 重新授权
-													</Button>
-												)}
-												{!isLegacyRtRow && !current && canSwitch && (
-													<Button size="sm" variant="outline" disabled={disabled || busy || googleRunning || isInvalid} onClick={() => void mutate("switch-google", { subject: account.subject })}>
-														切换到此账号
-													</Button>
-												)}
-												<Button size="sm" variant="ghost" disabled={disabled || busy || googleRunning || current} onClick={async () => {
-													if (await confirm({ title: "移除账号？", body: <span className="break-all">确定移除 {accLabel}？</span>, ok: "移除", danger: true })) {
-														await mutate("remove", { subject: account.subject });
-													}
-												}}>移除</Button>
-											</div>
-											{egressActive && !isLegacyRtRow && (
-												<div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line/60 pt-2 text-xs">
-													<span className="shrink-0 text-[11px] font-medium text-mut">代理 IP</span>
-													<Select value={boundProxyId} ariaLabel={`${accLabel} 代理 IP`} testId={`agy-account-proxy-${account.subject}`} disabled={disabled || busy || googleRunning || bindingSubject !== null} className="!h-7 min-w-[200px] flex-1 !text-[11px]" menuMinWidth={240} options={proxyOptions} onChange={(v) => void handleAccountProxyChange(account.subject, accLabel, v || null)} />
-												</div>
-											)}
-											{!officialQuotaUnsupported && !quotaServiceUnavailable && !isLegacyRtRow && (
-												<AgyAccountQuotaCard item={quota.data?.quotas[account.subject]} loading={quota.loading} refreshing={quota.refreshing === account.subject || quota.refreshing === "all"} disabled={disabled || busy || googleRunning || quota.refreshing !== null} onRefresh={() => void quota.refreshSubject(account.subject)} />
-											)}
-										</li>
+										<AgyAccountRow
+											key={account.subject}
+											account={account}
+											current={current}
+											disabled={disabled || busy || googleRunning}
+											canSwitch={canSwitch}
+											canGoogleLogin={canGoogleLogin}
+											egressActive={egressActive}
+											boundProxyId={egress?.bindings.antigravity.accountProxyIds?.[account.subject] ?? ""}
+											proxyOptions={proxyOptions}
+											bindingBusy={bindingSubject !== null}
+											renaming={renamingSubject === account.subject}
+											renameBusy={renamingBusy}
+											quotaItem={quota.data?.quotas[account.subject]}
+											quotaLoading={quota.loading}
+											quotaRefreshingThis={quota.refreshing === account.subject || quota.refreshing === "all"}
+											quotaRefreshingAny={quota.refreshing !== null}
+											showQuota={!officialQuotaUnsupported && !quotaServiceUnavailable}
+											onReauth={() => void mutate("google-login/start", egressActive ? { proxyId: (egress?.bindings.antigravity.accountProxyIds?.[account.subject] ?? "") || addProxyId || null } : {})}
+											onSwitch={() => void mutate("switch-google", { subject: account.subject })}
+											onRemove={async () => {
+												if (await confirm({ title: "移除账号？", body: <span className="break-all">确定移除 {accLabel}？</span>, ok: "移除", danger: true })) {
+													await mutate("remove", { subject: account.subject });
+												}
+											}}
+											onProxyChange={(v) => void handleAccountProxyChange(account.subject, accLabel, v)}
+											onRefreshQuota={() => void quota.refreshSubject(account.subject)}
+											onStartRename={() => setRenamingSubject(account.subject)}
+											onCancelRename={() => setRenamingSubject((cur) => (cur === account.subject ? null : cur))}
+											onRename={handleAccountRename}
+										/>
 									);
 								})}
 							</ul>
 						) : <p className="text-mut">还没有添加的官方账号。</p>}
 						{status.googleLogin?.state === "succeeded" && status.googleLogin.email && (
-							<p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">已添加账号 {sanitizeAntigravityText(status.googleLogin.email)}，点击上方「切换到此账号」即可启用。</p>
+							<p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">已添加账号 {sanitizeAntigravityText(status.googleLogin.email)}，可随时点「改名」设置备注；点击上方「切换到此账号」即可启用。</p>
 						)}
 						{status.googleLogin?.state === "cancelled" && !error && (
 							<p role="status" className="text-xs text-mut">已取消 Google 登录。</p>

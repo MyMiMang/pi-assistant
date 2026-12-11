@@ -220,6 +220,7 @@ test("真实浏览器端到端：统一代理池 CRUD/体检/锁定/409拦截 + 
 			"components/ClaudeEgressSection.tsx",
 			"components/ClaudeIsolatedBrowserCard.tsx",
 			"components/AgyEgressSection.tsx",
+			"components/AgyAccountRow.tsx",
 			"components/AgyAccountsSection.tsx",
 			"components/IsolatedBrowserCard.tsx",
 			"components/ui.tsx",

@@ -65,7 +65,7 @@ function resolveThemeModel(agentId: string, agent: NonNullable<ReturnType<typeof
 		const id = typeof requested.id === "string" ? requested.id.trim() : "";
 		if (!provider || !id) return { ref: null, error: err("model", "required", "模型引用不完整（需要 provider + id）") };
 		if (!models.getModel(provider, id)) return { ref: null, error: err("model", "value", `选的模型（${provider}/${id}）已不存在或不可用，请重新选择；不会自动改用别的模型`, `${provider}/${id}`) };
-		if (!providerConfigured(provider)) return { ref: null, error: err("model", "required", `模型服务「${providerNames().get(provider) ?? provider}」还没登录或缺少凭据，请先在设置 › 模型里配置；不会自动改用别的模型`, provider), info: modelInfo({ provider, id }) };
+		if (!providerConfigured(provider)) return { ref: null, error: err("model", "required", `模型服务「${providerNames().get(provider) ?? provider}」还没登录或缺少凭据，请先在设置 › 模型与渠道里配置；不会自动改用别的模型`, provider), info: modelInfo({ provider, id }) };
 		return { ref: { provider, id }, info: modelInfo({ provider, id }) };
 	}
 	const m = runtime(agentId).modelFor(agent);
@@ -93,7 +93,7 @@ export async function draftTheme(req: ThemeDraftRequest, opts: { signal?: AbortS
 	// 模型在这一轮开始时解析（面板已把选定模型快照进请求，运行中换模型不会混进本轮）。
 	const resolved = resolveThemeModel(agentId, agent, req.model);
 	if (resolved.error) return fail([resolved.error], resolved.info ? { model: resolved.info } : {});
-	if (!resolved.ref) return fail([err("model", "required", "还没有可用的模型：请先在「设置 → 模型」里登录并选一个默认模型")], resolved.info ? { model: resolved.info } : {});
+	if (!resolved.ref) return fail([err("model", "required", "还没有可用的模型：请先在「设置 › 模型与渠道」里登录并选一个默认模型")], resolved.info ? { model: resolved.info } : {});
 
 	const key = `${agentId}:${turnId}`;
 	if (inFlight.has(key)) return fail([err("turnId", "value", "这一轮请求正在处理中（已拦下重复请求，避免重复计费）", turnId)], resolved.info ? { model: resolved.info } : {});

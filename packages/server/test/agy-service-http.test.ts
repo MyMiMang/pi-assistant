@@ -107,7 +107,7 @@ test("一次重新检测最多 1 次 agy models，随后状态查询与再检测
 	copyFileSync(FAKE, real);
 	const cmd = join(dir, "agy");
 	// 计数包装：每次 `agy models` 先记一行，再原样交给假 agy（环境白名单会挡掉自定义变量，所以路径写死在脚本里）
-	writeFileSync(cmd, `#!/bin/sh\nif [ "$1" = "models" ]; then echo models >> ${countFile}; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(real)} "$@"\n`);
+	writeFileSync(cmd, `#!/bin/sh\nif [ "$1" = "models" ]; then echo models >> ${JSON.stringify(countFile)}; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(real)} "$@"\n`);
 	chmodSync(cmd, 0o755);
 	const calls = () => { try { return readFileSync(countFile, "utf8").split("\n").filter(Boolean).length; } catch { return 0; } };
 	const { api } = await start({ PIA_AGY_COMMAND: cmd });

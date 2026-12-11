@@ -146,3 +146,45 @@ test("失败分类：只有官方明确认证拒绝才需要重新登录", () =>
 	assert.equal(classifyAgyFailure(""), "unknown");
 	assert.equal(needsRelogin("unknown"), false);
 });
+
+test("ACP 整理后的续聊只检查实际增量；不支持 load 时超限不发送", async t => {
+	const dir = mkdtempSync(path.join(tmpdir(), "agy-resume-budget-"));
+	const trace = path.join(dir, "trace"), key = "native-resume-budget";
+	let noLoad = false, scenario = "acp-cumulative-with-context";
+	const candidate = createAgyAcpCandidate({ id: "resume-budget", label: "resume", envName: "RESUME", name: "resume-budget",
+		dataDir: dir, command: () => process.execPath, commandArgs: () => [fileURLToPath(new URL("./fixtures/fake-agy.mjs", import.meta.url))],
+		args: () => ["acp"], bridgeBaseUrl: () => "http://127.0.0.1:9", accountScope: () => "legacy", retirePerTurn: true,
+		launchEnv: async () => ({}), extraEnv: () => ({ FAKE_AGY_TRACE: trace, FAKE_AGY_ACP_NO_LOAD: noLoad ? "1" : "0", FAKE_AGY_SCENARIO: scenario }),
+		models: [], notFound: "missing", freshInputMaxChars: 60_000 });
+	registerNativeSessionContext(key, { workspace: dir, requestPermission: async () => "once", isPaused: () => false, onPause: () => () => {} });
+	t.after(() => { candidate.disposeAll(); releaseNativeSessionContext(key); rmSync(dir, { recursive: true, force: true }); });
+	const { convertToLlm } = await import("@earendil-works/pi-coding-agent");
+	const [summary] = convertToLlm([{ role: "compactionSummary", summary: "已整理的旧记录", tokensBefore: 1000, timestamp: 1 }]);
+	const model = { id: "test", provider: "resume-budget", api: "resume-budget", contextWindow: 100_000, maxTokens: 1000, input: ["text"] } as never;
+	const user = (content: string, timestamp: number) => ({ role: "user" as const, content, timestamp });
+	const run = async (messages: Parameters<typeof normalizeContext>[0]["messages"], systemPrompt: string) => {
+		const context = normalizeContext({ systemPrompt, messages, tools: [{ name: "read", description: "read", parameters: { type: "object", properties: {} } }] });
+		const stream = candidate.channel.streamSimple(model, context, { sessionId: key });
+		for await (const _ of stream) {}
+		return stream.result();
+	};
+	const largeSystem = "系统".repeat(14_000);
+	const first = user("a".repeat(20_000), 2);
+	const firstResult = await run([summary, first], largeSystem);
+	assert.notEqual(firstResult.stopReason, "error", firstResult.errorMessage ?? "first prompt failed");
+	assert.equal(firstResult.usage.input, 123);
+	assert.equal(firstResult.usage.output, 0);
+	const second = user("短增量", 3);
+	scenario = "acp-cumulative-without-context";
+	const secondResult = await run([summary, first, firstResult, second], largeSystem);
+	assert.notEqual(secondResult.stopReason, "error", secondResult.errorMessage ?? "resume failed");
+	assert.equal(secondResult.usage.input, 0, "无占用通知时不采信超窗累计");
+	const turns = () => readFileSync(trace, "utf8").trim().split("\n").map(s => JSON.parse(s)).filter(e => e.event === "turn");
+	assert.match(turns()[1].text, /短增量/);
+	assert.doesNotMatch(turns()[1].text, /a{100}|系统系统/);
+	noLoad = true;
+	const blocked = await run([summary, first, firstResult, second, secondResult, user("又一条短增量", 4)], largeSystem);
+	assert.equal(blocked.stopReason, "error");
+	assert.match(blocked.errorMessage ?? "", /超出模型容量/);
+	assert.equal(turns().length, 2);
+});

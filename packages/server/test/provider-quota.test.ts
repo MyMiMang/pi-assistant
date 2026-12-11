@@ -11,7 +11,7 @@ const agy: AgyQuotaMapResponse = { activeKey: "private-subject", cooldownMs: 30_
 	"private-subject": { status: "ok", fetchedAt: 1000, cached: true, tier: "Google AI Pro", groups: [
 		{ id: "claude-gpt", label: "raw@example.com", models: ["Bearer secret"], remainingFraction: .3, resetTime: "2026-11-30T12:00:00Z", buckets: [
 			{ id: "weekly", label: "weekly", window: "weekly", remainingFraction: .3, resetTime: null },
-			{ id: "secret", label: "refresh_token=secret", window: "5h", remainingFraction: .5, resetTime: null },
+			{ id: "secret", label: "refresh_token=secret", window: "5h", remainingFraction: .5 },
 		] },
 		{ id: "gemini-flash", label: "Gemini Flash", models: ["Flash"], remainingFraction: .8, buckets: [] },
 		{ id: "gemini-pro", label: "Gemini Pro", models: ["Pro"], remainingFraction: .6, buckets: [] },
@@ -28,6 +28,9 @@ test("AGY 按当前模型排序，官方周期桶不重复展示分组；不暴�
 	assert.deepEqual(claude.windows.slice(0, 2).map(w => w.label), ["Claude & GPT · 5 小时额度", "Claude & GPT · 周额度"]);
 	assert.equal(claude.windows[0].resetTime, "2026-11-30T12:00:00.000Z");
 	assert.equal(claude.windows[1].resetTime, null);
+	const epoch = structuredClone(agy);
+	epoch.quotas[epoch.activeKey!].groups[0].buckets[1].resetTime = "1970-01-01T00:00:00Z";
+	assert.equal(adaptAgyQuota(epoch, "claude").windows[0].resetTime, null);
 	assert.doesNotMatch(JSON.stringify(claude), /secret|subject|example\.com|Bearer|access_token|refresh_token/);
 	assert.equal(adaptAgyQuota({ ...agy, activeKey: null }).status, "unavailable");
 	assert.doesNotMatch(JSON.stringify(result), /secret|subject|example\.com|Bearer|access_token|refresh_token/);
@@ -76,8 +79,8 @@ test("统一分发：被动刷新和未知渠道不启动任何 CLI 或 AGY 请�
 test("官方 AGY 额度：服务与两个 HTTP 入口均零上游调用", async () => {
 	let calls = 0;
 	const forbidden = async () => { calls++; throw Error("禁止旧额度接口"); };
-	const service = createProviderQuotaService({ agy: { get: forbidden, refresh: forbidden }, codex: { installed: () => false, hub: () => undefined, probe: forbidden } });
-	const expected = { provider: "antigravity", mode: "unsupported", status: "unavailable", reason: "official_unsupported", message: "官方未提供额度查询", fetchedAt: null, cached: false, windows: [] };
+	const service = createProviderQuotaService({ codex: { installed: () => false, hub: () => undefined, probe: forbidden } });
+	const expected = { provider: "antigravity", mode: "unsupported", status: "unavailable", reason: "official_unsupported", message: "官方暂未提供额度查询", fetchedAt: null, cached: false, windows: [] };
 	try {
 		for (const refresh of [false, true]) assert.deepEqual(await service.read("antigravity", undefined, refresh), expected);
 		const app = new Hono<Env>();
@@ -111,4 +114,23 @@ test("统一额度 REST：本机和已配对设备可用，未配对拒绝；校
 		assert.equal((await request("/api/quota/refresh", { method: "POST", headers, body: "{" })).status, 400);
 		assert.equal((await request("/api/quota/refresh", { method: "POST", headers, body: JSON.stringify({ provider: "mock", extra: "x".repeat(5000) }) })).status, 413);
 	}
+});
+
+test("官方 AGY 已注入时两个 HTTP 入口走官方服务", async () => {
+	const calls: string[] = [];
+	const service = createProviderQuotaService({
+		agy: { get: async () => { calls.push("get"); return agy; }, refresh: async () => { calls.push("refresh"); return agy; } },
+		codex: { installed: () => false, hub: () => undefined, probe: async () => { throw Error("unexpected"); } },
+	});
+	try {
+		const app = new Hono<Env>();
+		app.use("*", async (c, next) => { c.set("caller", { local: true, deviceId: null, owner: false, ip: "fixture" }); return next(); });
+		mountQuotaRoutes(app, service.read);
+		for (const response of [await app.request("/api/quota?provider=antigravity"),
+			await app.request("/api/quota/refresh", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "antigravity" }) })]) {
+			assert.equal(response.status, 200);
+			assert.equal((await response.json()).mode, "active");
+		}
+		assert.deepEqual(calls, ["get", "refresh"]);
+	} finally { service.dispose(); }
 });

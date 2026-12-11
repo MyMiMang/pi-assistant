@@ -85,7 +85,7 @@ function mountFixture(accountVault, quotaObj) {
 	app.get("/", (c) => c.html(html));
 	app.get("/test.js", (c) => c.body(script, 200, { "Content-Type": "text/javascript" }));
 	app.get("/api/models/antigravity", (c) => c.json(accountVault
-		? { installed: true, platformSupported: true, loggedIn: true, registered: true, authMode: "official-cli", needsLogin: false, quota: { available: false, reason: "official-unsupported" }, legacy: { rtImport: "deprecated" } }
+		? { installed: true, platformSupported: true, loggedIn: true, registered: true, authMode: "official-cli", needsLogin: false, legacy: { rtImport: "deprecated" } }
 		: { installed: true, platformSupported: true, loggedIn: false }));
 	mountAgyRtImport(app, undefined, accountVault, quotaObj);
 	return app;
@@ -103,10 +103,45 @@ const listen = async (app) => {
 
 let browser;
 try {
-	const base = await listen(mountFixture(vault, { get: async () => ({}), refresh: async () => ({}) }));
+	const quotaSample = {
+		activeKey: accA.profileId,
+		cooldownMs: 30_000,
+		quotas: {
+			[accA.profileId]: {
+				status: "ok",
+				fetchedAt: Date.now(),
+				cached: false,
+				groups: [
+					{
+						id: "gemini",
+						label: "Gemini",
+						models: ["Gemini 4 Neon"],
+						remainingFraction: 0.9,
+						resetTime: "2026-12-17T17:53:51.000Z",
+						buckets: [
+							{ id: "gemini-5h", label: "5 小时额度", window: "5h", remainingFraction: 0.91, resetTime: "2026-12-17T17:53:51.000Z" },
+							{ id: "gemini-weekly", label: "周额度", window: "weekly", remainingFraction: 0.9, resetTime: "2026-12-17T17:53:51.000Z" },
+						],
+					},
+					{
+						id: "claude-gpt",
+						label: "Claude & GPT",
+						models: [],
+						remainingFraction: 1,
+						resetTime: null,
+						buckets: [
+							{ id: "claude-gpt-5h", label: "5 小时额度", window: "5h", remainingFraction: 1, resetTime: null },
+							{ id: "claude-gpt-weekly", label: "周额度", window: "weekly", remainingFraction: 1, resetTime: null },
+						],
+					},
+				],
+			},
+		},
+	};
+	const base = await listen(mountFixture(vault, { get: async () => quotaSample, refresh: async () => quotaSample }));
 	const disabledBase = await listen(mountFixture());
 
-	// 1) 直调安全门禁：无同源先 403；旧 RT 写入/切换固定 410；额度端口固定 official_unsupported
+	// 1) 直调安全门禁：无同源先 403；旧 RT 写入/切换固定 410；官方额度与改名接口契约正常
 	const postRaw = async (suffix, body, extraHeaders = {}) => {
 		const res = await fetch(base + path + suffix, {
 			method: "POST",
@@ -119,6 +154,7 @@ try {
 	assert.equal((await postRaw("/switch", { subject: legacyRt.subject })).status, 403);
 	assert.equal((await postRaw("/switch-google", { subject: accB.profileId })).status, 403);
 	assert.equal((await postRaw("/quota/refresh", {})).status, 403);
+	assert.equal((await postRaw("/rename", { subject: accA.profileId, label: "非法无源" })).status, 403);
 	const rAdd410 = await postRaw("", { refreshToken: "rt:retired" }, { origin: base });
 	const rSw410 = await postRaw("/switch", { subject: legacyRt.subject }, { origin: base });
 	assert.equal(rAdd410.status, 410);
@@ -129,8 +165,9 @@ try {
 	const qRefresh = await postRaw("/quota/refresh", {}, { origin: base });
 	assert.equal(qGet.status, 200);
 	assert.equal(qGet.cache, "no-store");
-	assert.deepEqual(qGet.body, { available: false, reason: "official_unsupported", buckets: [] });
-	assert.deepEqual(qRefresh.body, { available: false, reason: "official_unsupported", buckets: [] });
+	assert.equal(qGet.body?.quotas?.[accA.profileId]?.status, "ok");
+	assert.equal(qRefresh.status, 200);
+	assert.equal(qRefresh.body?.quotas?.[accA.profileId]?.status, "ok");
 
 	browser = await chromium.launch({
 		executablePath: process.env.CHROME ?? (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
@@ -178,18 +215,31 @@ try {
 		return { post, readback };
 	};
 
-	// 2) 页面首载：官方账号 + 失效账号 + 加密库历史 RT 只读；零旧 RT 入口、额度显示 official_unsupported
+	// 2) 页面首载：官方账号 + 失效账号 + 加密库历史 RT 只读；零旧 RT 入口、官方双周期额度与当前账号行内改名
 	const initGet = response(base);
 	await page.goto(base);
 	await checkHttp(initGet, 200, (b) => assert.ok(b.available && b.current?.subject === accA.profileId && b.accounts.length === 4));
 	await text(dialog, `当前账号：${accA.label}`);
-	await dialog.getByTestId("agy-accounts-quota-unsupported").waitFor();
-	assert.match(await dialog.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方未提供额度查询/);
-	assert.equal(await dialog.getByTestId("agy-quota-refresh-all").count(), 0);
+	await dialog.getByTestId("agy-account-quota").first().waitFor();
+	assert.match(await dialog.innerText(), /Gemini/);
+	assert.match(await dialog.innerText(), /5 小时额度 91%/);
+	assert.doesNotMatch(await dialog.innerText(), /1月1日/);
+	assert.equal(await dialog.getByTestId("agy-quota-refresh-all").count(), 1);
 	assert.equal(await page.getByRole("button", { name: "用 RT 导入账号" }).count(), 0);
 	assert.equal(await page.getByLabel("刷新令牌（RT）").count(), 0);
 	assert.equal(await page.getByRole("button", { name: "管理账号", exact: true }).count(), 0);
 	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "390px 窄屏无横向溢出");
+
+	// 当前官方账号原地改名（不占 agyAccountGate、不切换账号）
+	const renamePost = response(base, "/rename", "POST");
+	await dialog.getByTestId(`agy-account-rename-${accA.profileId}`).click();
+	const renameInput = dialog.getByTestId(`agy-account-rename-input-${accA.profileId}`);
+	await renameInput.fill("主力办公号");
+	await dialog.getByTestId("agy-account-rename-save").click();
+	await checkHttp(renamePost, 200, { ok: true, subject: accA.profileId, label: "主力办公号", email: "主力办公号" });
+	await text(dialog, "当前账号：主力办公号");
+	assert.equal(activeAgyRtAccount()?.email, "主力办公号");
+	accA.label = "主力办公号";
 
 	// 失效官方账号：禁用切换并提供重新授权
 	const invRow = dialog.getByTestId(`agy-account-invalid-${accInv.profileId}`);

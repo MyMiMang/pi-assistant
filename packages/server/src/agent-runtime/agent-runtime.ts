@@ -142,7 +142,7 @@ export class AgentRuntime {
 	}
 
 	private unavailableModel() {
-		return cliModelError(getAgent(this.id)?.model_provider) ?? "还没有可用的模型。请先在「设置 → 模型」里登录一个模型服务并选择默认模型。";
+		return cliModelError(getAgent(this.id)?.model_provider) ?? "还没有可用的模型。请先在「设置 › 模型与渠道」里登录一个模型服务并选择默认模型。";
 	}
 
 	async ensure(): Promise<AgentSession | null> {
@@ -183,7 +183,8 @@ export class AgentRuntime {
 	}
 
 	private async loadSession(revision: number): Promise<AgentSession | null> {
-		const a = getAgent(this.id)!;
+		const a = getAgent(this.id);
+		if (!a) return null;
 		const model = await this.resolveModel(a).catch(e => {
 			if (cliServiceFor(a.model_provider)) return null;
 			throw e;

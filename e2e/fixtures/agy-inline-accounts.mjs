@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { stableShot } from "./stable-shot.mjs";
 
-// 复用完整设置工作台与隔离请求，验证官方 Google 账号管理、历史 RT 只读与「官方未提供额度查询」口径。
+// 复用完整设置工作台与隔离请求，验证官方 Google 账号管理、历史 RT 只读与「官方暂未提供额度查询」降级口径。
 export async function checkInlineAccounts(page, base, root) {
 	const shots = join(root, "artifacts/agy-inline-accounts");
 	mkdirSync(shots, { recursive: true });
@@ -63,7 +63,7 @@ export async function checkInlineAccounts(page, base, root) {
 			await page.getByTestId("cli-nav-antigravity").click();
 			await section.getByText("官方主号", { exact: true }).waitFor();
 			await section.getByTestId("agy-accounts-quota-unsupported").waitFor();
-			assert.match(await section.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方未提供额度查询/);
+			assert.match(await section.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方暂未提供额度查询/);
 			assert.doesNotMatch(await section.innerText(), /5 小时额度|周额度|额度充足|0%/);
 			assert.equal(await section.getByTestId("agy-quota-refresh-all").count(), 0);
 			assert.equal(await section.getByTestId("agy-account-quota").count(), 0);
@@ -95,7 +95,7 @@ export async function checkInlineAccounts(page, base, root) {
 		await page.getByTestId("confirm-ok").click();
 		await page.waitForFunction(() => !document.querySelector('[data-testid="agy-rt-readonly-acct_rt_old"]'));
 		assert.equal(mutations.some((m) => m.path === "/api/agy-rt-import" || m.path === "/api/agy-rt-import/switch"), false, "不得调用已废止的旧 RT 写/切接口");
-		console.log("PASS 内联账号：官方登录/切号、历史 RT 只读与移除、官方未提供额度查询、零轮询、浅深色与 390 截图");
+		console.log("PASS 内联账号：官方登录/切号、历史 RT 只读与移除、官方暂未提供额度查询、零轮询、浅深色与 390 截图");
 	} finally {
 		await page.unroute(pattern, handler);
 		await page.setViewportSize({ width: 1280, height: 900 });

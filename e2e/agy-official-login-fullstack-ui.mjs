@@ -2,7 +2,7 @@
  * Antigravity 官方 Google 登录与跨账号全链路端到端测试（真实 startTempServer + 假 agy 无头登录 + 浏览器）。
  * 复用 fixtures/temp-server.mjs 与 fixtures/managed-agy-binary.mjs，不使用真实账号、Terminal、外网、生产数据或付费模型。
  * 覆盖：官方登录状态、410 废止旧 RT 接口、历史 RT 只读展示、原聊天选模型与切号保留草稿/历史/档案隔离、
- * 设置与顶部上下文圆圈均统一显示「官方未提供额度查询」且无假百分比，以及 390px 窄屏无横向溢出。
+ * 设置与顶部上下文圆圈均统一展示官方只读双周期额度（并过滤 1970 占位时间）、支持当前账号行内改名，以及 390px 窄屏无横向溢出。
  */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -153,7 +153,7 @@ try {
 	assert.equal(await card.getAttribute("data-logged-in"), "false");
 	assert.match(await page.getByTestId("antigravity-status").innerText(), /已安装 v1\.0\.0.*未登录/s);
 
-	// 2) 官方无头登录账号 1：CliAgentCard 登录 -> AgyAccountsSection 显示官方档案与「官方未提供额度查询」
+	// 2) 官方无头登录账号 1：CliAgentCard 登录 -> AgyAccountsSection 显示官方档案与官方只读双周期额度
 	await card.getByRole("button", { name: "登录", exact: true }).click();
 	await wait(async () => (await card.getAttribute("data-logged-in")) === "true");
 	await wait(async () => (await card.getAttribute("data-registered")) === "true");
@@ -161,10 +161,12 @@ try {
 	assert.equal(await page.getByTestId("antigravity-hint").count(), 0);
 	const section = page.getByTestId("agy-accounts-section");
 	await section.waitFor();
-	await section.getByTestId("agy-accounts-quota-unsupported").waitFor();
-	assert.match(await section.getByTestId("agy-accounts-quota-unsupported").innerText(), /官方未提供额度查询/);
-	assert.equal(await section.getByTestId("agy-quota-refresh-all").count(), 0);
-	assert.doesNotMatch(await section.innerText(), /5 小时额度|周额度|0%/);
+	await section.getByTestId("agy-account-quota").first().waitFor();
+	await wait(async () => /5 小时额度/.test(await section.innerText()));
+	assert.match(await section.innerText(), /Gemini/);
+	assert.match(await section.innerText(), /Claude & GPT/);
+	assert.doesNotMatch(await section.innerText(), /1月1日/);
+	assert.equal(await section.getByTestId("agy-quota-refresh-all").count(), 1);
 	assert.equal(await section.getByRole("button", { name: "用 RT 导入账号" }).count(), 0);
 	assert.equal(await section.getByLabel("刷新令牌（RT）").count(), 0);
 	assert.equal(await page.getByRole("button", { name: "管理账号", exact: true }).count(), 0);
@@ -178,6 +180,12 @@ try {
 	assert.equal(acct1.source, "google");
 	assert.equal(currentSubject(rtAfterFirst), acct1.subject);
 	await section.getByText(`当前账号：${acct1.label}`, { exact: true }).waitFor();
+
+	// 2b) 原地改名当前使用中的官方账号 1
+	await section.getByTestId(`agy-account-rename-${acct1.subject}`).click();
+	await section.getByTestId(`agy-account-rename-input-${acct1.subject}`).fill("主力一号");
+	await section.getByTestId("agy-account-rename-save").click();
+	await section.getByText("当前账号：主力一号", { exact: true }).waitFor();
 
 	const agyCaps1 = readCaptures().filter((c) => c.args[0] === "acp" && !c.args.includes("--login"));
 	assert.ok(agyCaps1.length >= 1, "账号 1 官方登录探测必须执行 acp");
@@ -197,7 +205,7 @@ try {
 	const home2 = readCaptures().filter((c) => c.args[0] === "acp" && !c.args.includes("--login")).map((c) => c.home).find((h) => h !== home1);
 	assert.ok(home2 && /\/agy-acp\/[0-9a-f]+\/home$/.test(home2), "账号 2 必须落在独立 /agy-acp/<hash>/home 目录");
 
-	// 4) 核验服务端 HTTP 契约：旧 RT 写/切 410（无 origin 先 403）、两处额度端点一致报 official_unsupported
+	// 4) 核验服务端 HTTP 契约：旧 RT 写/切 410（无 origin 先 403）、两处额度端点返回官方只读双周期额度且过滤 1970 占位时间
 	const badOrigin = await reqJson("/api/agy-rt-import", "POST", { refreshToken: "rt:bad" });
 	assert.equal(badOrigin.status, 403);
 	const retiredAdd = await reqJson("/api/agy-rt-import", "POST", { refreshToken: "rt:retired" }, { origin: base });
@@ -208,14 +216,15 @@ try {
 	assert.equal(retiredSwitch.data?.error, "rt_import_deprecated");
 
 	const rtQuota = await j("/api/agy-rt-import/quota");
-	assert.deepEqual(rtQuota, { available: false, reason: "official_unsupported", buckets: [] });
+	assert.equal(rtQuota.quotas?.[acct1.subject]?.status, "ok");
+	assert.equal(rtQuota.quotas?.[acct1.subject]?.groups?.find((g) => g.id === "claude-gpt")?.resetTime, null);
 	const rtQuotaRefresh = await j("/api/agy-rt-import/quota/refresh", "POST", {});
-	assert.deepEqual(rtQuotaRefresh, { available: false, reason: "official_unsupported", buckets: [] });
+	assert.equal(rtQuotaRefresh.quotas?.[acct1.subject]?.status, "ok");
 	const ctxQuotaApi = await j("/api/quota?provider=antigravity&model=claude-sonnet-5-5");
-	assert.equal(ctxQuotaApi.mode, "unsupported");
-	assert.equal(ctxQuotaApi.status, "unavailable");
-	assert.equal(ctxQuotaApi.reason, "official_unsupported");
-	assert.equal(ctxQuotaApi.message, "官方未提供额度查询");
+	assert.equal(ctxQuotaApi.mode, "active");
+	assert.equal(ctxQuotaApi.status, "ok");
+	assert.ok(ctxQuotaApi.windows.length >= 4);
+	assert.equal(ctxQuotaApi.windows.every((w) => !w.resetTime || Date.parse(w.resetTime) > 86_400_000), true);
 
 	// 5) 历史 RT 只读验证（launch-memory 无加密库，仅对 GET 透传追加一条历史 RT 数据再立即 unroute）
 	const legacyRoute = async (route) => {
@@ -237,7 +246,7 @@ try {
 	await stableShot(page, section, join(OUT, "01-settings-accounts-and-legacy-rt.png"));
 	await page.unroute("**/api/agy-rt-import", legacyRoute);
 
-	// 6) 原聊天选 Antigravity 模型 + 顶部圆圈显示「官方未提供额度查询」 + 发首轮 + 保留草稿从设置切到账号 2 并续聊
+	// 6) 原聊天选 Antigravity 模型 + 顶部圆圈展示官方只读双周期额度 + 发首轮 + 保留草稿从设置切到账号 2 并续聊
 	await wait(async () => (await j("/api/models")).some((m) => m.provider === "antigravity" && m.id === "claude-sonnet-5-5"));
 	await page.goto(`${base}/?agent=${agent.id}`);
 	const menu = await openModelMenu(page);
@@ -253,13 +262,12 @@ try {
 	await pop.waitFor();
 	const quotaSec = pop.locator('[data-testid="context-quota-section"]:not([data-status="loading"])');
 	await quotaSec.waitFor();
-	assert.equal(await quotaSec.getAttribute("data-status"), "unavailable");
-	assert.equal(await quotaSec.getAttribute("data-reason"), "official_unsupported");
-	assert.match(await quotaSec.innerText(), /官方暂未提供额度/);
-	assert.match(await quotaSec.innerText(), /官方未提供额度查询/);
-	assert.equal(await quotaSec.getByTestId("context-quota-refresh").count(), 0);
-	assert.doesNotMatch(await quotaSec.innerText(), /0%/);
-	await stableShot(page, pop, join(OUT, "02-chat-top-quota-unsupported.png"));
+	assert.equal(await quotaSec.getAttribute("data-status"), "ok");
+	assert.match(await quotaSec.innerText(), /Claude & GPT/);
+	assert.match(await quotaSec.innerText(), /5 小时额度/);
+	assert.doesNotMatch(await quotaSec.innerText(), /1月1日/);
+	assert.equal(await quotaSec.getByTestId("context-quota-refresh").count(), 1);
+	await stableShot(page, pop, join(OUT, "02-chat-top-quota-active.png"));
 	await ring.click();
 	await pop.waitFor({ state: "hidden" });
 
@@ -277,7 +285,7 @@ try {
 	await page.getByTestId("settings-dialog").waitFor();
 	await page.locator('[data-tab="models"]').click();
 	await openAntigravitySettingsTab(page);
-	await section.getByTestId("agy-accounts-quota-unsupported").waitFor();
+	await section.getByTestId("agy-account-quota").first().waitFor();
 	await section.getByRole("listitem").filter({ hasText: acct2.label }).getByRole("button", { name: "切换到此账号", exact: true }).click();
 	await section.getByText(`当前账号：${acct2.label}`, { exact: true }).waitFor();
 	await wait(async () => currentSubject(await j("/api/agy-rt-import")) === acct2.subject);
@@ -288,12 +296,14 @@ try {
 	await page.locator("main").locator("text=/你好，收到：[\\s\\S]*第一轮消息：使用官方一号/").last().waitFor();
 	assert.equal(await composer.inputValue(), draftText, "切号返回后未发送草稿必须完整保留");
 
-	// 重开顶部上下文圆圈：仍统一显示「官方未提供额度查询」且无假额度/刷新按钮
+	// 重开顶部上下文圆圈：切号后刷新仍正常展示官方只读双周期额度且无 1970 占位时间
 	await ring.click();
 	await pop.waitFor();
 	await quotaSec.waitFor();
-	assert.match(await quotaSec.innerText(), /官方未提供额度查询/);
-	assert.equal(await quotaSec.getByTestId("context-quota-refresh").count(), 0);
+	assert.equal(await quotaSec.getAttribute("data-status"), "ok");
+	assert.match(await quotaSec.innerText(), /5 小时额度/);
+	assert.doesNotMatch(await quotaSec.innerText(), /1月1日/);
+	assert.equal(await quotaSec.getByTestId("context-quota-refresh").count(), 1);
 	await ring.click();
 	await pop.waitFor({ state: "hidden" });
 
@@ -326,7 +336,7 @@ try {
 	assertNoSensitiveLeak(server.logs(), "服务端日志");
 	assert.equal(await page.evaluate(() => window.__nativeDialogs ?? 0), 0, "不得调用原生弹窗");
 	assert.deepEqual(errors, [], `不应有 pageerror: ${errors.join("; ")}`);
-	console.log("PASS 全链路真实 HTTP + 官方档案假登录：登录/多号隔离/历史 RT 只读/410 废止/原聊天切号留草稿/设置与顶部额度「官方未提供额度查询」");
+	console.log("PASS 全链路真实 HTTP + 官方档案假登录：登录/改名/多号隔离/历史 RT 只读/410 废止/原聊天切号留草稿/设置与顶部官方只读双周期额度");
 } catch (err) {
 	const mainText = await browser?.contexts?.()?.[0]?.pages?.()?.[0]?.locator("main")?.innerText?.().catch(() => "");
 	const agyState = await reqJson("/api/models/antigravity").catch(() => null);

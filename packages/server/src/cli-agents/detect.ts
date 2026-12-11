@@ -63,7 +63,7 @@ export interface DetectOptions {
 /** 检测是否安装、版本、是否已登录。永不抛错。 */
 export async function detectClaude(opts: DetectOptions = {}): Promise<ClaudeStatus> {
 	const command = opts.command;
-	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 Claude Code：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。" };
+	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 Claude Code：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。" };
 	let env: NodeJS.ProcessEnv;
 	try {
 		const { prepareClaudeEnv } = await import("../claude-egress/guard.ts");
@@ -102,7 +102,7 @@ export interface CodexStatus {
 /** 检测 codex 是否安装、版本、是否已登录（`codex login status` 退出码 0 = 已登录）。永不抛错，不读任何凭证文件。 */
 export async function detectCodex(opts: DetectOptions = {}): Promise<CodexStatus> {
 	const command = opts.command;
-	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 Codex：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。" };
+	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 Codex：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。" };
 	const env = buildCodexEnv({ baseEnv: opts.baseEnv, command, extra: opts.extraEnv });
 	const timeout = opts.timeoutMs ?? 15_000;
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], env, timeout);
@@ -136,7 +136,7 @@ export async function listAgyModels(command: string, opts: Omit<DetectOptions, "
 /** 检测 agy 是否安装、版本、是否已登录。永不抛错。 */
 export async function detectAgy(opts: DetectOptions = {}): Promise<AgyStatus> {
 	const command = opts.command;
-	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 Antigravity：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。" };
+	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 Antigravity：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。" };
 	const env = buildAgyEnv({ dataDir: opts.dataDir, homeOverride: opts.homeOverride, baseEnv: opts.baseEnv, command, extra: opts.extraEnv });
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], env, opts.timeoutMs ?? 15_000, opts.signal);
 	if (ver.failed) return { installed: false, command, loggedIn: false, error: `运行 agy 失败：${ver.failed}` };
@@ -180,7 +180,7 @@ export async function listOpencodeModels(command: string, opts: OpencodeDetectOp
 /** 检测 opencode 是否安装、版本、登录凭据在不在。永不抛错，不读任何凭证文件。 */
 export async function detectOpencode(opts: OpencodeDetectOptions): Promise<OpencodeStatus> {
 	const command = opts.command;
-	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 OpenCode：到 设置 › 模型服务 › 编程工具 里点「安装」，装好后点「登录」。" };
+	if (!command) return { installed: false, loggedIn: false, error: "还没在 Pi 里安装 OpenCode：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。" };
 	const ver = await run(command, [...(opts.commandArgs ?? []), "--version"], buildOpencodeEnv({ baseEnv: opts.baseEnv, command, dataDir: opts.dataDir, extra: opts.extraEnv }), opts.timeoutMs ?? 15_000);
 	if (ver.failed) return { installed: false, command, loggedIn: false, error: `运行 opencode 失败：${ver.failed}` };
 	const version = /\d+\.\d+\.\d+\S*/.exec(ver.stdout)?.[0];

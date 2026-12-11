@@ -13,7 +13,7 @@
  */
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { AcpInactivity, type AcpClock } from "./acp-inactivity.ts";
+import { ACP_IDLE_MS, ACP_TOOL_IDLE_MS, AcpInactivity, type AcpClock } from "./acp-inactivity.ts";
 import { nativeMcpServers } from "./native-mcp.ts";
 import { acpUsageOf, configValues, convertAcpUpdate, pickAllowOption, pickEffort, pickOnceOption, type AcpEvent, type NativeAcpToolEvent } from "./acp-events.ts";
 import type { TokenUsage } from "./events.ts";
@@ -24,8 +24,7 @@ import { toolBridge, type BridgeCall, type BridgeRun, type CallToolResult, type 
 export const ACP_PARALLEL_WAIT_MS = 300;
 /** 桥收到的数量已经不少于 ACP 报告的数量后，再安静多久才算收齐（ACP 报告第二个工具比第一个的 MCP 请求还晚几十毫秒，实测） */
 export const ACP_SETTLE_MS = 50;
-/** 空闲多久退出 */
-export const ACP_IDLE_MS = 10 * 60_000;
+export { ACP_IDLE_MS, ACP_TOOL_IDLE_MS } from "./acp-inactivity.ts";
 /** 取消后等多久再关进程（让它体面收尾） */
 const ABORT_GRACE_MS = 1500;
 /** 握手阶段每个请求的超时 */
@@ -74,8 +73,8 @@ export type AcpItem =
 	/** `id` 是交给 Pi 的 toolCall id（带进程随机前缀，跨进程不重复）；`key` 是工具桥配对键 */
 	| { type: "tool_call"; id: string; key: string; name: string; args: Record<string, unknown> }
 	| { type: "tools_ready" }
-	/** 一轮结束：`session/prompt` 的回包（或握手 / 提示出错）。`usage` 只是**最后一次模型调用**的 */
-	| { type: "result"; stopReason: string; isError: boolean; text: string; usage: TokenUsage; sessionId: string };
+	/** 一轮结束：`session/prompt` 的回包（或握手 / 提示出错） */
+	| { type: "result"; stopReason: string; isError: boolean; text: string; usage: TokenUsage; sessionId: string; context?: { used: number; size: number }; cause?: unknown };
 
 export interface AcpExit extends RpcExit {
 	/** 是我们主动中止的（abort） */
@@ -128,6 +127,7 @@ export interface AcpProcessOptions {
 	/** 等待 MCP 宿主审批时也暂停无事件保护。 */
 	isWaitingForApproval?: () => boolean;
 	inactivityMs?: number;
+	toolInactivityMs?: number;
 	clock?: AcpClock;
 }
 
@@ -178,17 +178,20 @@ export class AcpProcess {
 	private handshakeDone = false;
 	/** 能力不支持 load 而新建，必须使用上层提供的完整历史输入。 */
 	private freshFallback = false;
+	private turnContext?: { used: number; size: number };
 	private readonly replayTools = new Set<string>();
 	private readonly permissions = new Map<number | string, AbortController>();
+	private readonly runningNativeTools = new Set<string>();
 	private readonly inactivity: AcpInactivity;
 	private nativeOptions: Array<{ id: string; category?: unknown; values: string[] }> = [];
  private legacyModels: string[] = [];
 
 	constructor(private readonly opts: AcpProcessOptions) {
 		this.sessionId = opts.sessionId;
-		this.inactivity = new AcpInactivity(opts.inactivityMs ?? ACP_IDLE_MS, () => this.permissions.size > 0 || !!opts.isWaitingForApproval?.(), () => {
+		this.inactivity = new AcpInactivity(() => this.runningNativeTools.size ? (opts.toolInactivityMs ?? opts.inactivityMs ?? ACP_TOOL_IDLE_MS) : (opts.inactivityMs ?? ACP_IDLE_MS), () => this.permissions.size > 0 || !!opts.isWaitingForApproval?.(), () => {
+			const message = this.runningNativeTools.size ? "工具执行长时间没有任何新进展，已停止这一轮" : "编程工具长时间没有任何动静，已停止这一轮";
 			this.abort();
-			this.deliverResult(true, "编程工具长时间没有任何动静，已停止这一轮", "inactivity");
+			this.deliverResult(true, message, "inactivity");
 		}, opts.clock);
 		this.bridgeRun = (opts.bridge ?? toolBridge).register({
 			tools: opts.tools,
@@ -345,13 +348,13 @@ export class AcpProcess {
 		}
 	}
 
-	private deliverResult(isError: boolean, text: string, stopReason: string, usage: TokenUsage = emptyUsage()): void {
+	private deliverResult(isError: boolean, text: string, stopReason: string, usage: TokenUsage = emptyUsage(), cause?: unknown): void {
 		this.promptRunning = false;
 		this.acceptingUpdates = false;
-		this.inactivity.stop();
+		this.inactivity.stop(); this.runningNativeTools.clear();
 		this.cancelPermissions();
 		this.clearCollect();
-		this.deliver({ type: "result", stopReason, isError, text, usage, sessionId: this.sessionId ?? "" });
+		this.deliver({ type: "result", stopReason, isError, text, usage, sessionId: this.sessionId ?? "", context: this.turnContext, cause });
 		if (this.aborted) { if (stopReason !== "inactivity") this.client?.close(); }
 		else this.armIdle();
 	}
@@ -367,14 +370,14 @@ export class AcpProcess {
 	}
 
 	/** 往命令行发一轮用户输入（ACP 内容块）。进程已结束返回 false。 */
-	sendPrompt(prompt: unknown[], model: string, effort: string | undefined, freshPrompt?: unknown[]): boolean {
+	sendPrompt(prompt: unknown[], model: string, effort: string | undefined, freshPrompt?: unknown[], checkFallback?: () => void): boolean {
 		if (this.dead || !this.client || (this.opts.profile.mode === "native" && (this.promptRunning || this.opts.isPaused?.()))) return false;
 		clearTimeout(this.idleTimer);
 		this.turn = { acpIds: new Set(), acp: 0, bridge: 0, collecting: false };
-		// 常驻进程复用：上一轮的工具去重记录必须清掉，否则同 id 的新调用会被当成重复而回「已取消」；
-		// 同时记下本轮序号，回填时用它拒掉上一轮晚到的结果
+		// 每轮更新工具序号，防止重复计数和迟到结果串轮。
 		this.bridgeTurn = this.bridgeRun.beginTurn();
 		this.toolTurns.clear();
+		this.turnContext = undefined; this.runningNativeTools.clear();
 		this.promptRunning = true;
 		const c = this.client;
 		this.ready = this.ready
@@ -383,7 +386,7 @@ export class AcpProcess {
 				await this.configure(model, effort);
 				if (this.aborted || this.opts.isPaused?.()) { this.abort(); return; }
 				if (this.freshFallback && !freshPrompt) throw new Error("原生 ACP 不支持 load，需上层提供完整历史和首条人设以新建会话");
-				// load 期间的回放不展示；没有通用 replay-end，已见历史工具 ID 继续去重。
+				if (this.freshFallback) checkFallback?.();
 				const pending = c.request<unknown>("session/prompt", { sessionId: this.sessionId, prompt: this.freshFallback ? freshPrompt : prompt }, 0);
 				this.freshFallback = false;
 				this.acceptingUpdates = true;
@@ -394,8 +397,7 @@ export class AcpProcess {
 				this.deliverResult(false, "", typeof r.stopReason === "string" ? r.stopReason : "end_turn", acpUsageOf(r.usage));
 			})
 			.catch((e) => {
-				// 进程没了由退出条目报告；提示出错（模型报错、切模型失败等）在这里报
-				if (!this.exited) this.deliverResult(true, e instanceof Error ? e.message : String(e), "error");
+				if (!this.exited) this.deliverResult(true, e instanceof Error ? e.message : String(e), "error", undefined, e);
 			});
 		return true;
 	}
@@ -416,8 +418,14 @@ export class AcpProcess {
 					this.turn.acp++;
 					this.recheckCollect();
 				}
-			} else if (ev.type === "native_tool") this.deliver({ ...ev, runId: this.bridgeRun.id, sessionId: this.sessionId ?? "" });
-			else if (ev.type !== "context") this.deliver(ev); // 上下文占用只是最后一次调用的，不用
+			} else if (ev.type === "native_tool") {
+				if (ev.status === "completed" || ev.status === "failed") this.runningNativeTools.delete(ev.id);
+				else if (ev.update === "start" || ev.status === "pending" || ev.status === "in_progress") this.runningNativeTools.add(ev.id);
+				this.inactivity.activity();
+				this.deliver({ ...ev, runId: this.bridgeRun.id, sessionId: this.sessionId ?? "" });
+			} else if (ev.type === "context") {
+				if (ev.used > 0 || ev.size > 0) this.turnContext = { used: ev.used, size: ev.size };
+			} else this.deliver(ev);
 		}
 	}
 
@@ -538,7 +546,7 @@ export class AcpProcess {
 
 	/** 正常收摊：关 stdin 让命令行做完手上的就退出（`RpcClient.close` 3 秒不退就强杀）。 */
 	shutdown(): void {
-		this.inactivity.stop();
+		this.inactivity.stop(); this.runningNativeTools.clear();
 		this.cancelPermissions();
 		this.client?.close();
 	}
@@ -548,7 +556,7 @@ export class AcpProcess {
 		if (this.aborted) return;
 		this.aborted = true;
 		this.acceptingUpdates = false;
-		this.inactivity.stop();
+		this.inactivity.stop(); this.runningNativeTools.clear();
 		this.cancelPermissions();
 		this.clearCollect();
 		clearTimeout(this.idleTimer);
@@ -570,7 +578,7 @@ export class AcpProcess {
 	private onExit(exit: RpcExit): void {
 		this.exited = true;
 		this.acceptingUpdates = false;
-		this.inactivity.stop();
+		this.inactivity.stop(); this.runningNativeTools.clear();
 		this.cancelPermissions();
 		this.clearCollect();
 		clearTimeout(this.idleTimer);

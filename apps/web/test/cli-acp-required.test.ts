@@ -54,6 +54,7 @@ test("真实无头 Chromium：已安装未登录但缺 ACP 时显示升级并走
 		`,
 		[
 			"components/CliAgentCard.tsx",
+			"components/AgyAccountRow.tsx",
 			"components/AgyAccountsSection.tsx",
 			"components/AgyQuotaPanel.tsx",
 			"components/AgyEgressSection.tsx",

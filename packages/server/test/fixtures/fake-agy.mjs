@@ -38,6 +38,19 @@ if (argv[0] === "--help" || argv[0] === "-h") {
 	console.log("  models     List available models");
 	process.exit(0);
 }
+if (argv[0] === "usage" && argv[1] === "--json") {
+	const failure = process.env.FAKE_AGY_USAGE_FAILURE;
+	if (failure) { console.error(failure); process.exit(1); }
+	const buckets = (id, weekly, fiveHour, reset) => [
+		{ id: id + "-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: weekly, reset_time: reset },
+		{ id: id + "-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: fiveHour, reset_time: reset },
+	];
+	out({ status: "SUCCESS", command: { name: "usage", data: { groups: [
+		{ name: "Gemini Models", description: "Models within this group: Gemini 4 Neon", buckets: buckets("gemini", .8958, .9102, "2026-12-17T17:53:51Z") },
+		{ name: "Claude and GPT models", buckets: buckets("3p", 1, 1, "1970-01-01T00:00:00Z") },
+	] } } });
+	process.exit(0);
+}
 const approvalBash = () => ({ command: "rm -f old-notes.txt && echo 已删除 old-notes.txt" });
 const textOfResult = (r) => r?.result?.content?.map((b) => (b.type === "image" ? `[image:${b.mimeType}]` : b.text)).join("") ?? `error:${JSON.stringify(r?.error)}`;
 if (argv[0] === "acp") {
@@ -94,7 +107,7 @@ if (argv[0] === "acp") {
 		if (method === "initialize") {
 			out({ jsonrpc: "2.0", id: msg.id, result: {
 				protocolVersion: 1,
-				agentCapabilities: { mcpCapabilities: { http: true }, loadSession: true, sessionCapabilities: { resume: true, close: true, load: true }, promptCapabilities: { image: true, embeddedContext: true } },
+				agentCapabilities: { mcpCapabilities: { http: true }, loadSession: process.env.FAKE_AGY_ACP_NO_LOAD !== "1", sessionCapabilities: { resume: true, close: true, load: true }, promptCapabilities: { image: true, embeddedContext: true } },
 				authMethods: [{ id: "google", name: "Google" }, { id: "api-key", name: "API key" }],
 			} });
 			return;
@@ -139,7 +152,10 @@ if (argv[0] === "acp") {
 				? (await import("./working-handoff.mjs")).handoff("反重力")
 				: `你好，收到：${scenario === "summary-or-text" ? text.slice(-256) : text}`);
 			out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } });
-			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0 } } });
+			if (scenario === "acp-cumulative-with-context") {
+				for (const used of [101, 123]) out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "usage_update", used, size: 100_000 } } });
+			}
+			out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: scenario.startsWith("acp-cumulative-") ? 2_000_000 : 120, outputTokens: 45, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0 } } });
 			return;
 		}
 		if (method === "session/cancel") {

@@ -9,7 +9,7 @@
  *   Pi 执行完工具再调 `streamSimple`，骨架发现末尾是这些 toolCall 的 toolResult，就按配对键（MCP 请求 id）回填，命令行接着往下生成。
  * - 插话：ACP 不能把消息并进当前轮，所以附在下一个工具结果文字后面（「[用户插话] …」）；没有挂起的工具时由骨架当作下一条消息。
  * - 停止 = `session/cancel`；跨轮靠对照表 + `session/resume`；空闲 10 分钟进程自己退出。
- * - 用量：ACP 回包里的用量只是**最后一次模型调用**的，`usage_update` 一轮只来一次（也不是整轮合计），没法按次累加，
+ * - 用量：ACP 回包可能是整轮累计，优先用实时占用校正异常回报，
  *   所以只有最后一段 Pi 消息有用量（正好是当前上下文大小），中间被工具打断的段没有。cost 一律 0。
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完就关进程，不进对照表。
  */
@@ -91,6 +91,7 @@ export interface AcpDeps {
 type Item = AcpItem | { type: "exit"; exit: AcpExit };
 
 interface AcpLive extends CliLive {
+	contextWindow?: number;
 	proc: AcpProcess;
 	/** 交给 Pi 的 toolCall id → 工具桥的配对键（MCP 请求 id） */
 	keyOf: Map<string, string>;
@@ -188,9 +189,11 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 			const prepend = (input: LaunchRequest["input"]) => [...(prefix ? [{ type: "text" as const, text: prefix }] : []), ...(typeof input === "string" ? [{ type: "text" as const, text: input }] : input)];
 			const actual = native && !req.resumeSessionId ? prepend(req.input) : req.input;
 			const fallback = native && !oneShotNoContext ? prepend(req.freshInput) : undefined;
+			const checkFallback = () => { if (fallback) req.checkFramed?.(fallback, { prompt: blocksToAcpPrompt(fallback), tools: req.tools }, true); };
+			const deferFallback = !!req.resumeSessionId && !req.protectFreshFallback;
 			const check = () => {
-				req.checkFramed?.(actual, { prompt: blocksToAcpPrompt(actual), systemPrompt: req.systemPrompt, tools: req.tools });
-				if (fallback) req.checkFramed?.(fallback, { prompt: blocksToAcpPrompt(fallback), tools: req.tools });
+				req.checkFramed?.(actual, { prompt: blocksToAcpPrompt(actual), systemPrompt: native ? undefined : req.systemPrompt, tools: req.tools }, native);
+				if (!deferFallback && req.resumeSessionId) checkFallback();
 			};
 			check();
 			let initialInput = oneShotNoContext ? actual : req.input;
@@ -270,7 +273,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 				proc = fresh;
 			}
 			const queue = new EventQueue<Item | { type: "aborted" }>();
-			const l: AcpLive = { key: req.key, accountScope: launchScope ?? undefined, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, thinking: false, cleanEnd: false, cancelPending: context ? () => context.cancelPending?.() : undefined };
+			const l: AcpLive = { contextWindow: req.contextWindow, key: req.key, accountScope: launchScope ?? undefined, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, thinking: false, cleanEnd: false, cancelPending: context ? () => context.cancelPending?.() : undefined };
 			l.offs.push(
 				proc.attach({
 					onItem: (i) => { if (staleProc(proc)) return; queue.push(i); },
@@ -282,7 +285,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					},
 				}),
 			);
-			if (!proc.sendPrompt(blocksToAcpPrompt(initialInput), req.model, req.effort, fallback ? blocksToAcpPrompt(fallback) : undefined)) {
+			if (!proc.sendPrompt(blocksToAcpPrompt(initialInput), req.model, req.effort, fallback ? blocksToAcpPrompt(fallback) : undefined, deferFallback ? checkFallback : undefined)) {
 				proc.abort();
 				for (const off of l.offs) off();
 				throw new Error(`${label} 无法接收输入，运行已停止`);
@@ -321,11 +324,17 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					return b.hasToolCalls ? [...first, { type: "tool_use" }] : first;
 				case "result": {
 					const resumeFailed = !native && item.isError && cfg.resumeFailed.test(item.text);
-					if (item.isError) return [{ type: "fail", reason: "error", message: describeCliError(cfg.errorStyle, item.text), resumeFailed }];
+					if (item.isError) return [{ type: "fail", reason: "error", message: describeCliError(cfg.errorStyle, item.text), cause: item.cause, resumeFailed }];
 					if (item.stopReason === "cancelled") return [{ type: "fail", reason: "error", message: `${label} 提前结束了这一轮` }];
 					if (item.stopReason === "refusal") return [{ type: "fail", reason: "error", message: `${label} 里的模型拒绝回答` }];
 					l.cleanEnd = true;
-					return [...first, ...closeThinking(), { type: "finish", reason: item.stopReason === "max_tokens" ? "length" : "stop", sessionId: item.sessionId || l.proc.sessionId, fallbackUsage: item.usage }];
+					const { input, output, cacheRead, cacheWrite } = item.usage;
+					const total = input + output + cacheRead + cacheWrite;
+					const used = item.context?.used ?? 0;
+					const limit = Math.max(l.contextWindow ?? 0, item.context?.size ?? 0);
+					const fallbackUsage = used > 0 && total > used * 1.25 ? { input: used, output: 0, cacheRead: 0, cacheWrite: 0 }
+						: native && used <= 0 && limit > 0 && total > limit ? undefined : item.usage;
+					return [...first, ...closeThinking(), { type: "finish", reason: item.stopReason === "max_tokens" ? "length" : "stop", sessionId: item.sessionId || l.proc.sessionId, fallbackUsage }];
 				}
 			}
 		},

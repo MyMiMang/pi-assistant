@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 仅测试的 stdio ACP。只调用测试工具桥及其 stdio 转发入口，不调用模型。
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 const send = (x) => process.stdout.write(`${JSON.stringify(x)}\n`);
@@ -62,6 +62,19 @@ async function handle(m) {
 		case "session/prompt": {
 			promptId = m.id;
 			sequence++;
+			if (scenario === "native-long-tool" || scenario === "native-stuck-tool") {
+				update(sessionId, { sessionUpdate: "tool_call", toolCallId: "long", title: "run_command", status: "in_progress" });
+				if (scenario === "native-long-tool") {
+					const poll = setInterval(() => {
+						if (!existsSync("tool-done")) return;
+						clearInterval(poll);
+						update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "long", status: "completed" });
+						reply(m.id, { stopReason: "end_turn" });
+					}, 5);
+					poll.unref();
+				}
+				return;
+			}
 			if (scenario === "hang" || scenario === "unknown-event") {
 				say(sessionId, "started");
 				return;

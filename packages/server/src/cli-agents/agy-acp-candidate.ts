@@ -151,7 +151,7 @@ export function createAgyAcpCandidate(o: AgyAcpCandidateOptions): AgyAcpCandidat
 			freshInputMaxChars: o.freshInputMaxChars,
 			name: o.name,
 			notFound: o.notFound,
-			errorStyle: { label: "反重力 ACP", loginCommand: "agy acp --login", notLoggedIn: /authentication required|not authenticated|please (sign|log) ?in/i },
+			errorStyle: { label: "反重力 ACP", loginCommand: "agy acp --login", loginHint: "请到 设置 › 模型与渠道 › Antigravity 里点「登录」", notLoggedIn: /authentication required|not authenticated|please (sign|log) ?in/i, authFailed: /invalid_grant|unauthenticated|401\b/i },
 			resumeFailed: /session not found|no such session|会话不存在/i,
 		},
 		{

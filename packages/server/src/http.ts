@@ -61,8 +61,7 @@ import { createProviderQuotaService } from "./provider-quota/index.ts";
 import { mountQuotaRoutes } from "./routes/quota.ts";
 import { createAgyAccountVault } from "./cli-agents/agy-account-vault.ts";
 import { agyOfficialLogin, managedBusy } from "./cli-agents/managed-actions.ts";
-import { nativeInstaller, releaseFor } from "./cli-agents/managed-install.ts";
-import { createAgyQuotaService } from "./cli-agents/agy-quota.ts";
+import { createAgyQuotaService, createOfficialAgyQuotaCollector } from "./cli-agents/agy-quota.ts";
 import { mountAgyRtImport } from "./routes/agy-rt-import.ts";
 import { mountWorkItemRoutes } from "./routes/work-items.ts";
 import { mountDesktopRoutes, deskChanged } from "./routes/desktop.ts";
@@ -169,15 +168,8 @@ agyOfficialLogin.start = () => agyVault.startGoogleLogin();
 agyOfficialLogin.cancel = () => agyVault.cancelGoogleLogin();
 agyOfficialLogin.peek = () => agyVault.loginBusy();
 const agyQuota = createAgyQuotaService({
-	userAgentVersion: () => nativeInstaller.installed("antigravity")?.version ?? releaseFor("antigravity-cli").version,
 	targets: agyVault.quotaTargets,
-	token: agyVault.quotaToken,
-	// 每个账号严格走自己的代理；代理不可用时失败，绝不回落本机网络。
-	resolveTransport: async (key, signal) => {
-		const egress = await prepareAntigravityEgress({ purpose: "quota", subject: key, signal });
-		// 启用专属代理时 transport 必然存在；未启用才走本机 fetch。
-		return egress.transport ?? fetch;
-	},
+	collect: createOfficialAgyQuotaCollector({ dataDir: config.dataDir, command: agyRt.command, commandArgs: agyRt.commandArgs, prepareEgress: prepareAntigravityEgress }),
 });
 mountAgyRtImport(app, undefined, agyVault, agyQuota);
 const providerQuota = createProviderQuotaService({ agy: agyQuota, codex: codexQuotaRuntime });
