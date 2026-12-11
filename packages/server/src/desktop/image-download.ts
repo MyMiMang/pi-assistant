@@ -5,7 +5,7 @@
  */
 import { downloadInfo, type Progress, registerDownload, trackDownload } from "../downloads.ts";
 import { backend, type DesktopBackend } from "./backend.ts";
-import { imagePresent, installState, startInstall } from "./image.ts";
+import { imagePresent, installState, onInstallStateChange, startInstall } from "./image.ts";
 import { customImage, desktopSettings, pinned } from "./settings.ts";
 
 export const DESKTOP_IMAGE_ID = "desktop-image";
@@ -138,10 +138,9 @@ registerDownload({
 });
 
 // 其他入口（开启开关、开机前自动下载）直接调 startInstall：这里盯着状态，开始下载就接上进度
-const watcher = setInterval(() => {
+onInstallStateChange(() => {
 	if (installState().phase === "downloading") follow();
 	else if (!present && installState().phase === "done") void refreshImagePresent();
-}, 1000);
-watcher.unref();
+});
 if (desktopSettings().enabled) void refreshImagePresent();
 export const imageDownloadInfo = () => downloadInfo(DESKTOP_IMAGE_ID);

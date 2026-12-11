@@ -51,7 +51,7 @@ export type ConfiguredModelsStatus = "loading" | "ready" | "error";
 
 /** 已配置的服务的全部模型（含自定义）；每次打开菜单都会重新拉一次，新增渠道后不用刷新页面 */
 export function useConfiguredModels() {
-	const v = useStore((s) => s.system);
+	const v = useStore((s) => `${s.settingsVersion}:${s.system?.serverId ?? ""}:${s.system?.modelReady ?? ""}:${s.system?.modelSetupDone ?? ""}:${s.system?.defaultModel?.provider ?? ""}:${s.system?.defaultModel?.id ?? ""}`);
 	const [d, setD] = useState<{ providers: Provider[]; models: ModelEntry[] }>({ providers: [], models: [] });
 	const [error, setError] = useState(false);
 	const [loading, setLoading] = useState(true);

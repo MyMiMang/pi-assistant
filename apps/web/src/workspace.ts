@@ -59,8 +59,10 @@ export function registerWorkspace(entry: WorkspaceEntry, scope = workspaceScope(
 }
 export function updateWorkspace(entry: WorkspaceEntry, scope: string) {
 	const before = useWorkspace.getState();
-	if (scope !== before.scope || !before.entries[entry.key] || before.entries[entry.key].owner !== entry.owner) return;
-	useWorkspace.setState({ entries: { ...before.entries, [entry.key]: { ...entry, returnFocus: before.entries[entry.key]?.returnFocus } } });
+	const prev = before.entries[entry.key];
+	if (scope !== before.scope || !prev || prev.owner !== entry.owner) return;
+	if (prev.title === entry.title && prev.kind === entry.kind && prev.testId === entry.testId && prev.fixed === entry.fixed && prev.content === entry.content && prev.onClose === entry.onClose) return;
+	useWorkspace.setState({ entries: { ...before.entries, [entry.key]: { ...entry, returnFocus: prev.returnFocus } } });
 }
 export function unregisterWorkspace(key: string, owner: symbol, scope: string) {
 	const state = useWorkspace.getState();

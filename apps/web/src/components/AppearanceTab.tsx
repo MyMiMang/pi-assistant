@@ -5,6 +5,7 @@ import { api, upload, type UploadFn } from "../api";
 import { setComposerDraft } from "../composerDrafts";
 import { getLang, setLang } from "../i18n";
 import { replyDraftKey } from "../replies";
+import { useShallow } from "zustand/react/shallow";
 import { setAppearance, useStore } from "../store";
 import { deleteThemeFromServer, exportCustomTheme } from "../themes/custom-store";
 import { useThemeLibrary } from "../themes/live-preview";
@@ -24,7 +25,15 @@ const H = ({ children, desc }: { children: React.ReactNode; desc?: React.ReactNo
 );
 
 export function AppearanceTab() {
-	const { theme, accent, skin, current, room, agents, convs } = useStore();
+	const { theme, accent, skin, current, room, agents, convs } = useStore(useShallow((s) => ({
+		theme: s.theme,
+		accent: s.accent,
+		skin: s.skin,
+		current: s.current,
+		room: s.room,
+		agents: s.agents,
+		convs: s.convs,
+	})));
 	const customs = useThemeLibrary((s) => s.themes);
 	const refreshThemes = useThemeLibrary((s) => s.refresh);
 	const def = getTheme(skin);

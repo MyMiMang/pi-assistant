@@ -44,6 +44,7 @@ export async function runPrivateNpm(request: NpmRequest): Promise<string> {
 }
 
 export class NativeInstaller {
+	private installedCache = new Map<NativeAcpId, { value: NativeInstallation | null; until: number; paths: string[]; signature: string }>();
 	private jobs = new Map<NativeAcpId, { controller: AbortController; promise: Promise<NativeInstallation> }>();
 	private run: NpmRun;
 	constructor(private options: { dataDir: string; releases: Partial<Record<NativeAcpId, NativeRelease>>; run?: NpmRun; downloadPrefix?: string; dependencies?: Partial<Record<NativeAcpId, NativeInstaller>> }) {
@@ -82,7 +83,20 @@ export class NativeInstaller {
 		for (const key of ["SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"]) if (process.env[key]) env[key] = process.env[key];
 		return { ...env, ...toolEnv, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, ...managedRuntimeEnv({ home }) };
 	}
-	installed(id: NativeAcpId): NativeInstallation | null {
+ private installSignature(paths: string[]) {
+  return JSON.stringify(paths.map(path => { try { const s = lstatSync(path); return [s.ino, s.mode, s.size, s.mtimeMs, s.ctimeMs]; } catch { return null; } }));
+ }
+ installed(id: NativeAcpId): NativeInstallation | null {
+  if (this.options.dependencies?.[id] && !this.options.dependencies[id]!.installed(id)) return null;
+  const hit = this.installedCache.get(id);
+  if (hit && hit.until > Date.now() && hit.signature === this.installSignature(hit.paths)) return hit.value ? structuredClone(hit.value) : null;
+  const value = this.readInstalled(id), root = join(this.options.dataDir, "cli-agents", id);
+  const paths = [join(this.options.dataDir, "cli-agents"), root, join(root, "current.json")];
+  if (value) paths.push(join(root, value.version), join(root, value.version, ".pia-installed.json"), value.command, ...value.args.filter(a => a.startsWith(root)));
+  this.installedCache.set(id, { value, paths, signature: this.installSignature(paths), until: Date.now() + 1000 });
+  return value ? structuredClone(value) : null;
+ }
+ private readInstalled(id: NativeAcpId): NativeInstallation | null {
 		try {
 			if (this.options.dependencies?.[id] && !this.options.dependencies[id]!.installed(id)) return null;
 			const root = this.root(id);
@@ -116,6 +130,7 @@ export class NativeInstaller {
 		const pointer = join(this.root(id), `.current-${randomUUID()}.json`);
 		writeFileSync(pointer, JSON.stringify({ version: release.version }), { mode: 0o600 });
 		renameSync(pointer, join(this.root(id), "current.json"));
+		this.installedCache.delete(id);
 		return this.installed(id)!;
 	}
 	cancel(id: NativeAcpId): void { this.jobs.get(id)?.controller.abort(); this.options.dependencies?.[id]?.cancel(id); }
@@ -149,6 +164,7 @@ export class NativeInstaller {
 		return { packageName: meta.name, version: meta.version, integrity: meta.dist.integrity, bin: known.bin, executable: known.executable };
 	}
 	install(id: NativeAcpId, release = this.release(id)): Promise<NativeInstallation> {
+		this.installedCache.delete(id);
 		release = structuredClone(release);
 		const existing = this.jobs.get(id);
 		if (existing) return existing.promise;
@@ -208,7 +224,7 @@ export class NativeInstaller {
 					return this.activate(id, release, staging, target, controller.signal);
 				});
 			} finally { rmSync(staging, { recursive: true, force: true }); }
-		}).finally(() => this.jobs.delete(id));
+		}).finally(() => { this.jobs.delete(id); this.installedCache.delete(id); });
 		this.jobs.set(id, { controller, promise });
 		return promise;
 	}

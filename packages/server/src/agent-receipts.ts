@@ -66,9 +66,34 @@ db.exec(`CREATE TABLE IF NOT EXISTS agent_receipts (
 }
 export const getAgentReceipt = (id: string) => db.prepare("SELECT * FROM agent_receipts WHERE id=?").get(id) as AgentReceipt | undefined;
 export const receiptForMessage = (id: string) => db.prepare("SELECT * FROM agent_receipts WHERE source_message_id=?").get(id) as AgentReceipt | undefined;
+// Counts, not a boolean: settling one receipt must not hide another pending receipt on the same conversation.
+const activeCounts = new Map<string, number>();
+const urgentCounts = new Map<string, number>();
+const dirtyReceipts = new Map<string, Set<string>>();
+const trackedReceipts = new Map<string, { conv: string; urgent: boolean }>();
+function trackReceipt(r: AgentReceipt) {
+ const old = trackedReceipts.get(r.id);
+ const bump = (map: Map<string, number>, conv: string, n: number) => { const count = (map.get(conv) ?? 0) + n; if (count > 0) map.set(conv, count); else map.delete(conv); };
+ if (old) { bump(activeCounts, old.conv, -1); if (old.urgent) bump(urgentCounts, old.conv, -1); trackedReceipts.delete(r.id); }
+ if (r.status !== "pending" || !["queued", "running", "waiting_user", "stalled"].includes(r.phase)) return;
+ const conv = r.target_conversation_id, urgent = r.phase !== "running";
+ trackedReceipts.set(r.id, { conv, urgent }); bump(activeCounts, conv, 1); if (urgent) bump(urgentCounts, conv, 1);
+}
+function loadActiveReceipts() {
+ activeCounts.clear(); urgentCounts.clear(); trackedReceipts.clear(); dirtyReceipts.clear();
+ for (const r of db.prepare("SELECT * FROM agent_receipts WHERE status='pending'").all() as unknown as AgentReceipt[]) trackReceipt(r);
+}
+loadActiveReceipts();
+db.function("dirty_receipt", (conv, id) => { const key = String(conv); const ids = dirtyReceipts.get(key) ?? new Set<string>(); ids.add(String(id)); dirtyReceipts.set(key, ids); return null; });
+for (const event of ["INSERT", "UPDATE", "DELETE"]) {
+ const rows = event === "UPDATE" ? ["OLD", "NEW"] : [event === "INSERT" ? "NEW" : "OLD"];
+ db.exec(`CREATE TEMP TRIGGER receipt_activity_${event} AFTER ${event} ON main.agent_receipts BEGIN ${rows.map(row => `SELECT dirty_receipt(${row}.target_conversation_id, ${row}.id);`).join(" ")} END`);
+}
 const changed = (id: string) => {
 	const r = getAgentReceipt(id);
 	if (!r) return;
+	trackReceipt(r);
+	if (!db.isTransaction) { const ids = dirtyReceipts.get(r.target_conversation_id); ids?.delete(id); if (!ids?.size) dirtyReceipts.delete(r.target_conversation_id); }
 	bus.emit({
 		type: "agent_receipt.updated", receipt: r, phase: r.phase,
 		callerAgentId: r.caller_agent_id, callerConversationId: r.caller_conversation_id,
@@ -116,10 +141,18 @@ export function markReceiptStarted(id: string) {
 const TOUCH_THROTTLE_MS = 5_000;
 const touchedAt = new Map<string, number>();
 /** 单测重置：避免上一个用例的节流时间戳污染下一个用例。 */
-export function resetDelegationTouchThrottle() { touchedAt.clear(); }
+export function resetDelegationTouchThrottle() { touchedAt.clear(); loadActiveReceipts(); }
 
 /** 目标对话有工具调用、流式文本或用户回复：刷新活跃时间；stalled/waiting_user 平滑回 running。 */
 export function touchDelegationActivity(targetConvId: string, at = now()) {
+	if (dirtyReceipts.has(targetConvId)) {
+  for (const [id, old] of trackedReceipts) if (old.conv === targetConvId) trackedReceipts.delete(id);
+  activeCounts.delete(targetConvId); urgentCounts.delete(targetConvId);
+  for (const r of db.prepare("SELECT * FROM agent_receipts WHERE target_conversation_id=? AND status='pending'").all(targetConvId) as unknown as AgentReceipt[]) trackReceipt(r);
+  if (!db.isTransaction) dirtyReceipts.delete(targetConvId);
+ }
+ if (!activeCounts.has(targetConvId)) return;
+	if (!urgentCounts.has(targetConvId) && at - (touchedAt.get(targetConvId) ?? 0) < TOUCH_THROTTLE_MS) return;
 	const rows = db.prepare("SELECT * FROM agent_receipts WHERE target_conversation_id=? AND status='pending' AND phase IN ('queued','running','waiting_user','stalled')").all(targetConvId) as unknown as AgentReceipt[];
 	if (!rows.length) return;
 	// 只有全是「正常进行中」且 5 秒内刚刷新过才跳过写库；queued/stalled/waiting_user 一律立即处理。
@@ -345,6 +378,7 @@ export async function tickAgentReceipts(at = now()) {
 }
 
 export async function resumeAgentReceipts() {
+	loadActiveReceipts();
 	db.prepare("UPDATE agent_receipts SET next_delivery_at=? WHERE status='fired' AND delivery_status='pending'").run(now());
 	// 重启恢复同样跳过 waiting_user：等用户确认的单不是中断。
 	for (const r of db.prepare("SELECT * FROM agent_receipts WHERE status='pending' AND phase!='waiting_user'").all() as unknown as AgentReceipt[]) {

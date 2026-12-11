@@ -1,3 +1,5 @@
+import { createEventSender } from "./ws-events.ts";
+import { stopDatabaseBackup } from "./db-backup.ts";
 import { mountRemotePeerRoutes } from "./routes/remote-peers.ts";
 import { proxyPeerHttp, proxyPeerUpgrade, closePeerProxyOn } from "./remote-peer-proxy.ts";
 import { mountAgentReceiptRoutes } from "./routes/agent-receipts.ts";
@@ -86,7 +88,19 @@ const VIEW_LINK_TTL = 10 * 60_000;
 //  - 静态资源压缩在构建期预生成 .gz 旁路（apps/web/vite.config.ts），由 serveStatic({ precompressed: true }) 直接发出，
 //    不经过这里现压。
 //  - Hono compress 自动跳过已有 Content-Encoding / 206 / HEAD / no-transform，并补 Vary: Accept-Encoding、去掉 Content-Length。
-app.use("*", compress({ encoding: "gzip", contentTypeFilter: /^application\/(?:json|[^;]*\+json)\b/i }));
+app.use("*", async (c, next) => {
+	if (isLocalRequest(c.env.incoming.socket.remoteAddress, c.req.raw.headers)) return next();
+	await next();
+	const json = /^application\/(?:json|[^;]*\+json)\b/i;
+	if (!json.test(c.res.headers.get("content-type") ?? "") || !c.res.body || c.req.method === "HEAD" || c.res.headers.has("content-encoding")) return;
+	// Hono 的 threshold 只读取 Content-Length；JSON 默认没有该头，必须按实际字节数判定。
+	if (!c.res.headers.has("content-length")) {
+		const bytes = await c.res.arrayBuffer();
+		c.res = new Response(bytes, c.res);
+		c.res.headers.set("content-length", String(bytes.byteLength));
+	}
+	return compress({ encoding: "gzip", threshold: 2048, contentTypeFilter: json })(c, async () => {});
+});
 
 const remoteOf = (c: Context<Env>) => c.env.incoming.socket.remoteAddress;
 
@@ -320,6 +334,7 @@ export function startHttp() {
 	server.listen(config.port, config.host);
 	closePeerProxyOn(server);
 	server.once("close", closeThemeStore);
+	server.once("close", () => { void stopDatabaseBackup(); });
 	server.once("close", resetEgress);
 	server.once("close", () => { void closeClaudeLoginBrowser(); });
 	server.once("close", () => { void closeAntigravityBrowser(); });
@@ -327,7 +342,7 @@ export function startHttp() {
 	server.once("close", providerQuota.dispose);
 	// 本地语音识别是可选模块（决策 0013）：启动时不自动下载，用户在 设置 › 语音 显式安装。
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-	const clients = new Map<WebSocket, { deviceId: string | null; authed: boolean; local: boolean }>();
+	const clients = new Map<WebSocket, { deviceId: string | null; authed: boolean; local: boolean; sender: ReturnType<typeof createEventSender> }>();
 	server.on("upgrade", (req, socket, head) => {
 		if (proxyPeerUpgrade(req, socket, head)) return;
 		const url = new URL(req.url ?? "/", "http://x");
@@ -339,8 +354,10 @@ export function startHttp() {
 		const ip = clientIp(req.socket.remoteAddress, headers);
 		if (!local && !rateLimit(`ws:${ip}`, 30)) return socket.destroy();
 		wss.handleUpgrade(req, socket, head, (ws) => {
-			const st = { deviceId: null as string | null, authed: local, local };
+			const st = { deviceId: null as string | null, authed: local, local, sender: createEventSender(ws) };
 			clients.set(ws, st);
+			let pongDeadline = setTimeout(() => ws.terminate(), 45_000); pongDeadline.unref();
+			ws.on("pong", () => { clearTimeout(pongDeadline); pongDeadline = setTimeout(() => ws.terminate(), 45_000); pongDeadline.unref(); });
 			const timer = setTimeout(() => !st.authed && ws.close(4401, "unauthorized"), 5000);
 			const hello = () => ws.send(JSON.stringify({ type: "hello", seq: bus.seq, serverId: identity().serverId, local: local || isOwnerDevice(st.deviceId) }));
 			if (local) hello();
@@ -360,28 +377,27 @@ export function startHttp() {
 					hello();
 				} else if (m.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
 			});
-			ws.on("close", () => { clearTimeout(timer); clients.delete(ws); });
+			ws.on("close", () => { clearTimeout(timer); clearTimeout(pongDeadline); st.sender.close(); clients.delete(ws); });
 		});
 	});
 	const offBus = bus.on((e) => {
-		const data = JSON.stringify(e);
 		for (const [ws, st] of clients) {
 			if (!st.authed) continue;
 			if (e.type === "device.revoked" && st.deviceId === e.deviceId) {
-				ws.close(4401, "revoked");
+				st.sender.flush(); ws.close(4401, "revoked");
 				continue;
 			}
 			if (e.type === "login.event" && e.providerId === "openai-codex" && !st.local && !isOwnerDevice(st.deviceId)) continue;
-			ws.send(data);
+			st.sender.push(e);
 		}
 	});
 	const pingTimer = setInterval(() => {
-		for (const ws of clients.keys()) ws.ping();
+		for (const ws of clients.keys()) if (ws.readyState === WebSocket.OPEN) ws.ping();
 	}, 25_000).unref();
 	server.once("close", () => {
 		offBus();
 		clearInterval(pingTimer);
-		for (const ws of clients.keys()) ws.close();
+		for (const [ws, st] of clients) { st.sender.close(); ws.close(); }
 		clients.clear();
 		wss.close();
 		deskWss.close();

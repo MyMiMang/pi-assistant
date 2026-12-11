@@ -18,12 +18,13 @@ const deskGlobal = async () => {
 	const s = desktopSettings();
 	const b = desktopBackend();
 	const builtin = builtinFor();
-	const [det, docker] = await Promise.all([s.enabled ? b.detect() : Promise.resolve(null), dockerBackend.detect()]);
+	const detection = s.enabled ? b.detect() : Promise.resolve(null);
+	const [det, docker] = await Promise.all([detection, b.id === "docker" && s.enabled ? detection : dockerBackend.detect()]);
 	return {
 		settings: s,
 		backend: { id: b.id, label: b.label, ok: det?.ok ?? null, reason: det?.reason, fix: det?.fix },
 		builtin: { id: builtin.id, label: builtin.label, ready: builtin.id === "docker" || b.id === builtin.id },
-		dockerAvailable: docker.ok,
+		dockerAvailable: docker?.ok ?? false,
 		// 自带虚拟机 / 发行版：下载量再加上运行时组件（macOS：Lima + Debian 系统盘 + containerd；Windows：WSL 发行版）
 		image: b.downloadId ? { ...pinnedInfo(), downloadBytes: pinnedInfo().downloadBytes + (downloadInfo(b.downloadId)?.size ?? 0), diskBytes: pinnedInfo().diskBytes + 2e9 } : pinnedInfo(),
 		installed: s.enabled && det?.ok ? await imagePresent() : false,

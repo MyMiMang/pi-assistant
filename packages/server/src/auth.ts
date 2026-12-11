@@ -41,7 +41,12 @@ export function deviceForToken(token: string | null | undefined): string | null 
 	if (!row || !timingSafeEqual(Buffer.from(row.token_hash), Buffer.from(h))) return null;
 	return row.id;
 }
+const deviceTouches = new Map<string, number>();
 export function touchDevice(id: string, ip: string) {
+	const t = now();
+	if (t - (deviceTouches.get(id) ?? 0) < 60_000) return;
+	deviceTouches.delete(id); deviceTouches.set(id, t);
+	if (deviceTouches.size > 2000) deviceTouches.delete(deviceTouches.keys().next().value!);
 	db.prepare("UPDATE devices SET last_seen_at = ?, last_ip = ? WHERE id = ?").run(now(), ip, id);
 }
 

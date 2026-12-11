@@ -64,19 +64,21 @@ export function piVersion(): string {
 }
 
 /** 版本兼容检查：返回已安装 Pi 版本与经过测试的版本范围（主版本号一致即认为兼容）。 */
+let compatCache: { version: string; testedWith: string; compatible: boolean; message: string } | undefined;
 export function checkPiCompat(): { version: string; testedWith: string; compatible: boolean; message: string } {
+	if (compatCache) return { ...compatCache };
 	const version = piVersion();
 	const testedWith = compat.testedWith;
 	const major = (v: string) => v.split(".")[0];
 	const compatible = major(version) === major(testedWith);
-	return {
+	return { ...(compatCache = {
 		version,
 		testedWith,
 		compatible,
 		message: compatible
 			? `Pi ${version}（测试基线 ${testedWith}）`
 			: `Pi ${version} 与测试基线 ${testedWith} 主版本不同，可能存在不兼容，请运行兼容性测试`,
-	};
+	}) };
 }
 
 // ---------------------------------------------------------------- 会话

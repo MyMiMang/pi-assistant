@@ -12,6 +12,17 @@
  * - 群聊（room）不是助理，回退时只在用户自己的助理里挑。
  */
 
+/** 从列表尾部原地更新指定 id 的消息；未命中时原样返回原数组引用。 */
+export function patchMessageById<T extends { id: string }>(list: T[], id: string, fn: (m: T) => T): T[] {
+	for (let i = list.length - 1; i >= 0; i--) {
+		if (list[i].id !== id) continue;
+		const next = list.slice();
+		next[i] = fn(list[i]);
+		return next;
+	}
+	return list;
+}
+
 /** HTTP / WS 共用：按幂等键原位确认，迟到响应不重复，也不覆盖已经推进的真实消息。 */
 export function reconcileMessage<T extends { id: string; clientId?: string | null; meta?: Record<string, any> }>(list: T[], clientId: string | null | undefined, real: T): T[] {
 	if (!real?.id) return list; // 旧 Mock 空响应：等待推送或刷新

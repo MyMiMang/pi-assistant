@@ -7,11 +7,10 @@ import { Button, ErrorBox, Modal } from "./ui";
 
 /** 对方申请连接：只有明确选择完全控制才传 owner:true。 */
 export default function DeviceApproval() {
-	const { pendingDevices, set } = useStore();
+	const d = useStore((s) => s.pendingDevices[0]);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const d = pendingDevices[0];
-	const close = () => { set({ pendingDevices: useStore.getState().pendingDevices.filter(x => x.id !== d.id) }); setError(""); };
+	const close = () => { useStore.getState().set({ pendingDevices: useStore.getState().pendingDevices.filter(x => x.id !== d?.id) }); setError(""); };
 	if (!d) return null;
 	const act = async (owner: boolean | null) => {
 		setBusy(true); setError("");

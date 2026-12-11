@@ -98,7 +98,7 @@ export function mountRoomRoutes(app: Hono<Env>) {
 	app.get("/api/rooms/:rid/projects", (c) => {
 		const rid = c.req.param("rid");
 		if (!getRoom(rid)) return c.json({ error: "not_found" }, 404);
-		return c.json({ projects: projectsOf(rid, c.req.query("all") === "1").map(projectJson) });
+		return c.json({ projects: projectsOf(rid, c.req.query("all") === "1").map(p => projectJson(p)) });
 	});
 	app.post("/api/rooms/:rid/projects/:pid/confirm", (c) => {
 		try {

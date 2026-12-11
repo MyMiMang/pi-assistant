@@ -18,6 +18,9 @@ export interface InstallState {
 	/** 当前在做什么（macOS：下载虚拟机组件 / 开机 / 下载桌面镜像） */
 	detail?: string;
 }
+const stateListeners = new Set<() => void>();
+export function onInstallStateChange(listener: () => void) { stateListeners.add(listener); return () => stateListeners.delete(listener); }
+const stateChanged = () => { for (const listener of stateListeners) listener(); };
 let state: InstallState = { phase: "idle", progress: 0, layersDone: 0, layersTotal: 0 };
 let current: Promise<void> | null = null;
 let child: import("node:child_process").ChildProcess | null = null;
@@ -66,10 +69,10 @@ export function parsePullLine(line: string, layers: Map<string, boolean>) {
 export function startInstall(): Promise<void> {
 	if (current) return current;
 	if (customImage()) {
-		state = { phase: "done", progress: 1, layersDone: 0, layersTotal: 0 };
+		state = { phase: "done", progress: 1, layersDone: 0, layersTotal: 0 }; stateChanged();
 		return Promise.resolve();
 	}
-	state = { phase: "downloading", progress: 0, layersDone: 0, layersTotal: 0, startedAt: Date.now() };
+	state = { phase: "downloading", progress: 0, layersDone: 0, layersTotal: 0, startedAt: Date.now() }; stateChanged();
 	current = (async () => {
 		const d = await backend().detect();
 		if (!d.ok) throw new Error(d.reason);
@@ -89,7 +92,7 @@ export function startInstall(): Promise<void> {
 						tail = (tail + s).slice(-2000);
 						for (const l of s.split(/\r?\n|\r/)) parsePullLine(l, layers);
 						const done = [...layers.values()].filter(Boolean).length;
-						state = { ...state, layersDone: done, layersTotal: layers.size, progress: layers.size ? Math.min(0.99, done / layers.size) : 0 };
+						state = { ...state, layersDone: done, layersTotal: layers.size, progress: layers.size ? Math.min(0.99, done / layers.size) : 0 }; stateChanged();
 					};
 					p.stdout!.on("data", onData);
 					p.stderr!.on("data", onData);
@@ -107,10 +110,10 @@ export function startInstall(): Promise<void> {
 		backend().markImage?.(localImage());
 	})()
 		.then(() => {
-			state = { ...state, phase: "done", progress: 1 };
+			state = { ...state, phase: "done", progress: 1 }; stateChanged();
 		})
 		.catch((e) => {
-			state = { ...state, phase: "error", error: e instanceof Error ? e.message : String(e) };
+			state = { ...state, phase: "error", error: e instanceof Error ? e.message : String(e) }; stateChanged();
 		})
 		.finally(() => {
 			current = null;
@@ -120,7 +123,7 @@ export function startInstall(): Promise<void> {
 	return current;
 }
 export function cancelInstall() {
-	state = { ...state, phase: "idle" };
+	state = { ...state, phase: "idle" }; stateChanged();
 	child?.kill();
 	backend().cancelDownload?.();
 }

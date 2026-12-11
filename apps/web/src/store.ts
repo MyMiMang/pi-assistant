@@ -5,7 +5,7 @@ import { bindAppearanceBridge, handleThemeEvent } from "./themes/live-preview";
 import { api, getTargetEpoch } from "./api";
 import { handleBrowserOpenedEvent } from "./browser-workspace";
 import { loadLayout, type LayoutPrefs, saveLayout } from "./layout";
-import { loadSelection, mergeMessages, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
+import { loadSelection, mergeMessages, patchMessageById, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
 import type { Agent, AgentFolder, Conversation, Device, Helper, Message, Room, SystemInfo } from "./types";
 type Theme = "light" | "dark" | "system";
 const backgroundHelper = (r: Helper) => r.kind !== "heartbeat" && !r.parent_subagent_id; // tasks = 用户看得见的帮手（含旧后台任务、定时任务；巡检安静、下一层归上一层），信息面板执行记录和侧栏运行数用（决策 0027）
@@ -60,6 +60,7 @@ interface State {
 	routinesVersion: number;
 	/** 长期任务看板版本：每次服务端 work.items 事件 +1，面板只按事件刷新，不轮询 */
 	workVersion: number;
+	subagentsVersion: number;
 	skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number; claudeEgressVersion: number; egressVersion: number; delegationsVersion: number;
 	tasks: Record<string, Helper[]>;
 	pendingDevices: Device[]; loginEvents: Record<string, any[]>;
@@ -76,7 +77,7 @@ interface State {
 	accent: string;
 	fileVersion: number;
 	set: (p: Partial<State>) => void;
-	loadSystem: () => Promise<void>;
+	loadSystem: (probe?: boolean) => Promise<void>;
 	loadAgents: () => Promise<void>;
 	selectAgent: (id: string) => Promise<void>;
 	loadTasks: (id: string) => Promise<void>;
@@ -136,8 +137,6 @@ function pageParams(limit: number, conv: string, dir: "before" | "after", edge: 
 	if (typeof edge.seq === "number") q.set(dir === "before" ? "beforeSeq" : "afterSeq", String(edge.seq));
 	return q.toString();
 }
-const olderParams = (limit: number, conv: string, oldest: { created_at: number; seq?: number | null }) => pageParams(limit, conv, "before", oldest);
-const newerParams = (limit: number, conv: string, newest: { created_at: number; seq?: number | null }) => pageParams(limit, conv, "after", newest);
 /** 只写公开 id；不存消息、不存 token / 凭据 */
 function persistSelection(key: string, patch: { agentId?: string | null; conv?: { agentId: string; convId: string } }) {
 	if (!key) return;
@@ -147,8 +146,10 @@ function persistSelection(key: string, patch: { agentId?: string | null; conv?: 
 }
 const isVisible = () => document.visibilityState === "visible";
 let readTimer: number | undefined;
+const taskInflight = new Map<string, Promise<void>>();
 export function invalidateStoreRequests() {
 	clearTimeout(readTimer);
+	taskInflight.clear();
 	for (const id of Object.keys(reqGen)) { aborters[id]?.abort(); delete aborters[id]; reqGen[id]++; }
 }
 export const useStore = create<State>((set, get) => ({
@@ -163,7 +164,7 @@ export const useStore = create<State>((set, get) => ({
 	messages: {}, convs: {}, msgState: {}, selKey: "",
 	memoryVersion: 0, hindsightVersion: 0, downloads: {},
 	hostVersion: 0, actionsVersion: 0, channelsVersion: 0, proactiveVersion: 0,
-	inbox: false, routinesVersion: 0, workVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0, claudeEgressVersion: 0, egressVersion: 0, delegationsVersion: 0,
+	inbox: false, routinesVersion: 0, workVersion: 0, subagentsVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0, claudeEgressVersion: 0, egressVersion: 0, delegationsVersion: 0,
 	tasks: {}, pendingDevices: [], loginEvents: {},
 	cloudflareSteps: [], tunnelSteps: [], desktopVersion: 0,
 	drawer: false,
@@ -179,8 +180,8 @@ export const useStore = create<State>((set, get) => ({
 		set({ layout });
 		saveLayout(layout);
 	},
-	async loadSystem() {
-		const system = await api<SystemInfo>("/api/system");
+	async loadSystem(probe?: boolean) {
+		const system = await api<SystemInfo>(probe ? "/api/system?probe=1" : "/api/system");
 		// 选择按账号隔离：服务器 id + 设备 id 决定存储 key，换账号读不到对方的 id
 		set({ system, selKey: selectionKey(system.serverId, system.deviceId) });
 	},
@@ -274,7 +275,7 @@ export const useStore = create<State>((set, get) => ({
 		const conv = st.conv;
 		set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...(s.msgState[agentId] ?? MSG_BASE), loading: true, error: null } } }));
 		try {
-			const older = await api<Message[]>(`/api/agents/${agentId}/messages?${olderParams(PAGE, conv, list[0])}`);
+			const older = await api<Message[]>(`/api/agents/${agentId}/messages?${pageParams(PAGE, conv, "before", list[0])}`);
 			if ((reqGen[agentId] ?? 0) !== gen) return;
 			set((s) => ({ messages: { ...s.messages, [agentId]: mergeMessages(older, s.messages[agentId]) }, msgState: { ...s.msgState, [agentId]: { ...(s.msgState[agentId] ?? MSG_BASE), loading: false, error: null, loaded: true, conv, hasMore: older.length >= PAGE } } }));
 		} catch (e) {
@@ -303,7 +304,7 @@ export const useStore = create<State>((set, get) => ({
 		const newest = list[list.length - 1];
 		set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...(s.msgState[agentId] ?? MSG_BASE), loading: true, error: null } } }));
 		try {
-			const newer = await api<Message[]>(`/api/agents/${agentId}/messages?${newerParams(PAGE, conv, newest)}`);
+			const newer = await api<Message[]>(`/api/agents/${agentId}/messages?${pageParams(PAGE, conv, "after", newest)}`);
 			if ((reqGen[agentId] ?? 0) !== gen) return;
 			set((s) => {
 				const cur = s.msgState[agentId] ?? MSG_BASE;
@@ -379,9 +380,16 @@ export const useStore = create<State>((set, get) => ({
 		await get().switchConversation(agentId, c.id);
 		void get().loadConversations(agentId).catch(() => {});
 	},
-	async loadTasks(id) {
-		const rows = await api<Helper[]>(`/api/subagents?agent=${encodeURIComponent(id)}`);
-		set((s) => ({ tasks: { ...s.tasks, [id]: rows.filter(backgroundHelper) } }));
+	loadTasks(id) {
+		const key = `${getTargetEpoch()}:${id}`;
+		let p = taskInflight.get(key);
+		if (!p) {
+			p = api<Helper[]>(`/api/subagents?agent=${encodeURIComponent(id)}`)
+				.then((rows) => { if (key.startsWith(`${getTargetEpoch()}:`)) set((s) => ({ tasks: { ...s.tasks, [id]: rows.filter(backgroundHelper) } })); })
+				.finally(() => { if (taskInflight.get(key) === p) taskInflight.delete(key); });
+			taskInflight.set(key, p);
+		}
+		return p;
 	},
 	addOptimisticAgentMessage(id, convId, msg) {
 		set((s) => {
@@ -407,8 +415,10 @@ export const useStore = create<State>((set, get) => ({
 	handle(e) {
 		const s = get();
 		const patchMsgs = (agentId: string, fn: (l: Message[]) => Message[]) => {
-			const list = s.messages[agentId];
-			if (list) set({ messages: { ...get().messages, [agentId]: fn(get().messages[agentId] ?? list) } });
+			const list = get().messages[agentId];
+			if (!list) return;
+			const next = fn(list);
+			if (next !== list) set({ messages: { ...get().messages, [agentId]: next } });
 		};
 		const patchRooms = (fn: (l: Message[]) => Message[], only?: string | null) => {
 			const all = get().roomMsgs;
@@ -424,6 +434,7 @@ export const useStore = create<State>((set, get) => ({
 		switch (e.type) {
 			case "message.created": {
 				const m = e.message as Message;
+				if (m.role === "card" && m.meta?.kind === "subagent") set({ subagentsVersion: get().subagentsVersion + 1 });
 				if (m.subagent_id) break;
 				if (m.room_id) {
 					const rid = m.room_id;
@@ -465,28 +476,26 @@ export const useStore = create<State>((set, get) => ({
 			case "message.delta":
 				if (e.taskId || e.subagentId) break;
 				{
-					// 原生思考增量进 meta.thinking（折叠显示），正文增量进 content
+					// 原生思考增量进 meta.thinking（折叠显示），正文增量进 content；先匹配单聊桶，不无谓遍历群桶
 					const add = (m: Message) => (e.thinking ? { ...m, meta: { ...m.meta, thinking: String(m.meta?.thinking ?? "") + e.delta } } : { ...m, content: m.content + e.delta });
-					patchRooms((l) => (l.some((m) => m.id === e.id) ? l.map((m) => (m.id === e.id ? add(m) : m)) : l));
-					patchMsgs(e.agentId, (l) => l.map((m) => (m.id === e.id ? add(m) : m)));
+					let hit = false;
+					if (!e.roomId) patchMsgs(e.agentId, (l) => { const n = patchMessageById(l, e.id, add); hit = n !== l; return n; });
+					if (e.roomId || !hit) patchRooms((l) => patchMessageById(l, e.id, add), e.roomId);
 				}
 				break;
 			case "message.updated": {
 				const m = e.message as Message;
 				if (m.subagent_id) break;
-				if (m.room_id) {
-					patchRooms((l) => (l.some((x) => x.id === m.id) ? l.map((x) => (x.id === m.id ? { ...m, seq: x.seq } : x)) : l), m.room_id);
-					break;
-				}
+				if (m.room_id) { patchRooms((l) => patchMessageById(l, m.id, (x) => ({ ...m, seq: x.seq })), m.room_id); break; }
 				if (m.task_id) break;
-				patchMsgs(m.agent_id, (l) => l.map((x) => (x.id === m.id ? m : x)));
+				patchMsgs(m.agent_id, (l) => patchMessageById(l, m.id, () => m));
 				if (m.role === "assistant" && m.status === "done")
 					set({ agents: get().agents.map((a) => (a.id === m.agent_id ? { ...a, last: { content: m.content, role: m.role, created_at: m.created_at } } : a)) });
 				break;
 			}
 			case "message.deleted":
 				patchRooms((l) => (l.some((m) => m.id === e.id) ? l.filter((m) => m.id !== e.id) : l));
-				if (!e.taskId) patchMsgs(e.agentId, (l) => l.filter((m) => m.id !== e.id));
+				if (!e.taskId) patchMsgs(e.agentId, (l) => (l.some((m) => m.id === e.id) ? l.filter((m) => m.id !== e.id) : l));
 				break;
 			case "rooms.changed": void get().loadRooms().catch(() => {}); break;
 			case "work.items": set({ workVersion: get().workVersion + 1 }); break;
@@ -506,20 +515,14 @@ export const useStore = create<State>((set, get) => ({
 			case "models.changed": set({ settingsVersion: get().settingsVersion + 1 }); void get().loadSystem().catch(() => {}); break; // 本机命令行渠道后台注册完：重拉系统信息，模型选择（useConfiguredModels 依赖 system）跟着重新拉列表
 			case "subagent.updated": {
 				const t = e.subagent as Helper, list = get().tasks[t.agent_id] ?? [];
-				if (backgroundHelper(t)) set({ tasks: { ...get().tasks, [t.agent_id]: list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list] } });
+				set({ subagentsVersion: get().subagentsVersion + 1, ...(backgroundHelper(t) ? { tasks: { ...get().tasks, [t.agent_id]: list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list] } } : {}) });
 				break;
 			}
 			case "file.created": set({ fileVersion: get().fileVersion + 1 }); break;
 			case "devices.changed": if (get().system?.deviceId) void get().loadSystem().catch(() => {}); break;
-			case "device.pending":
-				if (get().system?.local) set({ pendingDevices: [...get().pendingDevices, e.device] });
-				break;
-			case "login.event":
-				set({ loginEvents: { ...get().loginEvents, [e.flowId]: [...(get().loginEvents[e.flowId] ?? []), e.event] } });
-				break;
-			case "tunnel.status":
-				if (get().system) set({ system: { ...get().system!, tunnel: e.status } });
-				break;
+			case "device.pending": if (get().system?.local) set({ pendingDevices: [...get().pendingDevices, e.device] }); break;
+			case "login.event": set({ loginEvents: { ...get().loginEvents, [e.flowId]: [...(get().loginEvents[e.flowId] ?? []), e.event] } }); break;
+			case "tunnel.status": if (get().system) set({ system: { ...get().system!, tunnel: e.status } }); break;
 			case "desktop.changed": set({ desktopVersion: get().desktopVersion + 1 }); break;
 			case "cloudflare.progress": set({ cloudflareSteps: [...get().cloudflareSteps.filter((x) => x.step !== e.step), { step: e.step, state: e.state, detail: e.detail }] }); break;
 			case "tunnel.setup": set({ tunnelSteps: [...get().tunnelSteps.filter((x) => x.step !== e.step), { step: e.step, state: e.state, detail: e.detail }] }); break;
@@ -531,12 +534,8 @@ export const useStore = create<State>((set, get) => ({
 			case "conversations.changed": {
 				const prev = get().convs[e.agentId]?.current;
 				if (!get().convs[e.agentId] && e.agentId !== get().current) break;
-				void get()
-					.loadConversations(e.agentId)
-					.then((c) => {
-						// 其他设备切换/新建了对话：跟着切过去
-						if (c.current !== prev && e.agentId === get().current) void get().switchConversation(e.agentId, c.current);
-					});
+				// 其他设备切换/新建了对话：跟着切过去
+				void get().loadConversations(e.agentId).then((c) => c.current !== prev && e.agentId === get().current && void get().switchConversation(e.agentId, c.current));
 				break;
 			}
 			case "memory.changed": set({ memoryVersion: get().memoryVersion + 1 }); break;
@@ -571,15 +570,8 @@ export function applyTheme(theme: Theme, accent: string, skin = useStore.getStat
 	el.dataset.skin = def.id;
 	el.dataset.mode = dark ? "dark" : "light";
 	el.classList.toggle("dark", dark);
-	if (accent) {
-		el.dataset.userAccent = "";
-		el.style.setProperty("--user-acc", accent);
-		el.style.setProperty("--user-acc-fg", contrastFgForColor(accent));
-	} else {
-		delete el.dataset.userAccent;
-		el.style.removeProperty("--user-acc");
-		el.style.removeProperty("--user-acc-fg");
-	}
+	if (accent) (el.dataset.userAccent = "", el.style.setProperty("--user-acc", accent), el.style.setProperty("--user-acc-fg", contrastFgForColor(accent)));
+	else (delete el.dataset.userAccent, el.style.removeProperty("--user-acc"), el.style.removeProperty("--user-acc-fg"));
 	document.querySelector('meta[name="theme-color"]')?.setAttribute("content", def.chrome[dark ? "dark" : "light"]);
 }
 export function setAppearance(p: { theme?: Theme; skin?: string; accent?: string }) {

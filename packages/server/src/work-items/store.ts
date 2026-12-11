@@ -11,7 +11,6 @@
  */
 import { bus } from "../bus.ts";
 import { db, now, uid } from "../db.ts";
-import { getFile } from "../files.ts";
 import { insertMessage } from "../messages.ts";
 import { BOARD_GROUPS, BOARD_LABEL, boardGroupOf, type BoardGroup } from "./guard.ts";
 import type { Escalation } from "../stuck.ts";
@@ -138,6 +137,7 @@ for (const [col, ddl] of [
 ] as const) {
 	if (!(db.prepare("PRAGMA table_info(work_items)").all() as { name: string }[]).some((c) => c.name === col)) db.exec(`ALTER TABLE work_items ADD COLUMN ${col} ${ddl}`);
 }
+db.exec("CREATE INDEX IF NOT EXISTS work_items_project ON work_items(project_id)");
 // 旧库补列：交接说明、成果文件
 for (const [col, ddl] of [
 	["handoff", "TEXT"],
@@ -291,7 +291,8 @@ export function runStateOf(r: WorkRunRow | undefined): WorkItemSummary["runState
 	return "finished";
 }
 
-export function summary(row: WorkItemRow): WorkItemSummary {
+type SummaryData = { names: Map<string, string>; latest: Map<string, WorkRunRow>; deps: Map<string, WorkItemRow> };
+export function summary(row: WorkItemRow, data?: SummaryData): WorkItemSummary {
 	const needsUser = needsUserOf(row);
 	const escalation = escalationOf(row);
 	const board = boardGroupOf({ status: row.status, needsUser: !!needsUser, escalation });
@@ -305,7 +306,7 @@ export function summary(row: WorkItemRow): WorkItemSummary {
 		board,
 		boardLabel: BOARD_LABEL[board],
 		ownerAgentId: row.owner_agent_id,
-		ownerName: agentName(row.owner_agent_id),
+		ownerName: data ? row.owner_agent_id ? data.names.get(row.owner_agent_id) ?? "已删除成员" : "" : agentName(row.owner_agent_id),
 		latestProgress: row.latest_progress,
 		blocker: row.blocker,
 		needsUser,
@@ -314,13 +315,24 @@ export function summary(row: WorkItemRow): WorkItemSummary {
 		autoRetries: row.auto_retries,
 		updatedAt: row.updated_at,
 		createdAt: row.created_at,
-		runState: runStateOf(latestRun(row.id)),
+		runState: runStateOf(data ? data.latest.get(row.id) : latestRun(row.id)),
 		dependsOn: parseDepends(row.depends_on)
-			.map((id) => itemRow(id))
+			.map((id) => data ? data.deps.get(id) : itemRow(id))
 			.filter((d): d is WorkItemRow => !!d)
 			.map((d) => ({ id: d.id, title: d.title, status: d.status, statusLabel: WORK_STATUS_LABEL[d.status] ?? d.status })),
 		stage: row.stage ?? null,
 	};
+}
+
+/** Fetch names, latest runs and dependency rows once for a whole page/project. */
+export function summarizeItems(rows: WorkItemRow[]): WorkItemSummary[] {
+ if (!rows.length) return [];
+ const ids = rows.map(r => r.id), deps = [...new Set(rows.flatMap(r => parseDepends(r.depends_on)))];
+ const names = new Map((db.prepare("SELECT id,name FROM agents").all() as { id: string; name: string }[]).map(r => [r.id, r.name]));
+ const latest = new Map((db.prepare(`SELECT r.* FROM work_item_runs r WHERE r.rowid IN (SELECT (SELECT rowid FROM work_item_runs WHERE work_item_id=w.id ORDER BY created_at DESC,rowid DESC LIMIT 1) FROM work_items w WHERE w.id IN (${ids.map(() => "?").join(",")}))`).all(...ids) as unknown as WorkRunRow[]).map(r => [r.work_item_id, r]));
+ const depRows = deps.length ? db.prepare(`SELECT * FROM work_items WHERE id IN (${deps.map(() => "?").join(",")})`).all(...deps) as unknown as WorkItemRow[] : [];
+ const data: SummaryData = { names, latest, deps: new Map(depRows.map(r => [r.id, r])) };
+ return rows.map(row => summary(row, data));
 }
 
 /** 看板分组对应的 SQL 条件（与 guard.boardGroupOf 一致）。 */
@@ -370,11 +382,12 @@ export function listWorkItems(
 	for (const st of WORK_STATUSES) counts[st] = 0;
 	for (const r of db.prepare("SELECT status, COUNT(*) AS n FROM work_items WHERE room_id = ? GROUP BY status").all(roomId) as { status: string; n: number }[]) counts[r.status] = r.n;
 	const groups: Record<string, number> = {};
-	for (const g of BOARD_GROUPS) groups[g] = (db.prepare(`SELECT COUNT(*) AS n FROM work_items WHERE room_id = ? AND (${GROUP_WHERE[g]})`).get(roomId) as { n: number }).n;
+	const grouped = db.prepare(`SELECT ${BOARD_GROUPS.map(g => `COALESCE(SUM(CASE WHEN ${GROUP_WHERE[g]} THEN 1 ELSE 0 END),0) AS ${g}`).join(",")} FROM work_items WHERE room_id = ?`).get(roomId) as Record<string, number>;
+	for (const g of BOARD_GROUPS) groups[g] = grouped[g];
 	const page = rows.slice(0, limit);
 	const last = page[page.length - 1];
 	return {
-		items: page.map(summary),
+		items: summarizeItems(page),
 		counts,
 		groups,
 		hasMore: rows.length > limit,
@@ -385,7 +398,7 @@ export function listWorkItems(
 
 /** 一个项目下的全部任务摘要（不分页；给项目进度清单用，见 rooms/progress.ts）。 */
 export function itemsOfProject(projectId: string): WorkItemSummary[] {
-	return (db.prepare("SELECT * FROM work_items WHERE project_id = ? ORDER BY created_at, id").all(projectId) as unknown as WorkItemRow[]).map(summary);
+	return summarizeItems(db.prepare("SELECT * FROM work_items WHERE project_id = ? ORDER BY created_at, id").all(projectId) as unknown as WorkItemRow[]);
 }
 
 export function getWorkItemDetail(id: string) {
@@ -394,13 +407,13 @@ export function getWorkItemDetail(id: string) {
 	const runs = db.prepare("SELECT * FROM work_item_runs WHERE work_item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 50").all(id) as unknown as WorkRunRow[];
 	const events = db.prepare("SELECT * FROM work_item_events WHERE work_item_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100").all(id) as unknown as WorkEventRow[];
 	const filesOf = new Map<string, { fileId: string; name: string }>();
-	for (const fid of new Set(runs.flatMap((r) => parseStringArray(r.files)))) {
-		const f = getFile(fid);
-		if (f) filesOf.set(fid, { fileId: f.id, name: f.name });
-	}
+ const fileIds = [...new Set(runs.flatMap(r => parseStringArray(r.files)))];
+ if (fileIds.length) for (const f of db.prepare(`SELECT id,name FROM files WHERE id IN (${fileIds.map(() => "?").join(",")})`).all(...fileIds) as { id: string; name: string }[]) filesOf.set(f.id, { fileId: f.id, name: f.name });
+ const names = new Map((db.prepare("SELECT id,name FROM agents").all() as { id: string; name: string }[]).map(r => [r.id, r.name]));
+ const nameOf = (id: string | null) => id ? names.get(id) ?? "已删除成员" : "";
 	return {
 		item: {
-			...summary(row),
+			...summarizeItems([row])[0],
 			requirement: row.requirement,
 			doneCriteria: row.done_criteria,
 			verification: row.verification ? (JSON.parse(row.verification) as Record<string, unknown>) : null,
@@ -412,7 +425,7 @@ export function getWorkItemDetail(id: string) {
 			id: r.id,
 			revision: r.revision,
 			ownerAgentId: r.owner_agent_id,
-			ownerName: agentName(r.owner_agent_id),
+			ownerName: nameOf(r.owner_agent_id),
 			execKind: r.exec_kind,
 			execId: r.exec_id,
 			status: r.status,
@@ -427,7 +440,7 @@ export function getWorkItemDetail(id: string) {
 			submittedAt: r.submitted_at,
 			stale: r.revision !== row.revision,
 		})),
-		events: events.map((e) => ({ id: e.id, kind: e.kind, actor: e.actor, actorName: e.actor === "user" ? "用户" : agentName(e.actor), revision: e.revision, detail: safeJson(e.detail), createdAt: e.created_at })),
+		events: events.map((e) => ({ id: e.id, kind: e.kind, actor: e.actor, actorName: e.actor === "user" ? "用户" : nameOf(e.actor), revision: e.revision, detail: safeJson(e.detail), createdAt: e.created_at })),
 	};
 }
 
@@ -446,7 +459,7 @@ export function boardDigest(roomId: string, max = 20, projectTitle?: (projectId:
 	const rows = db.prepare("SELECT * FROM work_items WHERE room_id = ? AND status NOT IN ('done','cancelled') ORDER BY updated_at DESC LIMIT ?").all(roomId, max) as unknown as WorkItemRow[];
 	const done = (db.prepare("SELECT COUNT(*) AS n FROM work_items WHERE room_id = ? AND status = 'done'").get(roomId) as { n: number }).n;
 	const order: BoardGroup[] = ["decision", "stuck", "doing", "stopped"];
-	const items = rows.map(summary).sort((a, b) => order.indexOf(a.board) - order.indexOf(b.board));
+	const items = summarizeItems(rows).sort((a, b) => order.indexOf(a.board) - order.indexOf(b.board));
 	if (!items.length) return done ? `任务看板：没有未完成的任务（已完成 ${done} 个）。` : "任务看板：还没有长期任务。";
 	return [
 		`任务看板（未完成 ${items.length} 个${done ? `，已完成 ${done} 个` : ""}）：`,

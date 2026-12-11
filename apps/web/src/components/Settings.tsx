@@ -24,10 +24,10 @@ import { ChatSettings } from "./ChatSettings";
 import { EgressProxySettings } from "./EgressProxySettings";
 
 export default function Settings() {
-	const { settings: raw, set, system } = useStore();
+	const raw = useStore((s) => s.settings);
 	const settings = raw ? (SETTINGS_ALIAS[raw] ?? raw) : raw;
 	return (
-		<SettingsShell activeKey={settings} onSelect={(k) => set({ settings: k })} onClose={() => set({ settings: null })}>
+		<SettingsShell activeKey={settings} onSelect={(k) => useStore.getState().set({ settings: k })} onClose={() => useStore.getState().set({ settings: null })}>
 			{settings === "models" && <ModelsTab />}
 			{settings === "voice" && <VoiceSettings />}
 			{settings === "chat" && <ChatSettings />}
@@ -505,8 +505,12 @@ function NamedTunnelSection({ defaultZone, hasToken }: { defaultZone: string; ha
 	);
 }
 
-function AboutTab() {
-	const system = useStore((s) => s.system)!;
+export function AboutTab() {
+	const system = useStore((s) => s.system);
+	useEffect(() => {
+		void useStore.getState().loadSystem(true).catch(() => {});
+	}, []);
+	if (!system) return null;
 	const setSandbox = (v: string) => api("/api/settings", { method: "PUT", json: { sandbox: v } }).then(() => useStore.getState().loadSystem());
 	const Row = ({ k, v }: { k: string; v: React.ReactNode }) => (
 		<div className="flex gap-4 border-b border-zinc-100 py-2 text-sm dark:border-zinc-800">

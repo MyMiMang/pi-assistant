@@ -44,13 +44,24 @@ import { routineJson } from "./routines.ts";
 import { folderExists, isNonemptyId } from "./agent-folders.ts";
 
 // ---------------------------------------------------------------- 助理与聊天
-export const agentJson = (a: NonNullable<ReturnType<typeof getAgent>>) => {
-	const last = db.prepare("SELECT SUBSTR(content, 1, 200) AS content, role, created_at FROM messages WHERE agent_id = ? AND task_id IS NULL AND subagent_id IS NULL AND room_id IS NULL AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT 1").get(a.id);
-	const rt = runtime(a.id);
-	const thinkingDefault = (!a.model_provider && !a.model_id ? rt.legacyAgyFor(a)?.effort : undefined) ?? defaultThinkingSetting();
+type AgentPreview = { last: unknown; conversationId: string; thinkingDefault: string | null };
+export const agentJson = (a: NonNullable<ReturnType<typeof getAgent>>, preview?: AgentPreview) => {
+	const last = preview ? preview.last : db.prepare("SELECT SUBSTR(content, 1, 200) AS content, role, created_at FROM messages WHERE agent_id = ? AND task_id IS NULL AND subagent_id IS NULL AND room_id IS NULL AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT 1").get(a.id);
+	const conversationId = preview?.conversationId ?? currentConversation(a.id);
+	const rt = runtime(a.id, conversationId);
+	const thinkingDefault = (!a.model_provider && !a.model_id ? rt.legacyAgyFor(a)?.effort : undefined) ?? (preview ? preview.thinkingDefault : defaultThinkingSetting());
 	const thinkingSource = a.thinking ? a.thinking_explicit ? "explicit" : "legacy" : thinkingDefault ? "default" : "unset";
-	return { ...a, folder_id: undefined, folderId: a.folder_id, session_file: undefined, model: rt.modelFor(a), thinking: rt.thinkingFor(a), thinkingSetting: a.thinking, thinkingSource, thinkingDefault, fast: a.fast === 1, workspace: join(config.workspaceRoot, a.id), last, conversation_id: currentConversation(a.id) };
+	return { ...a, folder_id: undefined, folderId: a.folder_id, session_file: undefined, model: rt.modelFor(a), thinking: rt.thinkingFor(a), thinkingSetting: a.thinking, thinkingSource, thinkingDefault, fast: a.fast === 1, workspace: join(config.workspaceRoot, a.id), last, conversation_id: conversationId };
 };
+
+/** One indexed message lookup per agent inside one SQL statement, no per-agent round trips. */
+export function listAgentJson() {
+ const agents = listAgents(), thinkingDefault = defaultThinkingSetting();
+ const previews = new Map((db.prepare(`SELECT a.id, c.id AS conversation_id, m.role, SUBSTR(m.content,1,200) AS content, m.created_at
+ FROM agents a LEFT JOIN conversations c ON c.id=a.conversation_id LEFT JOIN messages m ON m.rowid=(SELECT rowid FROM messages
+ WHERE agent_id=a.id AND task_id IS NULL AND subagent_id IS NULL AND room_id IS NULL AND role IN ('user','assistant') ORDER BY created_at DESC,rowid DESC LIMIT 1)`).all() as { id: string; conversation_id: string | null; role: string | null; content: string; created_at: number }[]).map(r => [r.id, r]));
+ return agents.map(a => { const r = previews.get(a.id)!; return agentJson(a, { thinkingDefault, conversationId: r.conversation_id ?? currentConversation(a.id), last: r.role ? { role: r.role, content: r.content, created_at: r.created_at } : undefined }); });
+}
 
 type AgentInput = { name?: string; avatar?: string; color?: string; persona?: string; description?: string; model?: { provider: string; id: string } | null; thinking?: string | null; /** 请求级 Fast：只动 agents.fast，不碰 thinking / 模型 */ fast?: boolean | null };
 
@@ -88,7 +99,7 @@ export async function deleteAgentFully(id: string) {
 const deskJson = async (id: string) => ({ ...(await desktopStatus(id)), paused: desktopPause.isPaused(id) });
 
 export function mountAgentRoutes(app: Hono<Env>) {
-	app.get("/api/agents", (c) => c.json(listAgents().map(agentJson)));
+	app.get("/api/agents", (c) => c.json(listAgentJson()));
 	app.post("/api/agents", async (c) => {
 		const b = await c.req.json<AgentInput & { folderId?: unknown }>().catch(() => null);
 		const name = typeof b?.name === "string" ? b.name.trim().slice(0, 40) : "";

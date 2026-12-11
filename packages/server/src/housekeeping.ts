@@ -16,14 +16,14 @@ import { pruneActions } from "./action-log.ts";
 import { rollupUsage } from "./usage/index.ts";
 import { config } from "./config.ts";
 import { cleanupUploads } from "./uploads.ts";
-import { backupDatabase } from "./db-backup.ts";
+import { backupDatabaseAsync } from "./db-backup.ts";
 import { pruneFinishedJobs } from "./bg-jobs.ts";
 import { pruneSubagentHistory } from "./subagent-retention.ts";
 
 export const LOG_MAX = 20 * 1024 * 1024;
 export const LOG_KEEP = 5 * 1024 * 1024;
 const DAY = 86_400_000;
-const SKIP = new Set(["workspace", "files", "node_modules", "mcp-packages", "models", "bin"]);
+const SKIP = new Set(["workspace", "files", "node_modules", "mcp-packages", "models", "bin", "trash", "hindsight", "cli-agents", "backups", "local-laya", "vm", "local-asr"]);
 
 /** 超过上限：尾部存到 .old，原文件截断。返回是否动过 */
 export function capLog(f: string, max = LOG_MAX, keep = LOG_KEEP) {
@@ -55,6 +55,7 @@ function walk(dir: string, depth: number, visit: (f: string, st: Stats) => void)
 		return;
 	}
 	for (const n of names) {
+		if (SKIP.has(n)) continue;
 		const p = join(dir, n);
 		let st: Stats;
 		try {
@@ -77,7 +78,7 @@ export function housekeeping(o: { dataDir?: string; extraLogDirs?: string[]; now
 		else if (/\.part$/.test(f) && t - st.mtimeMs > 7 * DAY) (rmSync(f, { force: true }), out.removed.push(f));
 		else if (/[\\/]agents[\\/][^\\/]+[\\/]tasks[\\/][^\\/]+\.jsonl$/.test(f) && t - st.mtimeMs > 60 * DAY) (rmSync(f, { force: true }), out.removed.push(f));
 	});
-	const extra = o.extraLogDirs ?? [join(homedir(), "Library", "Logs", "Pi Assistant"), join(homedir(), ".pia-vm")];
+	const extra = o.extraLogDirs ?? [join(homedir(), "Library", "Logs", "Pi Assistant"), join(homedir(), "Library", "Logs", "com.piassistant.app"), join(homedir(), ".pia-vm")];
 	for (const d of extra) walk(d, 3, (f) => /\.log$/.test(f) && capLog(f) && out.capped.push(f));
 	try {
 		pruneActions();
@@ -91,8 +92,7 @@ export function housekeeping(o: { dataDir?: string; extraLogDirs?: string[]; now
 	} catch (e) { console.warn("[housekeeping] 帮手归档清理失败", e); }
 	try { pruneFinishedJobs(t); }
 	catch {}
-	try { backupDatabase({ dataDir, now: t }); }
-	catch (e) { console.warn("[housekeeping] 数据库备份失败", e); }
+	void backupDatabaseAsync({ dataDir, now: t }).catch(e => console.warn("[housekeeping] 数据库备份失败", e));
 	if (out.capped.length || out.removed.length) console.log(`[housekeeping] 截断日志 ${out.capped.length} 个，删除过期文件 ${out.removed.length} 个`);
 	return out;
 }

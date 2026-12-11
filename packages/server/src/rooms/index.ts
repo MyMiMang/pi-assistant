@@ -7,11 +7,12 @@
  *       crud（增删改）· proposals（建群提议）· tools（群工具）· project-tools（立项 / 确认 / 完成）
  *       projects（项目的数据与生命周期）· plan（方案的纯逻辑）· logic（纯逻辑）。
  */
+import { summarizeItems, type WorkItemRow } from "../work-items/store.ts";
 import { db } from "../db.ts";
 import { projectWorkState } from "../work-state/projector.ts";
 import { getSubagent } from "../subagents.ts";
 import { listRoomMessages, updateMessage } from "../messages.ts";
-import { getAgent, setRoomHooks } from "../runtime.ts";
+import { getAgent, listAgents, setRoomHooks } from "../runtime.ts";
 import { ALIGN_RULE, execOf, workExecTools, workItemTools, workPrompt, itemRow, setWorkSourceProvider } from "../work-items.ts";
 import { askTools } from "./ask-tools.ts";
 import "./collab.ts";
@@ -20,10 +21,10 @@ import { INTENT_PLAN_RULE, MANAGER_WAKE_RULE, PROJECT_NEXT_STEP } from "./logic.
 import { planText } from "./plan.ts";
 import { renderProgress } from "./progress.ts";
 import { projectTools } from "./project-tools.ts";
-import { projectJson, projectsOf, projectView } from "./projects.ts";
+import { projectJson, projectsOf, projectView, type ProjectRow } from "./projects.ts";
 import { proposeRoomExt } from "./proposals.ts";
 import { stateOf, states } from "./scheduler.ts";
-import { capsOf, getRoom, memberRow, membersOf, rosterText, roomOfConv, type RoomRow } from "./store.ts";
+import { capsOf, getRoom, memberRow, membersOf, rosterText, roomOfConv, type RoomRow, type MemberRow } from "./store.ts";
 import { roomTools } from "./tools.ts";
 
 export * from "./store.ts";
@@ -35,15 +36,25 @@ export { runRoomChecks, startRoomChecks, wakeManager } from "./collab.ts";
 export { confirmProject, dismissProject, finishProject, getProject, migrateAutonomy, projectJson, projectsOf, ProjectError, replanProject, resumeProject, stopProject, userRepliedAfterStop, type ProjectJson } from "./projects.ts";
 export { checkPlan, normalizePlan, type ProjectPlan } from "./plan.ts";
 
-export function roomJson(r: RoomRow) {
-	const members = membersOf(r.id, true).map((m) => {
-		const a = getAgent(m.agent_id);
-		return { agentId: m.agent_id, conversationId: m.conversation_id ?? null, name: a?.name ?? m.name, avatar: a?.avatar ?? m.avatar, color: a?.color ?? m.color, left: !!m.left_at, deleted: !!m.deleted || !a, scope: (a as { scope?: string } | undefined)?.scope ?? "user", status: a?.status ?? "idle" };
-	});
-	const last = db.prepare("SELECT content, role, agent_id, created_at FROM messages WHERE room_id = ? AND role IN ('user','assistant') AND content != '' ORDER BY rowid DESC LIMIT 1").get(r.id);
-	return { id: r.id, name: r.name, purpose: r.purpose, managerId: r.manager_id, caps: capsOf(r), unread: r.unread, paused: r.paused ? JSON.parse(r.paused) : null, projects: projectsOf(r.id).map(projectJson), members, last, created_at: r.created_at, updated_at: r.updated_at, state: stateOf(r.id) };
+type RoomPreview = { members: MemberRow[]; agents: Map<string, NonNullable<ReturnType<typeof getAgent>>>; last: unknown; projects: ReturnType<typeof projectJson>[] };
+export function roomJson(r: RoomRow, preview?: RoomPreview) {
+ const members = (preview?.members ?? membersOf(r.id, true)).map(m => {
+  const a = preview ? preview.agents.get(m.agent_id) : getAgent(m.agent_id);
+  return { agentId: m.agent_id, conversationId: m.conversation_id ?? null, name: a?.name ?? m.name, avatar: a?.avatar ?? m.avatar, color: a?.color ?? m.color, left: !!m.left_at, deleted: !!m.deleted || !a, scope: (a as { scope?: string } | undefined)?.scope ?? "user", status: a?.status ?? "idle" };
+ });
+ const last = preview ? preview.last : db.prepare("SELECT SUBSTR(content,1,200) AS content, role, agent_id, created_at FROM messages WHERE room_id = ? AND role IN ('user','assistant') AND content != '' ORDER BY rowid DESC LIMIT 1").get(r.id);
+ return { id: r.id, name: r.name, purpose: r.purpose, managerId: r.manager_id, caps: capsOf(r), unread: r.unread, paused: r.paused ? JSON.parse(r.paused) : null, projects: preview?.projects ?? projectsOf(r.id).map(p => projectJson(p)), members, last, created_at: r.created_at, updated_at: r.updated_at, state: stateOf(r.id) };
 }
-export const listRooms = () => (db.prepare("SELECT * FROM rooms ORDER BY updated_at DESC").all() as unknown as RoomRow[]).map(roomJson);
+export function listRooms() {
+ const rooms = db.prepare("SELECT * FROM rooms ORDER BY updated_at DESC").all() as unknown as RoomRow[];
+ if (!rooms.length) return [];
+ const agents = new Map(listAgents().map(a => [a.id, a]));
+ const members = db.prepare("SELECT * FROM room_members ORDER BY sort,joined_at,room_id,agent_id").all() as unknown as MemberRow[];
+ const projects = db.prepare("SELECT * FROM room_projects WHERE status IN ('proposed','active') ORDER BY created_at,rowid").all() as unknown as ProjectRow[];
+ const items = summarizeItems(db.prepare("SELECT w.* FROM work_items w JOIN room_projects p ON p.id=w.project_id WHERE p.status IN ('proposed','active') ORDER BY w.created_at,w.id").all() as unknown as WorkItemRow[]);
+ const previews = new Map((db.prepare("SELECT r.id,m.role,m.agent_id,m.created_at,SUBSTR(m.content,1,200) AS content FROM rooms r LEFT JOIN messages m ON m.rowid=(SELECT rowid FROM messages WHERE room_id=r.id AND role IN ('user','assistant') AND content != '' ORDER BY rowid DESC LIMIT 1)").all() as { id: string; role: string | null; agent_id: string; created_at: number; content: string }[]).map(r => [r.id, r]));
+ return rooms.map(r => { const last = previews.get(r.id)!; return roomJson(r, { agents, members: members.filter(m => m.room_id === r.id), projects: projects.filter(p => p.room_id === r.id).map(p => projectJson(p, items.filter(w => w.projectId === p.id))), last: last.role ? { role: last.role, agent_id: last.agent_id, created_at: last.created_at, content: last.content } : undefined }); });
+}
 
 /** 已交付的项目（最近 8 个）：群规则每轮按数据库生成；会话被整理过后，旧总结里的项目状态可能过时，以这里为准（决策 0022） */
 function doneProjectsLine(roomId: string) {

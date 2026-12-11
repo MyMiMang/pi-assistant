@@ -84,6 +84,8 @@ export function windowsMasterKey(ps: (script: string) => string, keyFile: string
 	}
 }
 
+let master: MasterKey | undefined;
+const sharedMasterKey = () => master ??= loadMasterKey();
 function loadMasterKey(): MasterKey {
 	const keyFile = join(config.dataDir, "master.key");
 	// PIA_SECRETS=file：主密钥只放数据目录里的文件（开发实测环境用，不碰系统钥匙串、不和装好的 App 共用一把钥匙）
@@ -116,7 +118,7 @@ export class EncryptedCredentialStore implements CredentialStore {
 	}
 
 	constructor() {
-		const m = loadMasterKey();
+		const m = sharedMasterKey();
 		this.key = m.key;
 		this.backend = m.backend;
 	}
@@ -170,8 +172,7 @@ export class EncryptedCredentialStore implements CredentialStore {
 }
 
 // ---------------------------------------------------------------- 通用小块加密（例如自定义服务的请求头值）
-let boxKey: Buffer | null = null;
-const key = () => (boxKey ??= loadMasterKey().key);
+const key = () => sharedMasterKey().key;
 export const sealJson = (v: unknown) => sealWithKey(v, key());
 export const openJson = <T>(s: string): T => openWithKey<T>(s, key());
 function sealWithKey(v: unknown, master: Buffer): string {

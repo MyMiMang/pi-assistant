@@ -55,21 +55,36 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 	const asked = d?.subagent.thinking ?? null;
 	const resolved = d?.subagent.resolvedThinking ?? null;
 	const clampNote = asked && resolved && asked !== resolved ? `这个模型不支持「${THINKING_LABEL[asked] ?? asked}」，实际按「${THINKING_LABEL[resolved] ?? resolved}」运行` : undefined;
+	const conn = useStore((s) => s.conn);
+	const subagentsVer = useStore((s) => s.subagentsVersion);
+	const isLiveSubagent = !d?.subagent || live(d.subagent);
+	const loadDetail = useCallback(async () => {
+		try {
+			const v = await api<NonNullable<typeof d>>(`/api/subagents/${id}`);
+			if (!fastSaving.current) return setD(v);
+			setD((x) => (x ? { ...v, subagent: { ...v.subagent, fast: x.subagent.fast, resolvedFast: x.subagent.resolvedFast } } : v));
+		} catch (e) {
+			setErr(String(e));
+		}
+	}, [id]);
 	useEffect(() => {
 		if (!visible) return;
 		let off = false;
-		// 轮询只负责刷消息 / 状态：Fast 还在保存时只保留本地 fast 两个字段，不用轮询到的旧值盖掉用户刚点的开关
-		const load = () =>
-			void api<NonNullable<typeof d>>(`/api/subagents/${id}`)
-				.then((v) => {
-					if (off) return;
-					if (!fastSaving.current) return setD(v);
-					setD((x) => (x ? { ...v, subagent: { ...v.subagent, fast: x.subagent.fast, resolvedFast: x.subagent.resolvedFast } } : v));
-				})
-				.catch((e) => !off && setErr(String(e)));
-		load(); const t = setInterval(load, 1000);
-		return () => { off = true; clearInterval(t); };
-	}, [id, visible]);
+		void api<NonNullable<typeof d>>(`/api/subagents/${id}`)
+			.then((v) => {
+				if (off) return;
+				if (!fastSaving.current) return setD(v);
+				setD((x) => (x ? { ...v, subagent: { ...v.subagent, fast: x.subagent.fast, resolvedFast: x.subagent.resolvedFast } } : v));
+			})
+			.catch((e) => !off && setErr(String(e)));
+		return () => { off = true; };
+	}, [id, visible, subagentsVer]);
+	useEffect(() => {
+		// WS 在线且帮手已到终态时停止 1 秒轮询，断线或运行/排队中才兜底轮询
+		if (!visible || (!isLiveSubagent && conn === "open")) return;
+		const t = setInterval(() => void loadDetail(), 1000);
+		return () => clearInterval(t);
+	}, [visible, isLiveSubagent, conn, loadDetail]);
 	useLayoutEffect(() => {
 		if (stick.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
 	}, [d]);
@@ -190,28 +205,67 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 }
 /** 「执行」入口 + 帮手概览。 */
 type HelperQuery = { agentId?: string; conversation?: string; room?: string };
-// 同一个查询只开一个 3 秒轮询：「执行」入口和群成员 / 单聊顶部的工作状态共用同一份帮手列表
-const pollers = new Map<string, { rows: Subagent[]; subs: Set<(v: Subagent[]) => void>; timer?: ReturnType<typeof setInterval> }>();
+// 同一个查询共用一份缓存与在飞请求，WS 在线且没有运行中帮手时停止 3 秒轮询，改由 subagent.updated 事件驱动
+type Poller = { rows: Subagent[]; subs: Set<(v: Subagent[]) => void>; timer?: ReturnType<typeof setInterval>; inflight?: Promise<void>; ver: number; loaded: boolean };
+const pollers = new Map<string, Poller>();
+if (typeof window !== "undefined") window.addEventListener("pia-target-reset", () => { for (const p of pollers.values()) if (p.timer) clearInterval(p.timer); pollers.clear(); });
+
+function fetchPollerRows(key: string, query: string, epoch: number, p: Poller) {
+	if (epoch !== getTargetEpoch()) return;
+	if (p.inflight) return p.inflight;
+	const req = api<Subagent[]>(`/api/subagents?${query}`)
+		.then((v) => {
+			if (epoch !== getTargetEpoch()) return;
+			p.rows = v;
+			p.loaded = true;
+			p.subs.forEach((f) => f(v));
+		})
+		.catch(() => {})
+		.finally(() => {
+			if (p.inflight === req) p.inflight = undefined;
+		});
+	p.inflight = req;
+	return req;
+}
+
 function useSubagentRows({ agentId, conversation, room }: HelperQuery) {
 	const query = new URLSearchParams({ ...(agentId ? { agent: agentId } : {}), ...(conversation ? { conversation } : {}), ...(room ? { room } : {}) }).toString();
-	const key = `${getActivePeerId() ?? "local"}:${query}`;
+	const epoch = getTargetEpoch();
+	const key = `${getActivePeerId() ?? "local"}:${epoch}:${query}`;
+	const conn = useStore((s) => s.conn);
+	const subagentsVer = useStore((s) => s.subagentsVersion);
 	const [rows, setRows] = useState<Subagent[]>(() => pollers.get(key)?.rows ?? []);
 	useEffect(() => {
-		const p = pollers.get(key) ?? { rows: [], subs: new Set() };
+		const p = pollers.get(key) ?? { rows: [], subs: new Set(), ver: -1, loaded: false };
 		pollers.set(key, p);
 		p.subs.add(setRows);
 		setRows(p.rows);
-		if (!p.timer) {
-			const epoch = getTargetEpoch();
-			const load = () => epoch === getTargetEpoch() && void api<Subagent[]>(`/api/subagents?${query}`).then((v) => { p.rows = v; p.subs.forEach((f) => f(v)); }).catch(() => {});
-			load();
-			p.timer = setInterval(load, 3000);
+		if (!p.loaded || p.ver !== subagentsVer) {
+			p.ver = subagentsVer;
+			void fetchPollerRows(key, query, epoch, p);
 		}
 		return () => {
 			p.subs.delete(setRows);
-			if (!p.subs.size) (clearInterval(p.timer), pollers.delete(key));
+			if (!p.subs.size) (p.timer && clearInterval(p.timer), pollers.delete(key));
 		};
-	}, [key]);
+	}, [key, query, epoch, subagentsVer]);
+	const hasLive = rows.some((r) => taskLive(r.status));
+	useEffect(() => {
+		const p = pollers.get(key);
+		if (!p) return;
+		const needPoll = conn !== "open" || hasLive;
+		if (!needPoll) {
+			if (p.timer) (clearInterval(p.timer), (p.timer = undefined));
+			return;
+		}
+		if (!p.timer) p.timer = setInterval(() => void fetchPollerRows(key, query, epoch, p), 3000);
+		return () => {
+			const cur = pollers.get(key);
+			if (cur && (!cur.subs.size || conn === "open")) {
+				if (cur.timer) (clearInterval(cur.timer), (cur.timer = undefined));
+			}
+		};
+	}, [key, query, epoch, conn, hasLive]);
 	return rows;
 }
 /** 工作状态用的帮手精简信息（member-status.ts）。 */

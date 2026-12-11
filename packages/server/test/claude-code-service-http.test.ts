@@ -132,12 +132,14 @@ FAKE_CLAUDE_MODELS=hang exec "${process.execPath}" "${FAKE}" "$@"
 	const list = (await api("/api/models")) as unknown as Json[];
 	assert.ok(Date.now() - t0 < 4000, `两个接口用了 ${Date.now() - t0}ms`);
 	assert.ok(sys.defaultModel, "Mock 默认模型在");
-	assert.ok(dockerProbed(), "状态接口调用了临时 Docker 探测替身");
+	assert.equal(dockerProbed(), false, "工作区状态读取不隐式探测 Docker");
 	assert.equal(sys.sandbox.dockerAvailable, false);
 	assert.equal(list.filter((m) => m.provider === "claude-code").length, 0, "还在后台注册");
 	const probePid = Number(readFileSync(`${cmd}.probe-started`, "utf8").trim());
 	assert.ok(Number.isSafeInteger(probePid) && probePid > 0);
 	assert.doesNotThrow(() => process.kill(probePid, 0), "接口返回时假 Claude 探测进程仍在运行");
+	await api("/api/system?probe=1");
+	assert.ok(dockerProbed(), "显式探测仍走临时 Docker 替身而非真实命令");
 });
 
 test("自定义模型 ID：校验、添加后立刻进模型列表、删除后消失", async () => {

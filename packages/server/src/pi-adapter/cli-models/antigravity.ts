@@ -12,7 +12,8 @@
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完就关进程，不进对照表。
  */
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { createAgyAcpCandidate } from "../../cli-agents/agy-acp-candidate.ts";
 import { accountScope, activeAgyRtAccount } from "../../cli-agents/agy-account-journal.ts";
 import { agyAccountGate } from "../../cli-agents/agy-account-gate.ts";
@@ -233,19 +234,27 @@ function antigravityBackend(deps: AntigravityDeps, state: { families: AgyFamily[
  * 官方 `agy` 是否支持 ACP（1.5.3 起）。用 `--help` 里是否列出 `acp` 子命令判断：
  * 不联网、不起长驻进程；老版本或测试替身自然回落到原有 CLI 通道，CI 的旧默认行为门禁照旧有效。
  */
-const acpSupportCache = new Map<string, boolean>();
+const acpSupportCache = new Map<string, { ok: boolean; until: number; stamp: string }>();
+const acpSupportFlights = new Map<string, Promise<boolean>>();
+const commandStamp = (command: string) => { try { const s = statSync(command); return `${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return "missing"; } };
+/** Synchronous construction is cache-only: an unverified command is never launched. */
 export function agySupportsAcp(command: string | undefined): boolean {
-	if (!command) return false;
-	const hit = acpSupportCache.get(command);
-	if (hit !== undefined) return hit;
-	let ok = false;
-	try {
-		const out = spawnSync(command, ["--help"], { encoding: "utf8", timeout: 5_000, env: { ...process.env, NO_COLOR: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true" } });
-		ok = /(^|\s)acp(\s|$)/m.test(`${out.stdout ?? ""}${out.stderr ?? ""}`);
-	} catch { ok = false; }
-	// 只缓存成功结果：安装动作发生前命令可能还不存在，此时探测失败不能永久判死。
-	if (ok) acpSupportCache.set(command, ok);
-	return ok;
+ const hit = command && acpSupportCache.get(command);
+ return !!hit && hit.ok && hit.stamp === commandStamp(command!);
+}
+export function agySupportsAcpAsync(command: string | undefined): Promise<boolean> {
+ if (!command) return Promise.resolve(false);
+ const stamp = commandStamp(command), hit = acpSupportCache.get(command);
+ if (hit && hit.stamp === stamp && hit.until > Date.now()) return Promise.resolve(hit.ok);
+ const key = JSON.stringify([command, stamp]);
+ const flight = acpSupportFlights.get(key); if (flight) return flight;
+ const result = new Promise<boolean>(resolve => {
+  execFile(command, ["--help"], { encoding: "utf8", timeout: 5000, windowsHide: true, env: { ...process.env, NO_COLOR: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }, (error, stdout, stderr) => {
+   const ok = !error && /(^|\s)acp(\s|$)/m.test(`${stdout}${stderr}`);
+   acpSupportCache.set(command, { ok, stamp, until: Date.now() + (ok ? 300_000 : 3000) }); resolve(ok);
+  });
+ }).finally(() => { acpSupportFlights.delete(key); });
+ acpSupportFlights.set(key, result); return result;
 }
 
 export function createAntigravityChannel(deps: AntigravityDeps) {
@@ -328,6 +337,7 @@ export async function registerAntigravityModels(models: PiModels, channel: Antig
 
 /** 创建渠道并注册模型（模型家族由调用方先问 `agy models` 得到）。 */
 export async function registerAntigravityProvider(models: PiModels, deps: AntigravityDeps & { families: AgyFamily[] }): Promise<AntigravityChannel> {
+	if (deps.acp) await agySupportsAcpAsync(deps.command?.() ?? undefined);
 	const channel = createAntigravityChannel(deps);
 	try {
 		await registerAntigravityModels(models, channel, deps.families);

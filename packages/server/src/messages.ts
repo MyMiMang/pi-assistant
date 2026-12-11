@@ -76,10 +76,16 @@ export const toMessage = (r: MessageRow): Message => {
 const MAX_ROOM_OF_CONV = 2000;
 const roomOfConv = new Map<string, string | null>();
 export const forgetRoomConversation = (conv: string | null | undefined) => void (conv && roomOfConv.delete(conv));
+// Every SQL membership writer (including recovery and tests) invalidates both old and new bindings.
+db.function("forget_room_conversation", (conv) => { forgetRoomConversation(conv == null ? null : String(conv)); return null; });
+for (const table of ["room_members", "work_exec_conversations"]) for (const event of ["INSERT", "UPDATE", "DELETE"]) {
+ const rows = event === "UPDATE" ? ["OLD", "NEW"] : [event === "INSERT" ? "NEW" : "OLD"];
+ db.exec(`CREATE TEMP TRIGGER room_cache_${table}_${event} AFTER ${event} ON main.${table} BEGIN ${rows.map(row => `SELECT forget_room_conversation(${row}.conversation_id);`).join(" ")} END`);
+}
 export const _roomOfConvSize = () => roomOfConv.size;
 export function roomOfConversation(conv: string | null | undefined): string | null {
 	if (!conv) return null;
-	if (roomOfConv.has(conv)) {
+	if (!db.isTransaction && roomOfConv.has(conv)) {
 		const cached = roomOfConv.get(conv)!;
 		roomOfConv.delete(conv);
 		roomOfConv.set(conv, cached);
@@ -90,7 +96,7 @@ export function roomOfConversation(conv: string | null | undefined): string | nu
 		(db.prepare("SELECT room_id FROM room_members WHERE conversation_id = ?").get(conv) as { room_id: string } | undefined)?.room_id ??
 		(db.prepare("SELECT room_id FROM work_exec_conversations WHERE conversation_id = ?").get(conv) as { room_id: string | null } | undefined)?.room_id ??
 		null;
-	if (r) {
+	if (!db.isTransaction) {
 		roomOfConv.set(conv, r);
 		if (roomOfConv.size > MAX_ROOM_OF_CONV) roomOfConv.delete(roomOfConv.keys().next().value!);
 	}
@@ -172,16 +178,17 @@ export function updateMessage(id: string, patch: { content?: string; meta?: Reco
 	const cur = getMessage(id);
 	if (!cur) return;
 	const meta = patch.meta ? { ...cur.meta, ...patch.meta } : cur.meta;
+	const updatedAt = now(), serializedMeta = JSON.stringify(meta);
 	db.prepare("UPDATE messages SET content = ?, meta = ?, status = ?, updated_at = ? WHERE id = ?").run(
 		patch.content ?? cur.content,
-		JSON.stringify(meta),
+		serializedMeta,
 		patch.status ?? cur.status,
-		now(),
+		updatedAt,
 		id,
 	);
 	// 正文被改过：引用它的快照保留原版本，但标记 edited（用户可见）
-	if (patch.content !== undefined && patch.content !== cur.content) markRepliesEdited(id);
-	const next = getMessage(id)!;
+	if ((cur.status === "streaming" && patch.status && patch.status !== "streaming") || (patch.content !== undefined && patch.content !== cur.content && cur.status !== "streaming")) markRepliesEdited(id);
+	const next = emit ? getMessage(id)! : { ...cur, content: patch.content ?? cur.content, meta: JSON.parse(serializedMeta), status: patch.status ?? cur.status, updated_at: updatedAt };
 	if (emit) bus.emit({ type: "message.updated", message: next });
 	return next;
 }

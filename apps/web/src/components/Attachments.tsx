@@ -2,7 +2,8 @@ import { MAX_UPLOAD_SIZE } from "@pi-assistant/shared";
 import type { UploadFn } from "../upload";
 import { AlertCircle, Download, File as FileIc, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Loader2, Paperclip, Presentation, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { download, fetchBlob } from "../api";
+import { download } from "../api";
+import { useCachedBlobUrl } from "../hooks/useBlobUrl";
 import type { Attachment } from "../types";
 import { openFilePreview } from "./FilePreview";
 import { cx, fmtSize } from "./ui";
@@ -11,14 +12,7 @@ import { MediaAttachment } from "./MediaPlayer";
 import { previewKind } from "../preview";
 
 export function AuthImage({ path, alt, className, onClick }: { path: string; alt: string; className?: string; onClick?: () => void }) {
-	const [src, setSrc] = useState<string>();
-	useEffect(() => {
-		let url: string | undefined;
-		fetchBlob(path).then((b) => setSrc((url = URL.createObjectURL(b)))).catch(() => {});
-		return () => {
-			if (url) URL.revokeObjectURL(url);
-		};
-	}, [path]);
+	const src = useCachedBlobUrl(path);
 	return src ? <img src={src} alt={alt} className={className} onClick={onClick} /> : <div className={cx(className, "animate-pulse bg-zinc-200 dark:bg-zinc-800")} />;
 }
 

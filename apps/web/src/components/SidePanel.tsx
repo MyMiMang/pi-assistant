@@ -1,5 +1,5 @@
 import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, Plus, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { PREVIEW, clampPreview } from "../layout";
 import { useStore } from "../store";
 import { workspaceScope } from "../workspace-state";
@@ -20,7 +20,7 @@ export function activateWorkspace(key: string) {
 	return true;
 }
 /** 唯一注册外壳：调用方内容进入固定宿主，切换布局不移动 portal 或重挂内容。 */
-export function SidePanel({ open, onClose, title, panelKey, kind = "tasks", testId, fixed, children }: {
+export const SidePanel = memo(function SidePanel({ open, onClose, title, panelKey, kind = "tasks", testId, fixed, children }: {
 	open: boolean; onClose: () => void; title: string; panelKey: string; kind?: WorkspaceEntry["kind"];
 	testId?: string; wide?: boolean; fixed?: boolean; children: ReactNode;
 }) {
@@ -35,14 +35,16 @@ export function SidePanel({ open, onClose, title, panelKey, kind = "tasks", test
 		registeredScope.current = scope;
 		return () => { registeredScope.current = null; unregisterWorkspace(panelKey, owner, scope); };
 	}, [open, panelKey, owner]);
-	useLayoutEffect(() => { if (open && registeredScope.current) updateWorkspace(latest.current, registeredScope.current); });
+	useLayoutEffect(() => {
+		if (open && registeredScope.current) updateWorkspace(latest.current, registeredScope.current);
+	}, [open, panelKey, kind, title, testId, fixed, children, onClose]);
 	return null;
-}
+});
 
 /** 工作区显示时，窄屏/放大布局保留但禁用背后的聊天。 */
 export const useSidePanelShown = () => useWorkspace((s) => !!s.active && !s.collapsed);
 
-export function SidePanelDock({ docked, width }: { docked: boolean; width: number }) {
+export const SidePanelDock = memo(function SidePanelDock({ docked, width }: { docked: boolean; width: number }) {
 	const state = useWorkspace();
 	const { active, entries, keys, collapsed, expanded } = state;
 	const setLayout = useStore((s) => s.setLayout);
@@ -104,4 +106,4 @@ export function SidePanelDock({ docked, width }: { docked: boolean; width: numbe
 			</div>
 		</aside>
 	);
-}
+});

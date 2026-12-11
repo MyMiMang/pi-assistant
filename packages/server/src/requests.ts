@@ -9,7 +9,7 @@
 import { bus } from "./bus.ts";
 import { db, now, uid } from "./db.ts";
 import { hostFileAccess } from "./host-control.ts";
-import { getMessage, insertMessage, roomOfConversation, updateMessage } from "./messages.ts";
+import { insertMessage, roomOfConversation, updateMessage } from "./messages.ts";
 import { notify } from "./push.ts";
 
 type Resolver = (r: { approved?: boolean; answer?: string; note?: string; scope?: "task" }) => void;
@@ -84,8 +84,11 @@ export const requests = {
 		const answer = row.kind === "approval" ? (r.note ?? null) : (r.answer ?? "");
 		db.prepare("UPDATE requests SET status = ?, answer = ?, resolved_by = ?, resolved_at = ? WHERE id = ?").run(status, answer, by, now(), id);
 		const p = pending.get(id);
-		const msgRow = db.prepare("SELECT id FROM messages WHERE role = 'card' AND json_extract(meta, '$.requestId') = ?").get(id) as { id: string } | undefined;
-		if (msgRow) updateMessage(msgRow.id, { meta: { status, answer, ...(r.approved && r.scope === "task" ? { scope: "task" } : {}) } });
+		const patch = { meta: { status, answer, ...(r.approved && r.scope === "task" ? { scope: "task" } : {}) } };
+		if (!p?.messageId || !updateMessage(p.messageId, patch)) {
+			const msgRow = db.prepare("SELECT id FROM messages WHERE role = 'card' AND json_extract(meta, '$.requestId') = ?").get(id) as { id: string } | undefined;
+			if (msgRow) updateMessage(msgRow.id, patch);
+		}
 		bus.emit({ type: "request.resolved", id, status });
 		if (p) {
 			pending.delete(id);

@@ -88,10 +88,23 @@ export const normId = (id: string) =>
 export const baseId = (n: string) => n.replace(/(-(\d{4}(-\d{2}){0,2}|\d{6,8}|latest|preview|v\d+(:\d+)?))+$/, "");
 
 /** 同名优先，其次只忽略日期 / 快照后缀；不匹配不同版本或变体。 */
-export function matchingModels<T extends { id: string }>(id: string, catalog: T[]): T[] {
-	const n = normId(id);
-	const exact = catalog.filter((m) => normId(m.id) === n);
-	return exact.length ? exact : catalog.filter((m) => baseId(normId(m.id)) === baseId(n));
+type ModelIndex<T> = { length: number; exact: Map<string, T[]>; base: Map<string, T[]> };
+const modelIndexes = new WeakMap<object, ModelIndex<{ id: string }>>();
+export function matchingModels<T extends { id: string }>(id: string, catalog: T[], accept?: (model: T) => boolean): T[] {
+ let index = modelIndexes.get(catalog);
+ if (!index || index.length !== catalog.length) {
+  index = { length: catalog.length, exact: new Map(), base: new Map() };
+  for (const m of catalog) {
+   const n = normId(m.id);
+   for (const [map, key] of [[index.exact, n], [index.base, baseId(n)]] as const) {
+    const rows = map.get(key); if (rows) rows.push(m); else map.set(key, [m]);
+   }
+  }
+  modelIndexes.set(catalog, index);
+ }
+ const n = normId(id), exact = (index.exact.get(n) ?? []) as T[], base = (index.base.get(baseId(n)) ?? []) as T[];
+ const eligible = accept ? exact.filter(accept) : exact;
+ return [...(eligible.length ? eligible : accept ? base.filter(accept) : base)];
 }
 
 /** 模型厂商自己的服务优先（同一模型在不同托管商的上限不一样，以官方为准） */
@@ -108,6 +121,7 @@ export function indexModelDb(providers: Record<string, Record<string, (number | 
 			const v = typeof f === "number" ? f : 0;
 			out.push({ provider, id, contextWindow: c as number, maxTokens: (o as number) || undefined, ...(v & 1 ? { vision: true } : {}), ...(v & 2 ? { reasoning: true } : {}), ...(v & 8 ? { imageOutput: true } : {}), ...(v & 4 ? { toolCall: true } : {}), ...(Array.isArray(cost) ? { cost } : {}) });
 		}
+	matchingModels("", out); // Build the immutable-ID catalog indexes once, before hot lookups.
 	return out;
 }
 
@@ -143,8 +157,7 @@ export interface KnownThinkingLevelMap {
 	source: string;
 }
 export function knownThinkingLevelMap(id: string, builtin: Builtin[], api?: string): KnownThinkingLevelMap | undefined {
-	const withMap = builtin.filter((m) => m.thinkingLevelMap && Object.keys(m.thinkingLevelMap).length);
-	const hits = matchingModels(id, withMap);
+	const hits = matchingModels(id, builtin, m => !!m.thinkingLevelMap && Object.keys(m.thinkingLevelMap).length > 0);
 	if (!hits.length) return undefined;
 	const official = (list: Builtin[]) => list.filter((m) => m.provider && OFFICIAL.includes(m.provider));
 	// 候选池按可信度收敛：同协议里的官方 → 同协议 → 官方 → 全部
@@ -194,7 +207,7 @@ export function providerHint(baseUrl?: string): string[] {
  */
 export function knownLimits(id: string, builtin: Builtin[], prefer: string[] = []): { contextWindow: number; maxTokens: number } | null {
 	const n = normId(id);
-	const hits = matchingModels(id, builtin.filter((m) => m.contextWindow));
+	const hits = matchingModels(id, builtin, m => !!m.contextWindow);
 	if (hits.length) {
 		const outOk = (m: Builtin) => (m.maxTokens && m.maxTokens < m.contextWindow! ? m.maxTokens : undefined);
 		const off = [...prefer, ...OFFICIAL].map((p) => hits.find((m) => m.provider === p && m.contextWindow)).find(Boolean);

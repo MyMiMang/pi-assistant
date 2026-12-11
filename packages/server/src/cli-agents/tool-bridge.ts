@@ -46,6 +46,7 @@ export interface BridgeCall {
 }
 
 export interface BridgeRunOptions {
+	onDiscovery?: (event: "initialize" | "tools/list", at: number, count: number) => void;
 	tools: Tool[];
 	/** 配对键怎么取（默认 claude 的 toolUseId；agy 取 progressToken 末段的 step_index） */
 	callKey?: CallKeyFn;
@@ -192,6 +193,7 @@ export class BridgeRun {
 		const id = msg.id as JsonRpcId;
 		switch (msg.method) {
 			case "initialize": {
+				this.opts.onDiscovery?.("initialize", Date.now(), this.tools.length);
 				const asked = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
 				const protocolVersion = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(asked) ? asked : LATEST_PROTOCOL_VERSION;
 				return rpcOk(id, { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "pia-tool-bridge", version: "1" } });
@@ -199,7 +201,7 @@ export class BridgeRun {
 			case "ping":
 				return rpcOk(id, {});
 			case "tools/list":
-				return rpcOk(id, { tools: this.tools.map((t) => ({ ...t, _meta: ALWAYS_LOAD_META })) });
+				this.opts.onDiscovery?.("tools/list", Date.now(), this.tools.length);				return rpcOk(id, { tools: this.tools.map((t) => ({ ...t, _meta: ALWAYS_LOAD_META })) });
 			case "tools/call":
 				return this.callTool(id, params);
 			default:

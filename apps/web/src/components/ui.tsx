@@ -1,8 +1,8 @@
 import { Check, ChevronDown, CircleHelp, type LucideIcon, X } from "lucide-react";
 import { type ButtonHTMLAttributes, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { getActivePeerId, fetchBlob } from "../api";
 import { copyText } from "../clipboard";
+import { useCachedBlobUrl } from "../hooks/useBlobUrl";
 import { escLayers } from "../esc-layer";
 import { useBackdropDismiss, useModalFocus } from "../modal-focus";
 import { useModalLayer } from "../modal-stack";
@@ -31,21 +31,11 @@ export function Button({ variant = "default", size = "md", className, ...p }: Bu
 	);
 }
 
-const avatarCache = new Map<string, Promise<string>>();
 /** 头像：emoji / 文字（彩色圆底）或上传的图片（avatar = "img:<版本>"，需带 agentId）。 */
 export function Avatar({ text, color, size = 36, running, agentId, src, testId }: { text: string; color: string; size?: number; running?: boolean; agentId?: string; src?: string; testId?: string }) {
 	const isImg = text.startsWith("img:") && !!agentId;
-	const [url, setUrl] = useState<string | null>(src ?? null);
-	useEffect(() => {
-		if (src) return setUrl(src);
-		if (!isImg) return setUrl(null);
-		const key = `${getActivePeerId() ?? "local"}:${agentId}:${text}`;
-		let p = avatarCache.get(key);
-		if (!p) avatarCache.set(key, (p = fetchBlob(`/api/agents/${agentId}/avatar?v=${text.slice(4)}`).then((b) => URL.createObjectURL(b)).catch(e => { avatarCache.delete(key); throw e; })));
-		let live = true;
-		p.then((u) => live && setUrl(u)).catch(() => {});
-		return () => void (live = false);
-	}, [isImg, agentId, text, src]);
+	const fetched = useCachedBlobUrl(!src && isImg ? `/api/agents/${agentId}/avatar?v=${text.slice(4)}` : null);
+	const url = src ?? fetched ?? null;
 	const emojiOnly = /\p{Extended_Pictographic}/u.test(text);
 	return (
 		<div className="relative shrink-0" style={{ width: size, height: size }} data-testid={testId}>

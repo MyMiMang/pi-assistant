@@ -30,6 +30,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | 路径（packages/server/ 下） | 职责 |
 |---|---|
 | `src/cli-agents/acp-inactivity.ts` | 原生轮次无事件保护（无工具 10 分钟、运行中原生工具 30 分钟宽限）；等待审批时不取消，可注入时钟 |
+| `src/cli-agents/acp-diagnostics.ts` | 原生 ACP / MCP 桥就绪白名单诊断日志（记录 `initialize`/`tools/list`/`sessionReady`/`first-prompt` 时序与工具数，绝不输出路径/令牌/会话参数） |
 | `src/cli-agents/native-env.ts` | 受管工具独立 home、白名单环境与 HTTP MCP 定义 |
 | `src/cli-agents/managed-runtime-env.ts` | 全部受管 CLI 共用私有 npm prefix / 空配置 / cache；运行 PATH 按私有 Node、受管命令目录、原始用户 PATH 排序去重，安装 npm 保持精简 PATH；二次白名单保留最终边界 |
 | `src/cli-agents/agy-account-gate.ts` | 受管 agy 进程与账号切换共用的进程内互斥；忙碌状态只读核对独占代际，不获取租约；回滚核对失败后禁止启动 |
@@ -118,8 +119,10 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `http.ts` | 组装路由、中间件、压缩（具体接口在 `routes/`） |
 | `routes/` | 全部 HTTP 接口：agents、channels、chat-projects（单聊项目：列项目 / 确认 / 先不做 / 停下，写法照 rooms 的项目路由）、common（共用 helper）、desktop、fast-executor（快速执行设置）、host-control、browser（同Page查看票据/WS/输入鉴权）、mcp、memory、models、quota（统一多渠道额度查询与刷新）、remote、rooms、routines、skills、system、tool-bridge（Claude Code 工具桥的 MCP 入口，不在 /api 下：只收 127.0.0.1 + 随机令牌）、work-items |
 | `bus.ts` | 实时事件总线（WS） |
+| `ws-events.ts` | 每连接 WebSocket 顺序保序与相邻同身份 `message.delta` 40ms/64KB 合帧、背压保护（非 delta 立即 flush） |
 | `config.ts` | 环境变量（PIA_ 前缀） |
-| `db.ts` | SQLite 基础表、轻量迁移与 messages 高频索引（会话/群 `client_id`、角色时间、`reply_to_id`、`subagent_id`、`task_id`） |
+| `db.ts` | SQLite 基础表、PRAGMA 调优（32MB 缓存/内存临时表/128MB mmap）、`user_version` 迁移门禁、settings 内存缓存（TEMP 触发器失效）与高频/部分卡片索引 |
+| `card-location.ts` | 任务/帮手卡片按会话索引定位、`subagents.card_message_id` 持久指针与内存缓存（TEMP 触发器自动失效） |
 | `cli.ts` | 服务器版命令行 |
 | `runtime.ts` | 运行时门面：对外导出（调用方只 import 它）、启动接线、启动恢复（bootstrap） |
 | `agent-runtime/` | 运行时实现：`rows` 助理/任务表读写，`system-rules` 系统提示，`room-hooks` 群聊挂钩，`bind-session` Pi 事件写成消息，`extensions` 每个会话挂的扩展/工具与 MCP，`skill-suggest` 技能建议，`agent-runtime` 每个对话的会话（发消息/插话/停止/整理），`background-tasks` 后台 / 定时 / 巡检的帮手入口、旧 tasks 表迁移与降权即停，`subagent-driver` 子代理会话，`agent-session` 建助理会话（主会话 / 后台任务 / 子代理共用 `createAgentSession`），`bg-wiring` 长命令转后台的接线（只给用户看得见的对话：作业落 bg_jobs 表、结束通知、服务重启标「中断」） |
@@ -293,7 +296,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `login-flows.ts` | Pi 登录交互桥接到网页 |
 | `onboarding.ts` | 首次向导状态 |
 | `housekeeping.ts`、`subagent-retention.ts` | 定期清理日志、过期终态帮手和孤立会话目录，不删除聊天或交付文件 |
-| `db-backup.ts` | SQLite 热备、完整性校验及每日轮转 |
+| `db-backup.ts`、`db-backup-worker.ts` | SQLite 热备（`worker_threads` 独立只读连接后台 `VACUUM INTO`、0600 预建、完整性校验、单飞与停机中止回收）及每日轮转 |
 | `agent-runtime/idle-reaper.ts` | 定期释放空闲对话运行时，保留磁盘记录与持久工作 |
 | `cli-agents/agy-update-version.ts` | Antigravity 官方显示版本与完整数字构建身份校验、比较，阻止重复提示和降级 |
 | `cli-agents/agy-usage.ts` | Antigravity 按会话累计快照和本轮单步来源计算尾段兜底用量，由 `AgyProcess` 持有；单测 `test/agy-usage.test.ts`，假 CLI 落账回归见 `test/cli-models-agy-session.test.ts` |
@@ -371,7 +374,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `local-asr-intent.ts` | 本地语音 intent 守卫 |
 | `novnc.d.ts` | noVNC 类型 |
 | `styles.css` | 全局样式入口 |
-| `hooks/` | useVoiceInput、useDefaultVoicePrep、useLocalAsrCatalog |
+| `hooks/` | useVoiceInput、useDefaultVoicePrep、useLocalAsrCatalog、useBlobUrl（有界 64 条 LRU + 引用计数 + 切目标清理的附件 Blob URL 缓存） |
 | `themes/` | 主题 CSS 与注册表（唯一默认主题为纯白浅色 / 纯黑深色 `default`，支持本机自定义主题库同步与非破坏性全局预览） |
 | `pet/` | 桌宠页面与孵化 |
 | `components/` | 见下节 |

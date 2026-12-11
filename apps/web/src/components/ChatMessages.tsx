@@ -1,5 +1,5 @@
 import { AlarmClock, Brain, Puzzle, Check, ChevronRight, Globe, Hand, Loader2, Monitor, Terminal, X, FileText, FolderSearch, PenLine, Send, Sparkles, Eye } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
 import { useStore } from "../store";
@@ -189,14 +189,68 @@ export function Thinking({ text, live }: { text: string; live: boolean }) {
 	);
 }
 
-export function BotPart({ p, live, busy, toolOnly, next, renderSubagent, onQuote, onJump, interaction }: { p: Part; live: boolean; busy?: boolean; toolOnly?: boolean; next?: Message; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
+const EMPTY_SPLIT = { text: "", thinking: "" };
+
+/** 比较两组 Part 内真实引用是否完全一致，供 BotTurn / RoomBotTurn 的 memo 跳过历史轮次重渲染。 */
+export function sameParts(a?: readonly Part[], b?: readonly Part[]): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const x = a[i], y = b[i];
+		if (x.kind !== y.kind) return false;
+		if (x.kind === "msg") { if (x.m !== (y as typeof x).m) return false; }
+		else {
+			const yi = (y as typeof x).items;
+			if (x.items !== yi && (x.items.length !== yi.length || x.items.some((m, j) => m !== yi[j]))) return false;
+		}
+	}
+	return true;
+}
+
+/** 单遍 O(N) 计算单聊用户消息反应（👀 / ✓），语义与历史逐行查找等价。 */
+export function computeReactions(rows: readonly Row[], isLiveTail: boolean): Map<string, "eyes" | "done"> {
+	const reactions = new Map<string, "eyes" | "done">();
+	let pendingUserId: string | null = null;
+	let firstBot: Extract<Row, { kind: "bot" }> | null = null;
+	const settleDone = (userId: string, bot: Extract<Row, { kind: "bot" }> | null) => {
+		if (!bot) return;
+		let stepsCount = 0;
+		let failed = false;
+		for (const p of bot.parts) {
+			if (p.kind === "steps") {
+				stepsCount += p.items.length;
+				if (!failed && p.items.some((s) => s.status === "error")) failed = true;
+			} else if (p.m.status === "error") {
+				failed = true;
+			}
+		}
+		if (!failed && stepsCount > 0 && stepsCount <= 3) reactions.set(userId, "done");
+	};
+	for (const r of rows) {
+		if (r.kind === "user") {
+			if (pendingUserId !== null) settleDone(pendingUserId, firstBot);
+			pendingUserId = r.m.id;
+			firstBot = null;
+		} else if (r.kind === "bot" && pendingUserId !== null && firstBot === null) {
+			firstBot = r;
+		}
+	}
+	if (pendingUserId !== null) {
+		if (isLiveTail) reactions.set(pendingUserId, "eyes");
+		else settleDone(pendingUserId, firstBot);
+	}
+	return reactions;
+}
+
+export const BotPart = memo(function BotPart({ p, live, busy, toolOnly, next, renderSubagent, onQuote, onJump, interaction }: { p: Part; live: boolean; busy?: boolean; toolOnly?: boolean; next?: Message; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
+	const rawContent = p.kind === "msg" && p.m.role !== "card" ? p.m.content : "";
+	const split = useMemo(() => (rawContent ? splitThinking(rawContent) : EMPTY_SPLIT), [rawContent]);
 	if (p.kind === "steps") return <Steps items={p.items} live={live} busy={busy} />;
 	const m = p.m;
 	if (m.role === "card" && m.meta.kind === "compaction-progress") return <CompactionProgress m={m} />;
 	if (m.role === "card")
 		return m.meta.kind === "subagent" ? renderSubagent?.(m) ?? null : m.meta.kind === "approval" || m.meta.kind === "question" ? <div data-mid={m.id} className="pa-card-anchor">{m.meta.kind === "approval" ? <ApprovalCard m={m} /> : <QuestionCard m={m} />}</div> : m.meta.kind === "work-result" ? <WorkResultCard meta={{ ...m.meta, roomId: (m.meta.roomId as string) ?? undefined }} /> : m.meta.kind === "room-plan" ? <RoomPlanCard m={m} /> : m.meta.kind === "project-delivery" ? <ProjectDeliveryCard m={m} /> : m.meta.kind === "room-goal" ? <RoomGoalCard m={m} /> : m.meta.kind === "room-proposal" || m.meta.kind === "member-proposal" ? <ProposalCard m={m} /> : <TaskCard m={m} />;
 	// 思考：原生 reasoning（meta.thinking）+ 正文里的 <think>…</think>（旧消息 / 流式中），折叠显示，不当正文
-	const split = splitThinking(m.content);
 	const thinking = [String(m.meta.thinking ?? "").trim(), split.thinking].filter(Boolean).join("\n\n");
 	const body = split.text;
 	// 失败 / 中断即使没有正文也要有气泡把原因显示出来（否则界面上只剩「引用」，看起来像正文空白）
@@ -232,7 +286,7 @@ export function BotPart({ p, live, busy, toolOnly, next, renderSubagent, onQuote
 				{quoted && <QuotedMessage block={quoted} onJump={onJump!} />}
 				{view.showBubble && (
 					<div className={cx("pa-bubble prose-wrap", (m.status === "error" || view.showError) && !softNotice && "error")}>
-						{body ? <Markdown text={body} /> : null}
+						{body ? <Markdown text={body} streaming={m.status === "streaming"} /> : null}
 						{m.status === "streaming" && <span className="caret text-sm" />}
 						{view.showError && (
 							<div
@@ -257,14 +311,14 @@ export function BotPart({ p, live, busy, toolOnly, next, renderSubagent, onQuote
 						{view.showInterrupted && <div className={cx("text-xs text-mut2", body && "mt-1")} data-testid="msg-interrupted">{view.interruptedText}</div>}
 					</div>
 				)}
-				<MessageActions m={m} onQuote={onQuote} side="left" />
+				<MessageActions m={m} copyText={body.trim()} onQuote={onQuote} side="left" />
 			</div>
 			{m.meta.attachments?.length ? <Attachments items={m.meta.attachments} /> : null}
 			{m.meta.usage && m.status === "done" ? <UsageLine u={m.meta.usage as MsgUsage} model={String(m.meta.model ?? "")} /> : null}
 			{m.meta.fast && (m.status === "done" || m.status === "error") ? <FastLine meta={m.meta.fast as MessageFastMeta} /> : null}
 		</>
 	);
-}
+});
 
 /** 只显示本次确实尝试 Fast 或服务明确回显快档的情况；未开启的普通 default 回显不占位。 */
 function FastLine({ meta }: { meta: MessageFastMeta }) {
@@ -291,7 +345,7 @@ function UsageLine({ u, model }: { u: MsgUsage; model: string }) {
 	);
 }
 
-export function BotTurn({ row, agent, live, offscreen, renderSubagent, onQuote, onJump, interaction }: { row: Extract<Row, { kind: "bot" }> | null; agent: Pick<Agent, "id" | "avatar" | "color">; live: boolean; offscreen?: boolean; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
+export const BotTurn = memo(function BotTurn({ row, agent, live, offscreen, renderSubagent, onQuote, onJump, interaction }: { row: Extract<Row, { kind: "bot" }> | null; agent: Pick<Agent, "id" | "avatar" | "color">; live: boolean; offscreen?: boolean; renderSubagent?: (m: Message) => ReactNode; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => MessageInteraction }) {
 	const all = row?.parts ?? [];
 	// 子代理指令卡不再显示（任务走 header 的「子代理」入口）；整轮只有它时这一轮也不占位
 	const parts = renderSubagent ? all : all.filter((p) => !(p.kind === "msg" && p.m.role === "card" && p.m.meta.kind === "subagent"));
@@ -313,9 +367,20 @@ export function BotTurn({ row, agent, live, offscreen, renderSubagent, onQuote, 
 			</div>
 		</div>
 	);
-}
+}, (prev, next) =>
+	prev.row?.id === next.row?.id &&
+	sameParts(prev.row?.parts, next.row?.parts) &&
+	prev.agent.id === next.agent.id &&
+	prev.agent.avatar === next.agent.avatar &&
+	prev.agent.color === next.agent.color &&
+	prev.live === next.live &&
+	!!prev.offscreen === !!next.offscreen &&
+	prev.renderSubagent === next.renderSubagent &&
+	prev.onQuote === next.onQuote &&
+	prev.onJump === next.onJump &&
+	prev.interaction === next.interaction);
 
-export function UserMsg({ m, reaction, offscreen, onQuote, onFork, onJump, onRecall, interaction }: { m: Message; reaction?: "eyes" | "done"; offscreen?: boolean; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; onJump?: (id: string) => void; onRecall?: (m: Message) => void; interaction?: MessageInteraction }) {
+export const UserMsg = memo(function UserMsg({ m, reaction, offscreen, onQuote, onFork, onJump, onRecall, interaction }: { m: Message; reaction?: "eyes" | "done"; offscreen?: boolean; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; onJump?: (id: string) => void; onRecall?: (m: Message) => void; interaction?: MessageInteraction }) {
 	const quoted = onJump ? quotedBlock(m) : null;
 	return (
 		<div className={cx("pa-msg user", m.meta?.optimistic && "opacity-70", offscreen && m.status !== "streaming" && "pa-msg-offscreen")} data-mid={m.id} {...interaction}>
@@ -337,7 +402,7 @@ export function UserMsg({ m, reaction, offscreen, onQuote, onFork, onJump, onRec
 			<MessageActions m={m} onQuote={onQuote} onFork={onFork} side="right" />
 		</div>
 	);
-}
+});
 
 /** 工作途中发的消息：显示它有没有送进正在进行的任务 */
 const DELIVERY: Record<string, [string, string]> = {
@@ -357,7 +422,7 @@ function Delivery({ state }: { state?: string }) {
 	);
 }
 
-export function SystemMsg({ m, canContinue = true, offscreen, onReedit }: { m: Message; canContinue?: boolean; offscreen?: boolean; onReedit?: (text: string) => void }) {
+export const SystemMsg = memo(function SystemMsg({ m, canContinue = true, offscreen, onReedit }: { m: Message; canContinue?: boolean; offscreen?: boolean; onReedit?: (text: string) => void }) {
 	const offCls = offscreen && m.status !== "streaming" && "pa-msg-offscreen";
 	if (m.meta.recalled)
 		return (
@@ -408,5 +473,5 @@ export function SystemMsg({ m, canContinue = true, offscreen, onReedit }: { m: M
 			</div>
 		</div>
 	);
-}
+});
 

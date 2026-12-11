@@ -5,7 +5,7 @@
  * - wsl：Windows 自有发行版 PiAssistant-Desktop（WSL2 + containerd/nerdctl，见 wsl.ts），容器用 host 网络 + 每个助理独立端口
  * 所有后端都暴露同一个“docker 兼容”的命令行（docker / podman / nerdctl 参数一致），desktop.ts 只跟它打交道。
  */
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { config } from "../config.ts";
 import * as lima from "./lima.ts";
@@ -55,37 +55,32 @@ export interface DesktopBackend {
 }
 
 // ---------------------------------------------------------------- docker / podman
-function pickDockerCli(): string[] {
-	if (process.env.PIA_DOCKER) return config.docker;
-	for (const c of ["docker", "podman"]) {
-		try {
-			execFileSync(c, ["version", "--format", "{{.Server.Version}}"], { stdio: "ignore", timeout: 5000 });
-			return [c];
-		} catch {}
-	}
-	return config.docker;
-}
 let dockerCli: string[] | null = null;
+let dockerDetection: { value: Detect; until: number } | undefined;
+let detectingDocker: Promise<Detect> | undefined;
+async function detectDocker(): Promise<Detect> {
+ if (dockerDetection && Date.now() < dockerDetection.until) return dockerDetection.value;
+ if (detectingDocker) return detectingDocker;
+ detectingDocker = (async () => {
+  for (const cli of process.env.PIA_DOCKER ? [config.docker] : [["docker"], ["podman"]]) {
+   try { await run(cli[0], [...cli.slice(1), "version", "--format", "{{.Server.Version}}"], { timeout: 5000 }); dockerCli = cli; return { ok: true }; } catch {}
+  }
+  dockerCli = null;
+  return { ok: false, reason: "没有检测到可用的 Docker 或 Podman（需要安装并启动）" };
+ })().then(value => { dockerDetection = { value, until: Date.now() + 30_000 }; return value; }).finally(() => { detectingDocker = undefined; });
+ return detectingDocker;
+}
 export const dockerBackend: DesktopBackend = {
 	id: "docker",
 	label: "本机 Docker / Podman",
-	async detect() {
-		dockerCli ??= pickDockerCli();
-		try {
-			await run(dockerCli[0], [...dockerCli.slice(1), "version", "--format", "{{.Server.Version}}"], { timeout: 8000 });
-			return { ok: true };
-		} catch {
-			dockerCli = null; // 下次重新探测（用户可能刚装好）
-			return { ok: false, reason: "没有检测到可用的 Docker 或 Podman（需要安装并启动）" };
-		}
-	},
+	detect: detectDocker,
 	async ensureEngine() {},
 	async stopEngine() {},
 	async destroyEngine() {},
 	async engineRunning() {
 		return true;
 	},
-	cli: () => (dockerCli ??= pickDockerCli()),
+	cli: () => dockerCli ?? config.docker,
 };
 
 export const limaBackend: DesktopBackend = {

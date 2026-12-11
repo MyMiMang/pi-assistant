@@ -146,7 +146,9 @@ test("巡检调度：没用过的助理不巡检；工作日按间隔巡检；�
 	finishRuns();
 	assert.deepEqual(P.tickProactive(T(17, 11)), [], "星期六");
 	P.saveProactive("pa", { cfg: { weekdaysOnly: false } });
-	assert.deepEqual(P.tickProactive(T(17, 11)), ["pa:heartbeat"]);
+ assert.deepEqual(P.tickProactive(T(17, 11)), [], "旧 heartbeat 自身不再制造未闭环；周一用户消息已过三天");
+ helper("pending-real-task", "pa", "cwx", "待完成的实际任务", "running", "task", T(17, 10));
+ assert.deepEqual(P.tickProactive(T(17, 11)), ["pa:heartbeat"]);
 	finishRuns();
 	P.saveProactive("pa", { level: "off" });
 	assert.deepEqual(P.tickProactive(T(17, 15)), []);

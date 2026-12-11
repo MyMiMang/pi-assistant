@@ -101,7 +101,7 @@ after(async () => {
 test("两入口互斥、共享忙态、交叉取消一致、忙时 0 探测、Codex 动作不受影响", async () => {
 	await start();
 	assertHeadlessPreload();
-	assert.ok(await until(async () => (await modelsStatus()).registered === true), "反重力应已注册");
+	assert.ok(await until(async () => (await modelsStatus()).registered === true), `反重力应已注册：${JSON.stringify(await modelsStatus())}；临时服务日志：${server?.logs()}`);
 
 	// 1) 卡片入口开始登录：契约 started/mode
 	const a = await call("POST", "/api/models/antigravity/login", {});
@@ -148,7 +148,7 @@ test("两入口互斥、共享忙态、交叉取消一致、忙时 0 探测、Co
 test("反向入口：档案入口开始、卡片入口 busy、反重力登录期间安装/更新被拦；启动失败可重试", async () => {
 	await start();
 	assertHeadlessPreload();
-	assert.ok(await until(async () => (await modelsStatus()).registered === true), "反重力应已注册");
+	assert.ok(await until(async () => (await modelsStatus()).registered === true), `反重力应已注册：${JSON.stringify(await modelsStatus())}；临时服务日志：${server?.logs()}`);
 
 	const a = await call("POST", "/api/agy-rt-import/google-login/start", {});
 	assert.ok(a.started === true || a.state === "running", `档案入口应开始：${JSON.stringify(a)}`);

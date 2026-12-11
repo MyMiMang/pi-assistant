@@ -22,8 +22,9 @@ export function JumpToLatest({ scroller, wrap, count, onLatest }: { scroller: Re
 			setBottom(Math.round(host.getBoundingClientRect().bottom - Math.min(...tops) + 12));
 		};
 		const check = () => {
-			setAway(s.scrollHeight - s.scrollTop - s.clientHeight > s.clientHeight);
-			place();
+			const nextAway = s.scrollHeight - s.scrollTop - s.clientHeight > s.clientHeight;
+			setAway(nextAway);
+			if (nextAway) place();
 		};
 		check();
 		s.addEventListener("scroll", check, { passive: true });

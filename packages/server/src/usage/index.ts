@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS usage_calls (
   input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
   cache_read INTEGER NOT NULL DEFAULT 0, cache_write INTEGER NOT NULL DEFAULT 0, reasoning INTEGER NOT NULL DEFAULT 0,
   cost REAL, saved REAL, price TEXT, price_source TEXT NOT NULL DEFAULT 'unknown');
+CREATE INDEX IF NOT EXISTS usage_calls_day ON usage_calls(day);
 CREATE INDEX IF NOT EXISTS usage_calls_ts ON usage_calls(ts);
 CREATE INDEX IF NOT EXISTS usage_calls_room ON usage_calls(room_id, ts);
 CREATE INDEX IF NOT EXISTS usage_calls_msg ON usage_calls(message_id);

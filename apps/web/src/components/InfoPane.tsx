@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { api, download } from "../api";
 import { t } from "../i18n";
 import { useStore } from "../store";
-import type { Attachment } from "../types";
+import type { Attachment, Helper } from "../types";
 import { AuthImage } from "./Attachments";
 import { openFilePreview } from "./FilePreview";
 import { openImageViewer } from "./ImageViewer";
@@ -96,12 +96,14 @@ function InfoPane({ agentId, request }: { agentId: string; request: { tab: Detai
 	);
 }
 
+const EMPTY_HELPERS: Helper[] = [];
+
 /** 概览：先看真实执行统计，再看三行配置摘要（大脑 / 操作你的电脑 / 任务），点哪行去哪个分类；不在这里再放一套编辑器。 */
 function Overview({ agentId, go }: { agentId: string; go: (tab: DetailTab) => void }) {
-	const { agents, tasks } = useStore();
+	const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
+	const list = useStore((s) => s.tasks[agentId] ?? EMPTY_HELPERS);
 	const routinesVersion = useStore((s) => s.routinesVersion);
-	const agent = agents.find((a) => a.id === agentId)!;
-	const list = tasks[agentId] ?? [];
+	if (!agent) return null;
 	const fx = useFx();
 	const catalog = useConfiguredModels();
 	const host = useHostControl();
@@ -252,8 +254,9 @@ function Files({ agentId }: { agentId: string }) {
 
 /** 文件 › 工作文件夹：助理干活的目录，可逐级浏览、点文件下载（默认折叠）。 */
 function WorkspaceFolder({ agentId }: { agentId: string }) {
-	const { system, agents, fileVersion } = useStore();
-	const agent = agents.find((a) => a.id === agentId)!;
+	const workspace = useStore((s) => s.agents.find((a) => a.id === agentId)?.workspace ?? "");
+	const dockerMode = useStore((s) => s.system?.sandbox.mode === "docker");
+	const fileVersion = useStore((s) => s.fileVersion);
 	const [path, setPath] = useState("");
 	const [entries, setEntries] = useState<{ name: string; dir: boolean; size: number; mtime: number }[]>([]);
 	const [rootCount, setRootCount] = useState<number | null>(null);
@@ -274,8 +277,8 @@ function WorkspaceFolder({ agentId }: { agentId: string }) {
 			<div className="pa-info-details-body">
 				<div className="flex items-center gap-1 text-xs text-mut2">
 					<HardDrive size={14} className="shrink-0" />
-					<code className="break-all">{agent.workspace}</code>
-					<Help>{system?.sandbox.mode === "docker" ? "助理在 Docker 容器里干活，和你的电脑隔离。" : "助理直接在这个文件夹里干活；碰到有风险的操作会先问你。"}点文件可以下载。</Help>
+					<code className="break-all">{workspace}</code>
+					<Help>{dockerMode ? "助理在 Docker 容器里干活，和你的电脑隔离。" : "助理直接在这个文件夹里干活；碰到有风险的操作会先问你。"}点文件可以下载。</Help>
 				</div>
 				<div className="flex items-center gap-1 text-xs text-mut2">
 					{path && (

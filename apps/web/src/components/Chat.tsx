@@ -8,7 +8,7 @@ import { openAgentDetails } from "./InfoPane";
 import { WorkspaceButton } from "./WorkspaceStart";
 import { ContextRing } from "./ContextRing";
 import { ArrowUp, Menu, Square, Users } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, upload } from "../api";
 import { t } from "../i18n";
 import { useStore } from "../store";
@@ -22,7 +22,7 @@ import { ChatHistorySearch } from "./ChatHistorySearch";
 import { COMPOSER_LABEL, useComposerKeys } from "../composer";
 import { VoiceInput } from "./VoiceInput";
 
-import { group, BotTurn as SharedBotTurn, BotPart as SharedBotPart, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
+import { computeReactions, group, BotTurn as SharedBotTurn, BotPart as SharedBotPart, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
 import { isOffscreenMsgRow } from "../room-group";
 import { recallActions } from "../recall-api";
 import { agentSendBody, buildReplyRef, optimisticMessage, draftSignature, newClientId, resolveAgentReplyTarget, replyDraftKey, type ReplyRef } from "../replies";
@@ -33,19 +33,21 @@ import { locateAgentMessage, type LocateResult } from "../replies-api";
 import { ReplyBar, useComposerInset, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
 export { Activity, activityOf, Thinking, group, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
 // 聊天里不再显示子代理指令卡：任务统一从 header 的「子代理」入口 → 任务概览 → 详情查看。
-export function BotPart(props: { p: Part; live: boolean; busy?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
+export const BotPart = memo(function BotPart(props: { p: Part; live: boolean; busy?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
 	return <SharedBotPart {...props} />;
-}
-function BotTurn(props: { row: Extract<Row, { kind: "bot" }> | null; agent: Agent; live: boolean; offscreen?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
+});
+const BotTurn = memo(function BotTurn(props: { row: Extract<Row, { kind: "bot" }> | null; agent: Agent; live: boolean; offscreen?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
 	return <SharedBotTurn {...props} />;
-}
+});
+
+const EMPTY_MESSAGES: Message[] = [];
 
 // ------------------------------------------------------------------ 主体
 export default function Chat({ agentId }: { agentId: string }) {
-	const { agents, messages, msgState, convs } = useStore();
-	const agent = agents.find((a) => a.id === agentId);
-	const list = messages[agentId] ?? [];
-	const st = msgState[agentId];
+	const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
+	const list = useStore((s) => s.messages[agentId] ?? EMPTY_MESSAGES);
+	const st = useStore((s) => s.msgState[agentId]);
+	const currentConv = useStore((s) => s.convs[agentId]?.current);
 	const mainList = list;
 	const rows = useMemo(() => group(mainList), [mainList]);
 	const scroller = useRef<HTMLDivElement>(null);
@@ -56,43 +58,62 @@ export default function Chat({ agentId }: { agentId: string }) {
 	const composer = useRef<{ addFiles: (f: FileList | File[]) => void }>(null);
 	const composerWrap = useRef<HTMLDivElement>(null);
 	// ---- 引用回复：draft 按「助理 + 对话」分桶；右键 / 长按只是辅助入口
-	const convId = convs[agentId]?.current ?? st?.conv ?? agent?.conversation_id ?? null;
+	const convId = currentConv ?? st?.conv ?? agent?.conversation_id ?? null;
 	const rKey = replyDraftKey.agent(agentId, convId);
 	const quote = useReplyDrafts((s) => s.drafts[rKey] ?? null);
-	const onQuote = (m: Message) => setReplyDraft(rKey, buildReplyRef(m, m.role === "user" ? { id: "user", name: "我" } : { id: agentId, name: agent?.name ?? "助理" }));
+	const cbRef = useRef({ rKey, convId, agentId, agentName: agent?.name });
+	cbRef.current = { rKey, convId, agentId, agentName: agent?.name };
+	const onQuote = useCallback((m: Message) => {
+		const { rKey: k, agentId: aid, agentName } = cbRef.current;
+		setReplyDraft(k, buildReplyRef(m, m.role === "user" ? { id: "user", name: "我" } : { id: aid, name: agentName ?? "助理" }));
+	}, []);
 	// 引用/搜索 jump 到未加载的旧消息：用服务端有界上下文窗口替换当前列表（窗口内连续无洞、不把沿途历史全加载），
 	// 再滚到目标。窗口外的新消息不跨 gap 合入，只计数提示（见 store.handle）。
-	const openWindow = (r: LocateResult) => {
-		if (!convId) return;
+	const openWindow = useCallback((r: LocateResult) => {
+		const { convId: cid, agentId: aid } = cbRef.current;
+		if (!cid) return;
 		// 跳进历史窗口后不再自动贴底（新消息不拉到底，滚动交给 flash 定位目标）
 		stick.current = false;
-		useStore.getState().openHistoryWindow(agentId, convId, { messages: r.context, hasOlder: r.hasOlder, hasNewer: r.hasNewer });
-	};
-	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, (mid) => locateAgentMessage(convId, mid), openWindow, rKey, stick);
-	const returnLatest = () => { latest(); void useStore.getState().returnToLatest(agentId); };
+		useStore.getState().openHistoryWindow(aid, cid, { messages: r.context, hasOlder: r.hasOlder, hasNewer: r.hasNewer });
+	}, []);
+	const locateMsg = useCallback((mid: string) => locateAgentMessage(cbRef.current.convId, mid), []);
+	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, locateMsg, openWindow, rKey, stick);
+	const returnLatest = useCallback(() => { latest(); void useStore.getState().returnToLatest(cbRef.current.agentId); }, [latest]);
 	const [forkNotice, setForkNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 	// 「从这条消息另开新对话」：用 Pi 公开 fork 在服务端建分支对话；切到新对话并把正文放回输入框（不自动发）。
-	const onFork = async (m: Message) => {
-		if (!convId || !canFork(m)) return;
+	const onFork = useCallback(async (m: Message) => {
+		const { convId: cid, agentId: aid } = cbRef.current;
+		if (!cid || !canFork(m)) return;
 		setForkNotice(null);
 		try {
-			const r = await forkFromMessage(convId, m.id, newForkClientId());
+			const r = await forkFromMessage(cid, m.id, newForkClientId());
 			// 先把正文写进新对话的草稿桶再切过去：切对话不丢字、不串到原对话
-			setComposerDraft(replyDraftKey.agent(agentId, r.conversationId), r.draft ?? "");
-			await useStore.getState().loadConversations(agentId);
-			await useStore.getState().switchConversation(agentId, r.conversationId);
+			setComposerDraft(replyDraftKey.agent(aid, r.conversationId), r.draft ?? "");
+			await useStore.getState().loadConversations(aid);
+			await useStore.getState().switchConversation(aid, r.conversationId);
 			setForkNotice({ kind: "ok", text: r.draft ? "已从这条消息另开新对话，原文放回输入框了，改完自己发。" : "已从这条消息另开新对话。" });
 		} catch (e) {
 			setForkNotice({ kind: "error", text: forkErrorMessage(e) });
 		}
-	};
-	const { onRecall, onReedit } = recallActions(rKey); // 撤回还没送达的消息 / 重新编辑
+	}, []);
+	const onRecall = useCallback((m: Message) => recallActions(cbRef.current.rKey).onRecall(m), []);
+	const onReedit = useCallback((text: string) => recallActions(cbRef.current.rKey).onReedit(text), []);
 	const replyCtx = useReplyContext(onQuote, onFork, canFork, onRecall);
 	useComposerInset(scroller, composerWrap, stick);
+	const running = agent?.status === "running";
+	const isLiveTail = !!running && !st?.window;
+	const lastRow = rows[rows.length - 1];
+	const pendingTurn = isLiveTail && lastRow?.kind !== "bot"; // 刚发出、还没有任何输出：先显示“正在思考…”
+	const scrollRaf = useRef(0);
 	useLayoutEffect(() => {
-		const el = scroller.current;
-		if (el && stick.current) el.scrollTop = el.scrollHeight;
-	});
+		if (!stick.current || !scroller.current || scrollRaf.current) return;
+		scrollRaf.current = requestAnimationFrame(() => {
+			scrollRaf.current = 0;
+			const el = scroller.current;
+			if (el && stick.current) el.scrollTop = el.scrollHeight;
+		});
+	}, [agentId, convId, list, pendingTurn]);
+	useEffect(() => () => { if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current); }, []);
 	// 向上加载更早的消息：优先按可见消息实际位移回填，不依赖屏幕外内容的预估高度；
 	// 正在往上翻时不因为加载而被拉到底（先解 stick）。失败保留错误提示，可重试。
 	const loadEarlier = async () => {
@@ -117,25 +138,32 @@ export default function Chat({ agentId }: { agentId: string }) {
 	useEffect(() => {
 		stick.current = true;
 	}, [agentId]);
+	const reactions = useMemo(() => computeReactions(rows, isLiveTail), [rows, isLiveTail]);
+	const projHydrate = useRef<{ convId: string | null; settled: boolean; lastSig: string; ver: number }>({ convId: null, settled: false, lastSig: "", ver: 0 });
+	const rawProjectSig = useMemo(() => {
+		let count = 0, lastId = "", lastStatus = "";
+		for (const m of list) {
+			const k = m.meta?.kind;
+			if (k === "room-plan" || k === "chat-project" || k === "project-delivery") {
+				count++;
+				lastId = m.id;
+				lastStatus = String(m.meta?.status ?? "");
+			}
+		}
+		return `${count}:${lastId}:${lastStatus}`;
+	}, [list]);
+	if (projHydrate.current.convId !== convId) {
+		projHydrate.current = { convId, settled: !!st?.loaded, lastSig: rawProjectSig, ver: 0 };
+	} else if (!projHydrate.current.settled && st?.loaded) {
+		projHydrate.current.settled = true;
+		projHydrate.current.lastSig = rawProjectSig;
+	} else if (projHydrate.current.lastSig !== rawProjectSig) {
+		projHydrate.current.lastSig = rawProjectSig;
+		projHydrate.current.ver++;
+	}
+	const projectVersion = `${convId ?? ""}:${projHydrate.current.ver}`;
 	if (!agent) return null;
-	const running = agent.status === "running";
 	const replyLabel = resolveAgentReplyTarget(quote, agent.name).quoteLabel;
-	const isLiveTail = running && !st?.window;
-	// 反应：最后一条用户消息在处理中 👀；小任务（≤3 步且无错误）完成后 ✓（历史窗口不挂实时状态）
-	const reactions = new Map<string, "eyes" | "done">();
-	rows.forEach((r, i) => {
-		if (r.kind !== "user") return;
-		const next = rows.slice(i + 1).find((x) => x.kind === "user");
-		const isLastUser = !next;
-		if (isLastUser && isLiveTail) return void reactions.set(r.m.id, "eyes");
-		const bot = rows.slice(i + 1, next ? rows.indexOf(next) : undefined).find((x) => x.kind === "bot") as Extract<Row, { kind: "bot" }> | undefined;
-		if (!bot) return;
-		const steps = bot.parts.flatMap((p) => (p.kind === "steps" ? p.items : []));
-		const failed = bot.parts.some((p) => p.kind === "msg" && p.m.status === "error") || steps.some((s) => s.status === "error");
-		if (!failed && steps.length > 0 && steps.length <= 3) reactions.set(r.m.id, "done");
-	});
-	const lastRow = rows[rows.length - 1];
-	const pendingTurn = isLiveTail && lastRow?.kind !== "bot"; // 刚发出、还没有任何输出：先显示“正在思考…”
 	return (
 		<div
 			className="relative flex h-full min-h-0 flex-col"
@@ -166,8 +194,8 @@ export default function Chat({ agentId }: { agentId: string }) {
 							<span className="max-sm:hidden">回到群聊</span>
 						</button>
 					)}
-					<ChatProjectsButton conversationId={convId} version={`${list.length}:${list[list.length - 1]?.id ?? ""}:${list[list.length - 1]?.updated_at ?? 0}`} />
-					<SubagentTasks agentId={agent.id} conversation={useStore.getState().convs[agent.id]?.current} />
+					<ChatProjectsButton conversationId={convId} version={projectVersion} />
+					<SubagentTasks agentId={agent.id} conversation={convId ?? undefined} />
 					<ConversationMenu agentId={agent.id} />
 				</div>
 				<WorkspaceButton />

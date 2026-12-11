@@ -1,3 +1,4 @@
+import { roomUserSince } from "./proactive-room.ts";
 /** 主动性等级、时间窗口、预算和提醒投递策略。 */
 import { createHash } from "node:crypto";
 import { bus } from "./bus.ts";
@@ -179,12 +180,24 @@ export const lastRun = (agentId: string) => (db.prepare("SELECT MAX(started_at) 
 export const running = (agentId: string) => !!db.prepare("SELECT 1 FROM proactive_runs WHERE agent_id = ? AND status = 'running'").get(agentId);
 export const changed = (agentId: string) => bus.emit({ type: "proactive.changed", agentId });
 
+/** Failed heartbeat runs cannot wake themselves forever. A new user message or successful run resets the streak. */
+export function heartbeatBackoff(agentId: string): number {
+ const runs = db.prepare("SELECT status, started_at FROM proactive_runs WHERE agent_id=? AND reason='heartbeat' ORDER BY started_at DESC LIMIT 8").all(agentId) as { status: string; started_at: number }[];
+ const lastUser = (db.prepare("SELECT MAX(m.created_at) AS t FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.agent_id=? AND m.role='user' AND COALESCE(c.hidden,0)=0").get(agentId) as { t: number | null }).t ?? 0;
+ let failures = 0;
+ for (const r of runs) {
+  if (lastUser > r.started_at || roomUserSince(agentId, r.started_at + 1) || !["failed", "lost", "timeout"].includes(r.status)) break;
+  failures++;
+ }
+ return 2 ** Math.min(failures, 3);
+}
+
 export function nextHeartbeat(agentId: string, t = now()): number | null {
 	const a = agentOf(agentId);
 	if (!a) return null;
 	const e = effective(a, t);
 	if (e.level === "off") return null;
-	let x = Math.max(t, (lastRun(agentId) ?? 0) + Math.max(FALLBACK_MIN_MS, e.cadenceMin * 60_000));
+	let x = Math.max(t, (lastRun(agentId) ?? 0) + Math.max(FALLBACK_MIN_MS, e.cadenceMin * 60_000) * heartbeatBackoff(agentId));
 	for (let i = 0; i < 14 * 24 * 4; i++) {
 		if (!inQuiet(x, e.cfg.quiet) && !(e.cfg.weekdaysOnly && isWeekend(x))) return x;
 		x += 15 * 60_000;

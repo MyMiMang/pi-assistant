@@ -19,7 +19,7 @@ import { onboardingState } from "../onboarding.ts";
 import { checkPiCompat } from "../pi-adapter/index.ts";
 import { pushLog, vapidPublicKey } from "../push.ts";
 import { runtime } from "../runtime.ts";
-import { dockerAvailable, sandboxMode } from "../sandbox.ts";
+import { cachedDockerAvailable, dockerAvailable, sandboxMode } from "../sandbox.ts";
 import { entryDomain, startTunnel, stopTunnel, tunnelStatus } from "../tunnel.ts";
 import { BRAND } from "@pi-assistant/shared";
 import { confirmTrial, vetoTrial } from "../proactive-judge.ts";
@@ -61,6 +61,7 @@ export function mountSystemRoutes(app: Hono<Env>) {
 	app.get("/api/system", async (c) => {
 		await waitCliForDefaultModel(); // 默认模型是本机命令行渠道的、还在后台注册时，最多等 5 秒，免得启动瞬间误判「没有模型」弹出向导
 		const ob = onboardingState();
+		const mode = await sandboxMode();
 		return c.json({
 			serverId: identity().serverId,
 			publicKey: identity().publicKey,
@@ -80,7 +81,7 @@ export function mountSystemRoutes(app: Hono<Env>) {
 				return d ? withProviderName(d) : d;
 			})(),
 			credentialBackend,
-			sandbox: { mode: await sandboxMode(), preference: getSetting("sandbox", config.sandbox), dockerAvailable: await dockerAvailable() },
+			sandbox: { mode, preference: getSetting("sandbox", config.sandbox), dockerAvailable: mode === "docker" || c.req.query("probe") === "1" ? await dockerAvailable() : cachedDockerAvailable() },
 			entryDomain: entryDomain(),
 			tunnel: tunnelStatus(),
 			workspaceRoot: config.workspaceRoot,

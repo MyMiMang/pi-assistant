@@ -14,13 +14,19 @@ type Connection = {
 /** 查看连接与 Page 分离；输入共享一条串行通道；绘制后立即 ACK，复用服务端同表面确认滑窗。 */
 export function useBrowserView(agentId: string, pageId: string | null, visible: boolean, canvas: React.RefObject<HTMLCanvasElement | null>, selectionRequest = 0, observedState: BrowserState | null = null) {
 	const [connected, setConnected] = useState(false), [error, setError] = useState("");
-	const [state, setState] = useState<BrowserState | null>(null), [drawn, setDrawn] = useState<BrowserFrame | null>(null);
+	const [state, setState] = useState<BrowserState | null>(null), [hasDrawn, setHasDrawn] = useState(false);
+	const drawnRef = useRef(false);
+	const markDrawn = (next: boolean) => {
+		if (drawnRef.current === next) return;
+		drawnRef.current = next;
+		setHasDrawn(next);
+	};
 	const connection = useRef<Connection | null>(null), wheelEnabled = useRef(false);
 	const [attempt, retry] = useState(0);
 	const selected = useRef(selectionRequest);
 	useLayoutEffect(() => { if (observedState) connection.current?.observe(observedState); }, [observedState]);
 	useLayoutEffect(() => {
-		setConnected(false); setError(""); setDrawn(null); setState(null);
+		setConnected(false); setError(""); markDrawn(false); setState(null);
 		if (!visible || !pageId) return;
 		let live = true, ws: WebSocket | undefined, drawing = 0, ready = false;
 		let latestState = observedState;
@@ -30,7 +36,7 @@ export function useBrowserView(agentId: string, pageId: string | null, visible: 
 		const available = () => lane.setReady(live && ready && !!frames.drawn);
 		const invalidate = () => {
 			drawing++; frames.clear(); clearTimeout(ackTimer);
-			lane.setReady(false); lane.clear(); setDrawn(null);
+			lane.setReady(false); lane.clear(); markDrawn(false);
 		};
 		const fail = (reason: Error) => {
 			if (!live) return;
@@ -92,7 +98,7 @@ export function useBrowserView(agentId: string, pageId: string | null, visible: 
 				} else if (message.type === "state") { observe(message); setState(message); }
 				else if (message.type === "frame") {
 					const incoming = message as BrowserFrame;
-					if (frames.receive(incoming)) { clearTimeout(ackTimer); lane.setReady(false); lane.clear(); setDrawn(null); }
+					if (frames.receive(incoming)) { clearTimeout(ackTimer); lane.setReady(false); lane.clear(); markDrawn(false); }
 					const version = ++drawing;
 					void decodeBrowserFrame(incoming.data).then(decoded => {
 						if (!drawBrowserFrame(canvas.current, decoded, incoming, live && version === drawing)) return;
@@ -101,7 +107,7 @@ export function useBrowserView(agentId: string, pageId: string | null, visible: 
 				} else if (message.type === "drawn") {
 					const confirmed = frames.confirm(message);
 					if (confirmed) {
-						clearTimeout(ackTimer); setDrawn(confirmed);
+						clearTimeout(ackTimer); markDrawn(true);
 						if (latestState) observe(latestState);
 						available();
 						if (ready && selectionRequest !== selected.current) {
@@ -134,5 +140,5 @@ export function useBrowserView(agentId: string, pageId: string | null, visible: 
 	const setWheelEnabled = useCallback((enabled: boolean) => { wheelEnabled.current = enabled; connection.current?.lane.setEnabled(enabled); }, []);
 	const wheel = useCallback((deltaY: number) => connection.current?.lane.wheel(deltaY), []);
 	const reconnect = useCallback(() => { connection.current?.lane.clear(); retry(x => x + 1); }, []);
-	return { connected: connected && visible, error, state, drawn: visible ? drawn : null, send, setWheelEnabled, wheel, reconnect };
+	return { connected: connected && visible, error, state, hasDrawn: visible && hasDrawn, send, setWheelEnabled, wheel, reconnect };
 }

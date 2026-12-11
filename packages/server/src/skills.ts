@@ -89,7 +89,10 @@ function readDir(dir: string, source: SkillSource): Skill[] {
  * 库存列表。按 Pi 的发现顺序（skillRoots 顺序）去重：同名保留第一个，和 Pi 实际加载的一致，
  * 避免「库存显示 user/foo，实际加载的却是 builtin/foo」导致启用错技能。
  */
+let inventory: { version: number; skills: Skill[] } | undefined;
 export function listSkills(): Skill[] {
+	const version = skillsVersion();
+	if (inventory?.version === version) return inventory.skills.map(s => ({ ...s }));
 	const seen = new Set<string>();
 	const out: Skill[] = [];
 	for (const { source, dir } of skillRoots()) {
@@ -99,7 +102,8 @@ export function listSkills(): Skill[] {
 			out.push(s);
 		}
 	}
-	return out.sort((a, b) => Number(a.builtin) - Number(b.builtin) || a.name.localeCompare(b.name));
+	inventory = { version, skills: out.sort((a, b) => Number(a.builtin) - Number(b.builtin) || a.name.localeCompare(b.name)) };
+	return inventory.skills.map(s => ({ ...s }));
 }
 export const getSkill = (name: string) => listSkills().find((s) => s.name === name);
 

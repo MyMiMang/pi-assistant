@@ -10,16 +10,17 @@ const run = promisify(execFile);
 const IMAGE = process.env.PIA_SANDBOX_IMAGE ?? "pi-assistant-sandbox:latest";
 const FALLBACK_IMAGE = "debian:bookworm-slim";
 let dockerOk: boolean | null = null;
+let dockerUntil = 0;
+let dockerFlight: Promise<boolean> | undefined;
+export const cachedDockerAvailable = () => dockerOk ?? false;
 
 export async function dockerAvailable(): Promise<boolean> {
-	if (dockerOk !== null) return dockerOk;
-	try {
-		await run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 5000 });
-		dockerOk = true;
-	} catch {
-		dockerOk = false;
-	}
-	return dockerOk;
+ if (dockerOk !== null && Date.now() < dockerUntil) return dockerOk;
+ if (dockerFlight) return dockerFlight;
+ dockerFlight = run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 5000 })
+  .then(() => true, () => false).then(ok => { dockerOk = ok; dockerUntil = Date.now() + 30_000; return ok; })
+  .finally(() => { dockerFlight = undefined; });
+ return dockerFlight;
 }
 
 export async function sandboxMode(): Promise<"workspace" | "docker"> {

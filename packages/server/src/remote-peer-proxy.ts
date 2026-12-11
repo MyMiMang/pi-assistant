@@ -106,7 +106,7 @@ export function proxyPeerUpgrade(req:IncomingMessage,socket:Duplex,head:Buffer):
 		const connect=(base:string,retried=false)=>{
 			const u=new URL(route.path+route.search,base);u.protocol=u.protocol==="https:"?"wss:":"ws:";
 			const ws=new WebSocket(u,route.path==="/desktop/ws"?["binary"]:[],{headers:{origin:new URL(base).origin},handshakeTimeout:10_000,maxPayload:(route.path==="/desktop/ws"?8:4)*1024*1024});
-			upstream=ws;set.add(ws);let opened=false,retrying=false;
+			upstream=ws;set.add(ws);let opened=false,retrying=false,seenHello=false;
 			ws.on("open",()=>{
 				opened=true;
 				try {if(route.path==="/ws") ws.send(JSON.stringify({type:"auth",token:peerToken(p)}));}
@@ -114,7 +114,7 @@ export function proxyPeerUpgrade(req:IncomingMessage,socket:Duplex,head:Buffer):
 				for(const item of queue.splice(0)) ws.send(item.data,{binary:item.binary});bytes=0;
 			});
 			ws.on("message",(data,binary)=>{
-				if(route.path==="/ws"&&!binary) try {const m=JSON.parse(String(data));if(m.type==="hello") touchPeer(p.id,m.local===true);}catch{}
+				if(route.path==="/ws"&&!binary&&!seenHello) try {const m=JSON.parse(String(data));if(m.type==="hello") {seenHello=true;touchPeer(p.id,m.local===true);}}catch{}
 				if(client.readyState===WebSocket.OPEN) {if(client.bufferedAmount>4*1024*1024) finish(1009);else client.send(data,{binary});}
 			});
 			ws.on("error",()=>{

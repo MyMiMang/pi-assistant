@@ -8,9 +8,11 @@ const TAGS = "think|thinking|reasoning|reflection";
 const BLOCK = new RegExp(`<(${TAGS})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, "gi");
 const ORPHAN_CLOSE = new RegExp(`^[\\s\\S]*?</(?:${TAGS})\\s*>`, "i");
 const OPEN_TAIL = new RegExp(`<(?:${TAGS})\\b[^>]*>[\\s\\S]*$`, "i");
+const MAYBE_THINK = new RegExp(`</?(?:${TAGS})\\b`, "i");
 
 export function splitThinking(input: string | null | undefined): { text: string; thinking: string } {
 	let s = String(input ?? "");
+	if (!s.includes("<") || !MAYBE_THINK.test(s)) return { text: s, thinking: "" };
 	const parts: string[] = [];
 	s = s.replace(BLOCK, (m) => (parts.push(m.replace(/^<[^>]+>|<\/[^>]+>$/g, "").trim()), ""));
 	// 只剩结束标签：标签前面全是思考

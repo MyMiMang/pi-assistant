@@ -8,8 +8,8 @@ import { ArrowUp, AtSign, Crown, Loader2, Plus, Settings2, Square, Trash2, Users
 import { RoomCost } from "./Usage";
 import { RoomMembers } from "./MemberStatus"; import { JumpToLatest } from "./JumpToLatest";
 import { memberOf, pendingCardOf } from "../member-status";
-import { groupRoom, isOffscreenMsgRow, type RRow } from "../room-group";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { sameParts } from "./ChatMessages";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, uploadRoom } from "../api";
 import { AttachButton, AttachTray, pasteFiles, useAttachUploader } from "./Attachments";
 import { useStore, ROOM_PAGE } from "../store";
@@ -42,10 +42,15 @@ export function StackedAvatars({ room, size = 22, max = 3 }: { room: Room; size?
 
 const STATUS = (reason: string) => (reason === "followup" ? "总结中" : "思考中");
 
+import { groupRoom, isOffscreenMsgRow, type RRow } from "../room-group";
+const EMPTY_MESSAGES: Message[] = [];
+const PENDING_ROW = { kind: "bot", id: "pending", parts: [] } as const;
+
 export default function RoomChat({ roomId }: { roomId: string }) {
-	const { rooms, agents, roomMsgs, roomWindow } = useStore();
-	const room = rooms.find((r) => r.id === roomId);
-	const list = roomMsgs[roomId] ?? [];
+	const room = useStore((s) => s.rooms.find((r) => r.id === roomId));
+	const agents = useStore((s) => s.agents);
+	const list = useStore((s) => s.roomMsgs[roomId] ?? EMPTY_MESSAGES);
+	const win = useStore((s) => s.roomWindow[roomId]);
 	const rows = useProjectRows(roomId, list, useCallback((l: Message[]) => groupRoom(l, room?.state.current?.agentId ?? null), [room?.state.current?.agentId]));
 	const scroller = useRef<HTMLDivElement>(null);
 	const stick = useRef(true);
@@ -57,26 +62,40 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	// ---- 引用回复（draft 按群分桶；右键 / 长按只是辅助入口）
 	const rKey = replyDraftKey.room(roomId);
 	const quote = useReplyDrafts((s) => s.drafts[rKey] ?? null);
-	const onQuote = (m: Message) => setReplyDraft(rKey, buildReplyRef(m, m.role === "user" ? { id: "user", name: "我" } : { id: m.agent_id, name: memberOf(room, agents, m.agent_id).name }));
-	const ensureLoaded = (r: LocateResult) => {
+	const cbRef = useRef({ rKey, roomId, room, agents });
+	cbRef.current = { rKey, roomId, room, agents };
+	const onQuote = useCallback((m: Message) => {
+		const { rKey: k, room: rm, agents: ag } = cbRef.current;
+		setReplyDraft(k, buildReplyRef(m, m.role === "user" ? { id: "user", name: "我" } : { id: m.agent_id, name: memberOf(rm, ag, m.agent_id).name }));
+	}, []);
+	const ensureLoaded = useCallback((r: LocateResult) => {
 		// 用服务端有界上下文窗口替换当前群列表：目标一定在窗口里、窗口内连续无洞；窗口外不预加载。
 		stick.current = false; // 跳进历史窗口后不自动贴底，滚动交给 flash 定位目标
-		useStore.getState().openRoomHistoryWindow(roomId, { messages: r.context, hasOlder: r.hasOlder, hasNewer: r.hasNewer });
+		useStore.getState().openRoomHistoryWindow(cbRef.current.roomId, { messages: r.context, hasOlder: r.hasOlder, hasNewer: r.hasNewer });
 		setOlder(r.hasOlder === false ? "end" : "idle");
-	};
-	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, (mid) => locateRoomMessage(roomId, mid), ensureLoaded, rKey, stick);
+	}, []);
+	const locateMsg = useCallback((mid: string) => locateRoomMessage(cbRef.current.roomId, mid), []);
+	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, locateMsg, ensureLoaded, rKey, stick);
 	// 从历史窗口回到最新：重新拉最近一页、清空窗口状态（不改数据、不删消息）
-	const returnLatest = async () => {
+	const returnLatest = useCallback(async () => {
 		setOlder("idle");
 		latest(); // 用户主动回最新：取消未完成定位并跟随到底
-		await useStore.getState().returnRoomToLatest(roomId);
-	};
-	const { onRecall, onReedit } = recallActions(rKey); const replyCtx = useReplyContext(onQuote, undefined, undefined, onRecall);
+		await useStore.getState().returnRoomToLatest(cbRef.current.roomId);
+	}, [latest]);
+	const onRecall = useCallback((m: Message) => recallActions(cbRef.current.rKey).onRecall(m), []);
+	const onReedit = useCallback((text: string) => recallActions(cbRef.current.rKey).onReedit(text), []);
+	const replyCtx = useReplyContext(onQuote, undefined, undefined, onRecall);
 	useComposerInset(scroller, composerWrap, stick);
+	const scrollRaf = useRef(0);
 	useLayoutEffect(() => {
-		const el = scroller.current;
-		if (el && stick.current) el.scrollTop = el.scrollHeight;
-	});
+		if (!stick.current || !scroller.current || scrollRaf.current) return;
+		scrollRaf.current = requestAnimationFrame(() => {
+			scrollRaf.current = 0;
+			const el = scroller.current;
+			if (el && stick.current) el.scrollTop = el.scrollHeight;
+		});
+	}, [roomId, list, room?.state.running, room?.state.current?.agentId]);
+	useEffect(() => () => { if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current); }, []);
 	useEffect(() => {
 		stick.current = true;
 		setOlder("idle");
@@ -171,12 +190,12 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 							: r.kind === "system" ? <ProjectTagged key={r.m.id} m={r.m} room={room} center><SystemMsg m={r.m} canContinue={r.m.id === lastPause} offscreen={offscreen} onReedit={onReedit} /></ProjectTagged>
 							: <RoomBotTurn key={r.id} row={r} room={room} agents={agents} list={list} live={live} offscreen={offscreen} onAvatar={openAgentDetails} onQuote={onQuote} onJump={jump} interaction={replyCtx.interactionOf} />;
 					})}
-					{speaking && (lastRow?.kind !== "bot" || lastRow.agentId !== speaking) && <RoomBotTurn row={{ kind: "bot", id: "pending", agentId: speaking, parts: [] }} room={room} agents={agents} list={list} live onAvatar={openAgentDetails} />}
-					{roomWindow[roomId] && (
+					{speaking && (lastRow?.kind !== "bot" || lastRow.agentId !== speaking) && <RoomBotTurn row={{ ...PENDING_ROW, agentId: speaking, parts: [] }} room={room} agents={agents} list={list} live onAvatar={openAgentDetails} />}
+					{win && (
 						<div className="pa-history-window" data-testid="history-window">
-							<span className="pa-history-note">{roomWindow[roomId]!.newCount > 0 ? `有 ${roomWindow[roomId]!.newCount} 条新消息` : "正在查看历史消息"}</span>
+							<span className="pa-history-note">{win.newCount > 0 ? `有 ${win.newCount} 条新消息` : "正在查看历史消息"}</span>
 							<div className="pa-history-actions">
-								{roomWindow[roomId]!.hasNewer && (
+								{win.hasNewer && (
 									<button className="pa-chip sm" onClick={() => void useStore.getState().loadNewerRoomMessages(roomId)} data-testid="history-load-newer">
 										加载较新消息
 									</button>
@@ -202,15 +221,28 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 					))}
 				</div>
 			)}
-			<RoomComposer onSend={() => { if (!roomWindow[roomId]?.hasNewer) latest(); }} room={room} running={st.running} drag={drag} ref={composer} replyKey={rKey} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
+			<RoomComposer onSend={() => { if (!win?.hasNewer) latest(); }} room={room} running={st.running} drag={drag} ref={composer} replyKey={rKey} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
 			<RoomSettings room={room} open={settings} onClose={() => setSettings(false)} />
 			{replyCtx.menuEl}
-			{jumpState && !quote && <JumpHint s={jumpState.s} onRetry={retryJump} />}<JumpToLatest scroller={scroller} wrap={composerWrap} count={list.length} onLatest={roomWindow[roomId] ? () => void returnLatest() : undefined} />
+			{jumpState && !quote && <JumpHint s={jumpState.s} onRetry={retryJump} />}<JumpToLatest scroller={scroller} wrap={composerWrap} count={list.length} onLatest={win ? () => void returnLatest() : undefined} />
 		</div>
 	);
 }
 
-function RoomBotTurn({ row, room, agents, list, live, offscreen, onAvatar, onQuote, onJump, interaction }: { row: Extract<RRow, { kind: "bot" }>; room: Room; agents: Agent[]; list: Message[]; live: boolean; offscreen?: boolean; onAvatar: (id: string) => void; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
+function sameRoomBot(
+	prev: { row: Extract<RRow, { kind: "bot" }>; room: Room; agents: Agent[]; list: Message[]; live: boolean; offscreen?: boolean; onAvatar: (id: string) => void; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any },
+	next: { row: Extract<RRow, { kind: "bot" }>; room: Room; agents: Agent[]; list: Message[]; live: boolean; offscreen?: boolean; onAvatar: (id: string) => void; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any },
+) {
+	if (prev.row.id !== next.row.id || !sameParts(prev.row.parts, next.row.parts)) return false;
+	if (prev.room.managerId !== next.room.managerId || prev.room.members !== next.room.members || prev.room.projects !== next.room.projects) return false;
+	if (prev.agents !== next.agents || prev.live !== next.live || !!prev.offscreen !== !!next.offscreen) return false;
+	if (prev.onAvatar !== next.onAvatar || prev.onQuote !== next.onQuote || prev.onJump !== next.onJump || prev.interaction !== next.interaction) return false;
+	// 仅当该轮次含成员回答（需要从 list 回溯提问）时才对 list 变化敏感
+	const hasAnswer = prev.row.parts.some((p) => p.kind === "msg" && p.m.meta.kind === "peer-answer");
+	return !hasAnswer || prev.list === next.list;
+}
+
+const RoomBotTurn = memo(function RoomBotTurn({ row, room, agents, list, live, offscreen, onAvatar, onQuote, onJump, interaction }: { row: Extract<RRow, { kind: "bot" }>; room: Room; agents: Agent[]; list: Message[]; live: boolean; offscreen?: boolean; onAvatar: (id: string) => void; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
 	const who = memberOf(room, agents, row.agentId);
 	const parts = row.parts.filter((p) => !(p.kind === "msg" && p.m.role === "card" && p.m.meta.kind === "subagent")); // 群里不展开帮手执行卡，免得只剩一行名字
 	const last = parts[parts.length - 1];
@@ -237,7 +269,7 @@ function RoomBotTurn({ row, room, agents, list, live, offscreen, onAvatar, onQuo
 			</div>
 		</div>
 	);
-}
+}, sameRoomBot);
 
 // ------------------------------------------------------------------ 输入框：@ 选择（桌面弹出层，手机底部面板）
 const ALL = { agentId: "__all", name: "所有人" } as const;
@@ -419,26 +451,13 @@ function RoomComposer({ onSend, room, running, drag, ref, replyKey, onJump, jump
 						textareaRef={ta}
 						value={text}
 						replyTo={quote?.messageId ?? null}
-						onChange={(next, cursor) => {
-							setText(next);
-							requestAnimationFrame(() => {
-								const el = ta.current;
-								if (el) {
-									el.focus();
-									el.setSelectionRange(cursor, cursor);
-								}
-							});
-						}}
-					/>
-					{running && !text.trim() && !files.length ? (
-						<button className="pa-send" onClick={() => api(`/api/rooms/${room.id}/stop`, { method: "POST" })} aria-label="停止" title="停止所有助理" data-testid="room-stop">
-							<Square size={13} fill="currentColor" />
-						</button>
-					) : (
-						<button className="pa-send" disabled={(!text.trim() && !files.length) || uploading > 0 || sending} onClick={send} aria-label="发送" title={keys.hint} aria-keyshortcuts={keys.keyshortcuts} data-testid="room-send">
-							<ArrowUp className="pa-ic" />
-						</button>
-					)}
+					onChange={(next, cursor) => (setText(next), requestAnimationFrame(() => ta.current && (ta.current.focus(), ta.current.setSelectionRange(cursor, cursor))))}
+				/>
+				{running && !text.trim() && !files.length ? (
+					<button className="pa-send" onClick={() => api(`/api/rooms/${room.id}/stop`, { method: "POST" })} aria-label="停止" title="停止所有助理" data-testid="room-stop"><Square size={13} fill="currentColor" /></button>
+				) : (
+					<button className="pa-send" disabled={(!text.trim() && !files.length) || uploading > 0 || sending} onClick={send} aria-label="发送" title={keys.hint} aria-keyshortcuts={keys.keyshortcuts} data-testid="room-send"><ArrowUp className="pa-ic" /></button>
+				)}
 				</div>
 			</div>
 			{sheet && q && (
@@ -482,58 +501,40 @@ function AgentChecklist({ agents, selected, manager, onToggle, onManager }: { ag
 	);
 }
 
+function nextSelection(sel: string[], mgr: string | null, id: string) {
+	const next = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id];
+	return { next, mgr: next.includes(mgr ?? "") ? mgr : (next[0] ?? null) };
+}
+
 export function NewRoom({ open, onClose }: { open: boolean; onClose: () => void }) {
 	const agents = useStore((s) => s.agents).filter((a) => a.scope !== "room");
-	const [name, setName] = useState("");
-	const [purpose, setPurpose] = useState("");
-	const [sel, setSel] = useState<string[]>([]);
-	const [mgr, setMgr] = useState<string | null>(null);
-	const [busy, setBusy] = useState(false);
-	const [err, setErr] = useState("");
-	useEffect(() => {
-		if (open) (setName(""), setPurpose(""), setSel([]), setMgr(null), setErr(""));
-	}, [open]);
-	const toggle = (id: string) => {
-		const next = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id];
-		setSel(next);
-		if (!next.includes(mgr ?? "")) setMgr(next[0] ?? null);
-	};
+	const [name, setName] = useState(""), [purpose, setPurpose] = useState(""), [sel, setSel] = useState<string[]>([]), [mgr, setMgr] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+	useEffect(() => { if (open) (setName(""), setPurpose(""), setSel([]), setMgr(null), setErr("")); }, [open]);
+	const toggle = (id: string) => { const r = nextSelection(sel, mgr, id); setSel(r.next); setMgr(r.mgr); };
 	const builtin = async () => {
 		setBusy(true);
 		try {
 			const a = await api<Agent>("/api/rooms/builtin-manager", { method: "POST", json: {} });
 			await useStore.getState().loadAgents();
-			setSel((s) => [a.id, ...s]);
-			setMgr(a.id);
-		} finally {
-			setBusy(false);
-		}
+			setSel((s) => [a.id, ...s]); setMgr(a.id);
+		} finally { setBusy(false); }
 	};
 	const create = async () => {
-		setBusy(true);
-		setErr("");
+		setBusy(true); setErr("");
 		try {
 			const r = await api<Room>("/api/rooms", { method: "POST", json: { name, purpose, memberIds: sel, managerId: mgr } });
-			await useStore.getState().loadRooms();
-			void useStore.getState().selectRoom(r.id);
-			onClose();
-		} catch (e) {
-			setErr((e as Error).message);
-		} finally {
-			setBusy(false);
-		}
+			await useStore.getState().loadRooms(); void useStore.getState().selectRoom(r.id); onClose();
+		} catch (e) { setErr((e as Error).message); }
+		finally { setBusy(false); }
 	};
 	return (
 		<Modal open={open} onClose={onClose} title="新建群聊" testId="new-room">
 			<div className="space-y-3 p-5">
 				<input className="pa-input" placeholder="群名（可不填）" value={name} onChange={(e) => setName(e.target.value)} data-testid="room-name" />
-				<div className="flex items-center gap-1 text-sm font-medium">
-					选择助理 <Help>管理者：你不 @ 人时由它回答并分配任务。其他助理只有被你或管理者 @ 时才说话，省 token。</Help>
-				</div>
+				<div className="flex items-center gap-1 text-sm font-medium">选择助理 <Help>管理者：你不 @ 人时由它回答并分配任务。其他助理只有被你或管理者 @ 时才说话，省 token。</Help></div>
 				<AgentChecklist agents={agents} selected={sel} manager={mgr} onToggle={toggle} onManager={setMgr} />
-				<button className="pa-chip sm" onClick={builtin} disabled={busy} data-testid="builtin-manager">
-					<Plus className="pa-ic" /> 添加内置管理者「管家」
-				</button>
+				<button className="pa-chip sm" onClick={builtin} disabled={busy} data-testid="builtin-manager"><Plus className="pa-ic" /> 添加内置管理者「管家」</button>
 				<textarea className="pa-input !h-20 resize-y !p-2 text-sm" placeholder="群说明（可不填）：这个群做什么、有什么规矩，所有成员都会看到" value={purpose} onChange={(e) => setPurpose(e.target.value)} />
 				{err && <p className="text-sm text-red-600">{err}</p>}
 				<div className="flex justify-end gap-2">
@@ -548,50 +549,27 @@ export function NewRoom({ open, onClose }: { open: boolean; onClose: () => void 
 function RoomSettings({ room, open, onClose }: { room: Room; open: boolean; onClose: () => void }) {
 	const allAgents = useStore((s) => s.agents);
 	const candidates = allAgents.filter((a) => a.scope !== "room" || a.room_id === room.id);
-	const [name, setName] = useState(room.name);
-	const [purpose, setPurpose] = useState(room.purpose);
-	const [sel, setSel] = useState<string[]>([]);
-	const [mgr, setMgr] = useState<string | null>(room.managerId);
-	const [caps, setCaps] = useState(room.caps);
-	const [busy, setBusy] = useState(false);
-	const [err, setErr] = useState("");
-	const [del, setDel] = useState(false);
+	const [name, setName] = useState(room.name), [purpose, setPurpose] = useState(room.purpose), [sel, setSel] = useState<string[]>([]), [mgr, setMgr] = useState<string | null>(room.managerId), [caps, setCaps] = useState(room.caps);
+	const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [del, setDel] = useState(false);
 	useEffect(() => {
 		if (!open) return;
-		setName(room.name);
-		setPurpose(room.purpose);
+		setName(room.name); setPurpose(room.purpose); setMgr(room.managerId); setCaps(room.caps); setErr("");
 		setSel(room.members.filter((m) => !m.left && !m.deleted).map((m) => m.agentId));
-		setMgr(room.managerId);
-		setCaps(room.caps);
-		setErr("");
 	}, [open]);
-	const toggle = (id: string) => {
-		const next = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id];
-		setSel(next);
-		if (!next.includes(mgr ?? "")) setMgr(next[0] ?? null);
-	};
+	const toggle = (id: string) => { const r = nextSelection(sel, mgr, id); setSel(r.next); setMgr(r.mgr); };
 	const save = async () => {
-		setBusy(true);
-		setErr("");
-		try {
-			await api(`/api/rooms/${room.id}`, { method: "PATCH", json: { name, purpose, memberIds: sel, managerId: mgr, caps } });
-			onClose();
-		} catch (e) {
-			setErr((e as Error).message);
-		} finally {
-			setBusy(false);
-		}
+		setBusy(true); setErr("");
+		try { await api(`/api/rooms/${room.id}`, { method: "PATCH", json: { name, purpose, memberIds: sel, managerId: mgr, caps } }); onClose(); }
+		catch (e) { setErr((e as Error).message); }
+		finally { setBusy(false); }
 	};
 	const builtin = async () => {
 		setBusy(true);
 		try {
 			const a = await api<Agent>("/api/rooms/builtin-manager", { method: "POST", json: { roomId: room.id } });
 			await useStore.getState().loadAgents();
-			setSel((s) => [...s, a.id]);
-			setMgr(a.id);
-		} finally {
-			setBusy(false);
-		}
+			setSel((s) => [...s, a.id]); setMgr(a.id);
+		} finally { setBusy(false); }
 	};
 	const num = (k: "maxTurns" | "perAgent" | "maxDepth", label: string, help: string) => (
 		<label className="flex items-center justify-between gap-2 text-sm">

@@ -44,7 +44,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { registerNativeSessionContext, releaseNativeSessionContext } from "../src/pi-adapter/cli-models/session-context.ts";
 import { normalizeContext } from "@earendil-works/pi-ai";
-import { createAntigravityChannel, disposeAntigravityProcesses } from "../src/pi-adapter/cli-models/antigravity.ts";
+import { agySupportsAcpAsync, createAntigravityChannel, disposeAntigravityProcesses } from "../src/pi-adapter/cli-models/antigravity.ts";
 import { classifyAgyFailure, failureCode, needsRelogin } from "../src/cli-agents/agy-acp-errors.ts";
 
 test("持久 ACP 渠道连续两次全局停机均回收进程，永久释放后不再登记", async () => {
@@ -52,6 +52,7 @@ test("持久 ACP 渠道连续两次全局停机均回收进程，永久释放后
 	const trace = path.join(dir, "trace"), command = path.join(dir, "agy");
 	const fake = fileURLToPath(new URL("./fixtures/fake-agy-acp-lifecycle.mjs", import.meta.url));
 	writeFileSync(command, "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo ' acp '; exit 0; fi\nexec " + JSON.stringify(process.execPath) + " " + JSON.stringify(fake) + " --trace " + JSON.stringify(trace) + "\n", { mode: 0o755 });
+	assert.equal(await agySupportsAcpAsync(command), true);
 	const channel = createAntigravityChannel({ dataDir: dir, command: () => command, bridgeBaseUrl: () => "http://127.0.0.1:9",
 		acp: { accountScope: () => "a", launchEnv: async () => ({}), retirePerTurn: false } });
 	const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };

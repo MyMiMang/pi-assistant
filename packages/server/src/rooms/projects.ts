@@ -98,11 +98,11 @@ export const hasActiveProject = (roomId: string) => !!db.prepare("SELECT 1 FROM 
 /** planText 要的形状 */
 export const projectView = (r: ProjectRow) => ({ id: r.id, title: r.title, plan: parsePlan(r.plan)! });
 
-export function projectJson(r: ProjectRow): ProjectJson {
+export function projectJson(r: ProjectRow, items?: ReturnType<typeof itemsOfProject>): ProjectJson {
 	return {
 		id: r.id, roomId: r.room_id, title: r.title, status: r.status, plan: parsePlan(r.plan)!, draft: parsePlan(r.draft), cardMessageId: r.card_message_id, summary: r.summary,
 		createdAt: r.created_at, updatedAt: r.updated_at, confirmedAt: r.confirmed_at, endedAt: r.ended_at,
-		progress: projectProgress(parsePlan(r.plan)!, itemsOfProject(r.id)),
+		progress: projectProgress(parsePlan(r.plan)!, items ?? itemsOfProject(r.id)),
 		waiting: waitingOf(r.waiting),
 	};
 }

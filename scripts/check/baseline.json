@@ -1,15 +1,14 @@
 {
 	"说明": "只许变小：老大文件行数、原生 select 用法、重复代码数。用 npm run check:baseline 收紧，不要手动放宽。",
 	"size": {
-		"apps/web/src/components/ModelPicker.tsx": 882,
-		"apps/web/src/components/RoomChat.tsx": 690,
-		"apps/web/src/store.ts": 611,
+		"apps/web/src/components/ModelPicker.tsx": 877,
+		"apps/web/src/components/RoomChat.tsx": 664,
 		"apps/web/src/voice-input.ts": 991,
 		"apps/web/src/voice-stream.ts": 928,
 		"e2e/agent-details-classic-ui.mjs": 654,
 		"e2e/run.mjs": 2274,
 		"e2e/thinking-slider-ui.mjs": 744,
-		"packages/server/src/desktop.ts": 924,
+		"packages/server/src/desktop.ts": 923,
 		"packages/server/src/local-asr/manager.ts": 708,
 		"packages/server/test/subagents.test.ts": 927,
 		"packages/server/test/voice-incremental.test.ts": 674,
@@ -19,7 +18,7 @@
 		"apps/web/src/components/Channels.tsx": 3,
 		"apps/web/src/components/Email.tsx": 1,
 		"apps/web/src/components/ExtensionsTab.tsx": 1,
-		"apps/web/src/components/HindsightSettings.tsx": 3,
+		"apps/web/src/components/HindsightSettings.tsx": 1,
 		"apps/web/src/components/ImageModels.tsx": 2,
 		"apps/web/src/components/ModelOptions.tsx": 1,
 		"apps/web/src/components/PetSettings.tsx": 2,
@@ -33,5 +32,5 @@
 		"packages/server/src/pi-packages.ts",
 		"packages/server/src/vision-ext.ts"
 	],
-	"dupClones": 5
+	"dupClones": 3
 }

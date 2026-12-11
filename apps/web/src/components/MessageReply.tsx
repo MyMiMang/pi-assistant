@@ -41,10 +41,10 @@ export function CopyButton({ text, title = "复制这条消息", testId = "copy-
 }
 
 /** 每条消息底部的一行：发送时间（每条都有）+「复制」「引用」文字常显（不只 hover）；「另开新对话」只出现在用户消息上。 */
-export function MessageActions({ m, onQuote, onFork, side = "left" }: { m: Message; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; side?: "left" | "right" }) {
+export function MessageActions({ m, onQuote, onFork, side = "left", copyText }: { m: Message; onQuote?: (m: Message) => void; onFork?: (m: Message) => void; side?: "left" | "right"; copyText?: string }) {
 	const quoteOk = !!onQuote && isQuotable(m);
 	const forkOk = !!onFork && m.role === "user" && !m.meta?.optimistic;
-	const text = isQuotable(m) ? copyTextOf(m) : "";
+	const text = isQuotable(m) ? (copyText ?? copyTextOf(m)) : "";
 	if (!quoteOk && !forkOk && !text && !m.created_at) return null;
 	return (
 		<div className={cx("pa-msg-actions", side)} data-testid="msg-actions">
@@ -213,17 +213,19 @@ export function useMessageJump(scroller: RefObject<HTMLElement | null>, locate: 
 	const [jumpState, setJumpState] = useState<JumpState | null>(null);
 	const generation = useRef(0);
 	const readingHistory = useRef(false);
+	const handlers = useRef({ locate, onWindow });
+	handlers.current = { locate, onWindow };
 	useLayoutEffect(() => {
 		readingHistory.current = false;
 		setJumpState(null);
 		return () => { generation.current++; };
 	}, [scope]);
-	const run = async (mid: string, search = false): Promise<JumpOutcome> => {
+	const run = useCallback(async (mid: string, search = false): Promise<JumpOutcome> => {
 		const gen = ++generation.current;
 		setJumpState(null);
 		if (!search && flash(scroller.current, mid)) return "ok";
 		if (!search) setJumpState({ mid, s: "loading" });
-		const r = await locate(mid);
+		const r = await handlers.current.locate(mid);
 		if (gen !== generation.current) return "cancelled";
 		if (!r.message) {
 			const s = r.retryable ? "error" : "notfound";
@@ -232,18 +234,19 @@ export function useMessageJump(scroller: RefObject<HTMLElement | null>, locate: 
 		}
 		if (search) readingHistory.current = true;
 		stick.current = false;
-		if (!findMid(scroller.current, mid)) onWindow(r);
+		if (!findMid(scroller.current, mid)) handlers.current.onWindow(r);
 		await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 		if (gen !== generation.current) return "cancelled";
 		const ok = flash(scroller.current, mid);
 		if (!search) setJumpState(ok ? null : { mid, s: "notfound" });
 		return ok ? "ok" : "notfound";
-	};
-	const jump = (mid: string) => void run(mid);
-	const retry = () => jumpState && void run(jumpState.mid);
+	}, [scroller, stick]);
+	const jump = useCallback((mid: string) => void run(mid), [run]);
+	const retry = useCallback(() => jumpState && void run(jumpState.mid), [jumpState, run]);
 	const clear = useCallback(() => { generation.current++; setJumpState(null); }, []);
-	const latest = () => { clear(); readingHistory.current = false; stick.current = true; };
-	return { jump, retry, jumpState, clear, latest, readingHistory, searchJump: (mid: string) => run(mid, true) };
+	const latest = useCallback(() => { clear(); readingHistory.current = false; stick.current = true; }, [clear, stick]);
+	const searchJump = useCallback((mid: string) => run(mid, true), [run]);
+	return { jump, retry, jumpState, clear, latest, readingHistory, searchJump };
 }
 
 /**
@@ -255,14 +258,22 @@ export function useComposerInset(scroller: RefObject<HTMLElement | null>, wrap: 
 	useLayoutEffect(() => {
 		const el = wrap.current;
 		if (!el) return;
-		const apply = () => {
+		let lastBottomPx = -1;
+		const apply = (entries?: ResizeObserverEntry[]) => {
 			const s = scroller.current;
 			if (!s) return;
-			s.style.paddingBottom = `${Math.round(el.getBoundingClientRect().height + 24)}px`;
+			// 仅当输入框自身高度改变（或首次测量）时重算并写 paddingBottom，避免流式增长正文触发同值写样式+二次回流
+			if (lastBottomPx < 0 || !entries || entries.some((entry) => entry.target === el)) {
+				const nextPx = Math.round(el.getBoundingClientRect().height + 24);
+				if (nextPx !== lastBottomPx) {
+					lastBottomPx = nextPx;
+					s.style.paddingBottom = `${nextPx}px`;
+				}
+			}
 			if (stick.current) s.scrollTop = s.scrollHeight;
 		};
 		apply();
-		const ro = new ResizeObserver(apply);
+		const ro = new ResizeObserver((entries) => apply(entries));
 		ro.observe(el);
 		const body = scroller.current?.firstElementChild;
 		if (body) ro.observe(body);
@@ -293,32 +304,39 @@ export function useReplyContext(onQuote: (m: Message) => void, onFork?: (m: Mess
 	};
 	useEffect(() => () => cancel(), []);
 	const close = useCallback(() => setMenu(null), []);
-	const interactionOf = (m: Message): MessageInteraction => ({
-		onContextMenu: (e) => {
-			if (shouldUseNativeContextMenu(e.target)) return; // 链接 / 图片 / 输入框走原生菜单
-			e.preventDefault();
-			setMenu({ m, x: e.clientX, y: e.clientY, sel: selectionBeforeRightClick(e.currentTarget as Element) });
-		},
-		onPointerDown: (e) => {
-			if (e.pointerType === "mouse" || e.button !== 0) return;
-			if (shouldUseNativeContextMenu(e.target)) return;
-			lp.current.start = { x: e.clientX, y: e.clientY };
-			lp.current.timer = window.setTimeout(() => {
-				lp.current.timer = undefined;
-				if (!lp.current.start) return;
-				const sel = window.getSelection();
-				if (sel && !sel.isCollapsed) return; // 正在选字：让位给系统选择
-				setMenu({ m, x: e.clientX, y: e.clientY, sel: "" });
-			}, 500);
-		},
-		onPointerMove: (e) => {
-			const s = lp.current.start;
-			if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 10) cancel(); // 滚动 / 滑动选择
-		},
-		onPointerUp: cancel,
-		onPointerCancel: cancel,
-		onPointerLeave: cancel,
-	});
+	const interactionCache = useRef(new WeakMap<Message, MessageInteraction>());
+	const interactionOf = useCallback((m: Message): MessageInteraction => {
+		const cached = interactionCache.current.get(m);
+		if (cached) return cached;
+		const next: MessageInteraction = {
+			onContextMenu: (e) => {
+				if (shouldUseNativeContextMenu(e.target)) return; // 链接 / 图片 / 输入框走原生菜单
+				e.preventDefault();
+				setMenu({ m, x: e.clientX, y: e.clientY, sel: selectionBeforeRightClick(e.currentTarget as Element) });
+			},
+			onPointerDown: (e) => {
+				if (e.pointerType === "mouse" || e.button !== 0) return;
+				if (shouldUseNativeContextMenu(e.target)) return;
+				lp.current.start = { x: e.clientX, y: e.clientY };
+				lp.current.timer = window.setTimeout(() => {
+					lp.current.timer = undefined;
+					if (!lp.current.start) return;
+					const sel = window.getSelection();
+					if (sel && !sel.isCollapsed) return; // 正在选字：让位给系统选择
+					setMenu({ m, x: e.clientX, y: e.clientY, sel: "" });
+				}, 500);
+			},
+			onPointerMove: (e) => {
+				const s = lp.current.start;
+				if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 10) cancel(); // 滚动 / 滑动选择
+			},
+			onPointerUp: cancel,
+			onPointerCancel: cancel,
+			onPointerLeave: cancel,
+		};
+		interactionCache.current.set(m, next);
+		return next;
+	}, []);
 	const items: (MenuItem | null)[] = !menu
 		? []
 		: [

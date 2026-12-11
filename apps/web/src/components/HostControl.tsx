@@ -1,6 +1,6 @@
 import { AlertTriangle, Hand, Loader2, Pause, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, getActivePeerId, getTargetEpoch } from "../api";
 import { useStore } from "../store";
 import { Badge, Button, cx, ErrorBox, Input, avatarText, Help, useConfirm } from "./ui";
 import { FastExecutorSetting } from "./FastExecutorSetting";
@@ -32,34 +32,66 @@ interface HostInfo {
 	activity?: { active: boolean; agent: string | null; summary: string | null };
 }
 
+type HostSnap = { key: string; d: HostInfo | null; err: string; loading: boolean; loaded: boolean; versionKey: string };
+let hostSnap: HostSnap = { key: "", d: null, err: "", loading: true, loaded: false, versionKey: "" };
+let hostInflight: { key: string; promise: Promise<void> } | null = null;
+const hostSubs = new Set<() => void>();
+const hostScopeKey = () => `${getActivePeerId() ?? "local"}:${getTargetEpoch()}`;
+const notifyHostSubs = () => hostSubs.forEach((f) => f());
+
+function resetHostCache() {
+	hostSnap = { key: "", d: null, err: "", loading: true, loaded: false, versionKey: "" };
+	hostInflight = null;
+	notifyHostSubs();
+}
+if (typeof window !== "undefined") window.addEventListener("pia-target-reset", resetHostCache);
+
+async function fetchHostControl(force = false, versionKey = hostSnap.versionKey): Promise<void> {
+	const scope = hostScopeKey();
+	if (hostSnap.key !== scope) {
+		hostSnap = { key: scope, d: null, err: "", loading: true, loaded: false, versionKey };
+		hostInflight = null;
+	}
+	if (!force && hostSnap.loaded && hostSnap.versionKey === versionKey) return;
+	if (hostInflight && hostInflight.key === scope && (!force || hostSnap.versionKey === versionKey)) {
+		return hostInflight.promise;
+	}
+	hostSnap = { ...hostSnap, key: scope, versionKey, loading: true };
+	notifyHostSubs();
+	const promise = api<HostInfo>("/api/host-control")
+		.then((r) => {
+			if (hostScopeKey() !== scope) return;
+			hostSnap = { key: scope, d: r, err: "", loading: false, loaded: true, versionKey };
+			notifyHostSubs();
+		})
+		.catch((e) => {
+			if (hostScopeKey() !== scope) return;
+			hostSnap = { ...hostSnap, key: scope, err: e instanceof Error ? e.message : String(e), loading: false, versionKey };
+			notifyHostSubs();
+		})
+		.finally(() => {
+			if (hostInflight?.promise === promise) hostInflight = null;
+		});
+	hostInflight = { key: scope, promise };
+	return promise;
+}
+
 export function useHostControl() {
 	const v = useStore((s) => s.hostVersion);
-	const [d, setD] = useState<HostInfo | null>(null);
-	const [err, setErr] = useState("");
-	const [loading, setLoading] = useState(true);
-	// 只让最后一次请求落地：旧请求迟到 / 组件卸载后不再覆盖当前数据
-	const seq = useRef(0);
-	const load = async () => {
-		const my = ++seq.current;
-		try {
-			const r = await api<HostInfo>("/api/host-control");
-			if (my !== seq.current) return;
-			setD(r);
-			setErr("");
-		} catch (e) {
-			if (my !== seq.current) return;
-			setErr(e instanceof Error ? e.message : String(e));
-		} finally {
-			if (my === seq.current) setLoading(false);
-		}
-	};
+	const acts = useStore((s) => s.actionsVersion);
+	const versionKey = `${v}:${acts}`;
+	const [, setTick] = useState(0);
 	useEffect(() => {
-		void load();
-		return () => {
-			seq.current++;
-		};
-	}, [v]);
-	return { d, load, err, loading };
+		const bump = () => setTick((x) => x + 1);
+		hostSubs.add(bump);
+		return () => { hostSubs.delete(bump); };
+	}, []);
+	useEffect(() => {
+		void fetchHostControl(false, versionKey);
+	}, [versionKey]);
+	const load = useCallback(() => fetchHostControl(true, `${useStore.getState().hostVersion}:${useStore.getState().actionsVersion}`), []);
+	const cur = hostSnap.key === hostScopeKey() ? hostSnap : { d: null, err: "", loading: true };
+	return { d: cur.d, load, err: cur.err, loading: cur.loading };
 }
 
 /**
@@ -68,16 +100,14 @@ export function useHostControl() {
  */
 export function HostControlBar() {
 	const { d, load } = useHostControl();
-	const acts = useStore((s) => s.actionsVersion);
 	const [tick, setTick] = useState(0);
-	useEffect(() => void load(), [acts]);
 	const live = !!d?.status.enabled && !!d.activity?.active;
 	// 正在显示时每 3 秒复查一次，动作结束几秒后自动收起
 	useEffect(() => {
 		if (!live) return;
-		const t = setTimeout(() => (load(), setTick(tick + 1)), 3000);
+		const t = setTimeout(() => (void load(), setTick((x) => x + 1)), 3000);
 		return () => clearTimeout(t);
-	}, [live, tick]);
+	}, [live, tick, load]);
 	if (!d || !live) return null;
 	const paused = d.status.paused;
 	const toggle = async () => {

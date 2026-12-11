@@ -1,5 +1,5 @@
 import { ExternalLink, ImageOff, Link2 } from "lucide-react";
-import { Children, createElement, isValidElement, memo, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Children, createElement, isValidElement, memo, useCallback, useEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -99,44 +99,55 @@ function MdImage({ src, alt, blockRemote, ...p }: { src?: string; alt?: string; 
 	return <img {...p} src={src} alt={alt ?? ""} draggable={false} className="h-auto max-w-full cursor-zoom-in" onClick={() => src && openImageViewer({ src, alt: alt ?? "", name: alt || undefined })} />;
 }
 
-export default memo(function Markdown({ text, blockRemoteImages }: { text: string; blockRemoteImages?: boolean }) {
+type MdProps = ComponentProps<typeof ReactMarkdown>;
+type CompMap = NonNullable<MdProps["components"]>;
+
+const REMARK_PLUGINS: MdProps["remarkPlugins"] = [remarkGfm];
+const REHYPE_PLUGINS_FULL: MdProps["rehypePlugins"] = [[rehypeHighlight, { ignoreMissing: true, detect: true }]];
+const REHYPE_PLUGINS_STREAMING: MdProps["rehypePlugins"] = [[rehypeHighlight, { ignoreMissing: true, detect: false }]];
+
+const MdLink: CompMap["a"] = ({ node: _n, href, children, ...p }) => {
+	const h = safeHref(href);
+	// 相对文件引用 / javascript: / data: 等不渲染成可点链接，只显示文字（不访问工作区路径）
+	if (!h) return <span {...p}>{children}</span>;
+	return (
+		<a {...p} href={h} target="_blank" rel="noreferrer noopener">
+			{children}
+		</a>
+	);
+};
+// 宽表格 / 代码块自己横向滚动，不把整个聊天撑宽（手机上竖滑时整页左右晃）
+const MdTable: CompMap["table"] = ({ node: _n, ...p }) => (
+	<HScroll className="pa-scroll-x" label="表格，可横向滚动" data-testid="md-table-wrap">
+		<table {...p} />
+	</HScroll>
+);
+const MdPre: CompMap["pre"] = ({ node, className, ...p }) => (
+	<div className="pa-pre-wrap" data-testid="md-code-block">
+		<HScroll as="pre" className={`${className ?? ""} pa-pre-x`} label="代码块，可横向滚动" {...p} />
+		<CopyButton text={nodeText(node as HNode).replace(/\n$/, "")} title="复制这段" testId="code-copy-btn" className="pa-code-copy" />
+	</div>
+);
+const MdParagraph: CompMap["p"] = ({ children, node: _n, ...rest }) => {
+	const kids = Children.toArray(children as ReactNode).filter((c) => !(typeof c === "string" && !c.trim()));
+	const only = kids.length === 1 && isValidElement(kids[0]) ? (kids[0] as ReactElement<{ href?: string; children?: ReactNode }>) : null;
+	const href = only?.props.href;
+	if (href && /^https?:\/\//.test(href) && String(Children.toArray(only.props.children).join("")) === href) return <LinkCard href={href} />;
+	return <p {...rest}>{children}</p>;
+};
+const MdImgDefault: CompMap["img"] = ({ node: _n, src, alt, ...p }) => <MdImage {...p} src={src} alt={alt} />;
+const MdImgBlocked: CompMap["img"] = ({ node: _n, src, alt, ...p }) => <MdImage {...p} src={src} alt={alt} blockRemote />;
+
+const COMPONENTS_DEFAULT: CompMap = { a: MdLink, table: MdTable, pre: MdPre, p: MdParagraph, img: MdImgDefault };
+const COMPONENTS_BLOCK_REMOTE: CompMap = { a: MdLink, table: MdTable, pre: MdPre, p: MdParagraph, img: MdImgBlocked };
+
+export default memo(function Markdown({ text, blockRemoteImages, streaming }: { text: string; blockRemoteImages?: boolean; streaming?: boolean }) {
 	return (
 		<div className="pa-md prose prose-sm min-w-0 max-w-full break-words [overflow-wrap:anywhere] prose-p:my-1.5 prose-pre:my-2 prose-ul:my-1.5 prose-li:my-0.5 prose-headings:mt-3 prose-headings:mb-1.5">
 			<ReactMarkdown
-				remarkPlugins={[remarkGfm]}
-				rehypePlugins={[[rehypeHighlight, { ignoreMissing: true, detect: true }]]}
-				components={{
-					a: ({ node: _n, href, children, ...p }) => {
-						const h = safeHref(href);
-						// 相对文件引用 / javascript: / data: 等不渲染成可点链接，只显示文字（不访问工作区路径）
-						if (!h) return <span {...p}>{children}</span>;
-						return (
-							<a {...p} href={h} target="_blank" rel="noreferrer noopener">
-								{children}
-							</a>
-						);
-					},
-					// 宽表格 / 代码块自己横向滚动，不把整个聊天撑宽（手机上竖滑时整页左右晃）
-					table: ({ node: _n, ...p }) => (
-						<HScroll className="pa-scroll-x" label="表格，可横向滚动" data-testid="md-table-wrap">
-							<table {...p} />
-						</HScroll>
-					),
-					pre: ({ node, className, ...p }) => (
-						<div className="pa-pre-wrap" data-testid="md-code-block">
-							<HScroll as="pre" className={`${className ?? ""} pa-pre-x`} label="代码块，可横向滚动" {...p} />
-							<CopyButton text={nodeText(node as HNode).replace(/\n$/, "")} title="复制这段" testId="code-copy-btn" className="pa-code-copy" />
-						</div>
-					),
-					img: ({ node: _n, src, alt, ...p }) => <MdImage {...p} src={src} alt={alt} blockRemote={blockRemoteImages} />,
-					p: ({ children, node: _n, ...rest }) => {
-						const kids = Children.toArray(children as ReactNode).filter((c) => !(typeof c === "string" && !c.trim()));
-						const only = kids.length === 1 && isValidElement(kids[0]) ? (kids[0] as ReactElement<{ href?: string; children?: ReactNode }>) : null;
-						const href = only?.props.href;
-						if (href && /^https?:\/\//.test(href) && String(Children.toArray(only.props.children).join("")) === href) return <LinkCard href={href} />;
-						return <p {...rest}>{children}</p>;
-					},
-				}}
+				remarkPlugins={REMARK_PLUGINS}
+				rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS_FULL}
+				components={blockRemoteImages ? COMPONENTS_BLOCK_REMOTE : COMPONENTS_DEFAULT}
 			>
 				{text}
 			</ReactMarkdown>

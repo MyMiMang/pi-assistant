@@ -1,7 +1,8 @@
 import { InboxButton } from "./Proactive";
 import { CheckSquare, Ellipsis, FolderInput, Laptop, Moon, Pencil, Trash2, PanelLeftClose, Plus, Search, Settings as Cog, Smartphone, Square, Sun, WifiOff } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useShallow } from "zustand/react/shallow";
 import { api } from "../api";
 import { t } from "../i18n";
 import { setAppearance, useStore } from "../store";
@@ -16,10 +17,21 @@ import { SidebarRoomSection } from "./SidebarRoomSection";
 import { RemotePeerSwitch } from "./RemotePeerSwitch";
 
 
-export default function Sidebar() {
-	const { agents: allAgents, current, set, system, conn, tasks, theme, rooms, room } = useStore();
+export default memo(function Sidebar() {
+	const { allAgents, current, conn, tasks, theme, rooms, room, sysLocal, sysTunnelOnline, sysMemoryWarn } = useStore(useShallow((s) => ({
+		allAgents: s.agents,
+		current: s.current,
+		conn: s.conn,
+		tasks: s.tasks,
+		theme: s.theme,
+		rooms: s.rooms,
+		room: s.room,
+		sysLocal: s.system?.local,
+		sysTunnelOnline: s.system?.tunnel.state === "online",
+		sysMemoryWarn: !!s.system?.memoryHealth && s.system.memoryHealth.level !== "ok",
+	})));
 	// 群专属助理不在侧边栏（在群成员里）
-	const agents = allAgents.filter((a) => a.scope !== "room");
+	const agents = useMemo(() => allAgents.filter((a) => a.scope !== "room"), [allAgents]);
 	const [newRoom, setNewRoom] = useState(false);
 	const [q, setQ] = useState("");
 	const [creating, setCreating] = useState<{ folderId?: string } | null>(null);
@@ -38,7 +50,7 @@ export default function Sidebar() {
 	}, [menu]);
 	const openMenu = (id: string, x: number, y: number) => setMenu({ id, x: Math.max(8, Math.min(x, window.innerWidth - 180)), y: Math.max(8, Math.min(y, window.innerHeight - 100)) });
 	// 每个助理有几个帮手在干活：侧栏点一下打开它的执行记录（每行都能看过程），不再只是一行看不进去的数字
-	const working = agents.map((a) => ({ a, n: (tasks[a.id] ?? []).filter((x) => x.status === "running" || x.status === "queued").length })).filter((x) => x.n > 0);
+	const working = useMemo(() => agents.map((a) => ({ a, n: (tasks[a.id] ?? []).filter((x) => x.status === "running" || x.status === "queued").length })).filter((x) => x.n > 0), [agents, tasks]);
 	const openDetails = (id: string, tab: "profile" | "tasks") => void useStore.getState().selectAgent(id).then(() => {
 		const { current, room } = useStore.getState();
 		if (current === id && !room) openAgentDetails(id, tab, tab === "tasks" ? "background" : undefined);
@@ -152,17 +164,17 @@ export default function Sidebar() {
 				)}
 			</nav>
 			<div className="pa-side-foot safe-bottom">
-				<span className="pa-me">{system?.local ? <Laptop size={14} /> : <Smartphone size={14} />}</span>
+				<span className="pa-me">{sysLocal ? <Laptop size={14} /> : <Smartphone size={14} />}</span>
 				<span className="pa-me-txt">
-					<b>{system?.local ? t("本机") : t("远程")}</b>
-					<small>{system?.tunnel.state === "online" ? "远程访问已开启" : system?.local ? "这台电脑" : "通过远程入口"}</small>
+					<b>{sysLocal ? t("本机") : t("远程")}</b>
+					<small>{sysTunnelOnline ? "远程访问已开启" : sysLocal ? "这台电脑" : "通过远程入口"}</small>
 				</span>
 				<span className="pa-conn">
 					{conn === "open" ? <i /> : <WifiOff size={12} className="text-amber-500" />}
 					{conn === "open" ? "已连接" : "连接中…"}
 				</span>
 				<InboxButton />
-				<button className="pa-icon-btn ghost relative" title={t("设置")} aria-label={t("设置")} onClick={() => set({ drawer: false, settings: system?.memoryHealth && system.memoryHealth.level !== "ok" ? "memory" : "models" })}>
+				<button className="pa-icon-btn ghost relative" title={t("设置")} aria-label={t("设置")} onClick={() => useStore.getState().set({ drawer: false, settings: sysMemoryWarn ? "memory" : "models" })}>
 					<Cog className="pa-ic" />
 					<MemoryHealthDot className="absolute top-1 right-1" />
 				</button>
@@ -195,7 +207,7 @@ export default function Sidebar() {
 			<DeleteAgent id={del} onClose={() => setDel(null)} />
 		</aside>
 	);
-}
+});
 
 function NewAgent({ open, folderId, onClose }: { open: boolean; folderId?: string; onClose: () => void }) {
 	return (

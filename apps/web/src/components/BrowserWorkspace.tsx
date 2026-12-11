@@ -94,7 +94,7 @@ export function BrowserWorkspace({ agentIds, workspaceKey }: { agentIds: string[
 		try { await action(); } catch (e) { setError(String((e as Error).message)); } finally { setBusy(false); }
 	};
 	const send = (type: string, extra: Record<string, unknown> = {}) => page ? view.send(type, page, extra) : Promise.reject(new Error("请先选择已打开的网页"));
-	const enabled = !!page && page.control === "user" && !state?.paused && view.connected && !!view.drawn && !busy;
+	const enabled = !!page && page.control === "user" && !state?.paused && view.connected && view.hasDrawn && !busy;
 	useLayoutEffect(() => { view.setWheelEnabled(enabled); }, [enabled, view.setWheelEnabled]);
 	useEffect(() => {
 		const element = screen.current;

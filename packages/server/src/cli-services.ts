@@ -19,7 +19,7 @@ import type { AgyFamily } from "./cli-agents/agy-models.ts";
 import { agyAccountGate } from "./cli-agents/agy-account-gate.ts";
 import { accountScope, activeAgyRtAccount } from "./cli-agents/agy-account-journal.ts";
 import { classifyAgyFailure, failureCode } from "./cli-agents/agy-acp-errors.ts";
-import { agySupportsAcp, disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
+import { agySupportsAcpAsync, disposeAntigravityProcesses, registerAntigravityModels, registerAntigravityProvider } from "./pi-adapter/cli-models/antigravity.ts";
 import { registerClaudeCodeModels, registerClaudeCodeProvider } from "./pi-adapter/cli-models/claude-code.ts";
 import { registerCodexModels, registerCodexProvider } from "./pi-adapter/cli-models/codex.ts";
 import { registerOpencodeModels, registerOpencodeProvider } from "./pi-adapter/cli-models/opencode.ts";
@@ -167,7 +167,7 @@ const antigravity = createCliChannelService({
 			return { installed: true, loggedIn: false, error: "旧版登录已停用，请到 设置 › 模型与渠道 › Antigravity 里点「登录」完成官方 Google 授权" };
 		}
 		// 官方 CLI 缺 ACP 能力：明确标记为需升级，绝不回落旧 CLI 通道。
-		if (command && !agySupportsAcp(command)) {
+		if (command && !(await agySupportsAcpAsync(command))) {
 			antigravityFailure = { code: "acp_required", message: "官方 agy 不支持 ACP：请升级官方 CLI（1.5.3 及以上）后再使用反重力渠道。" };
 			return { installed: true, loggedIn: false, error: antigravityFailure.message };
 		}

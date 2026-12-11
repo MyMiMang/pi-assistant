@@ -10,6 +10,17 @@ PRAGMA journal_mode = WAL;
 PRAGMA wal_autocheckpoint = 1000;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
+PRAGMA cache_size = -32768;
+PRAGMA temp_store = MEMORY;
+PRAGMA mmap_size = 134217728;
+`);
+const schemaVersion = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+export const now = () => Date.now();
+export const uid = (p: string) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+if (schemaVersion < 1) {
+db.exec("BEGIN IMMEDIATE");
+try {
+db.exec(`
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS agents (
@@ -146,17 +157,6 @@ CREATE TABLE IF NOT EXISTS bg_jobs (
   started_at INTEGER NOT NULL, ended_at INTEGER, exit_code INTEGER, told INTEGER NOT NULL DEFAULT 1);
 `);
 
-export function getSetting<T>(key: string, fallback: T): T {
-	const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
-	return row ? (JSON.parse(row.value) as T) : fallback;
-}
-export function setSetting(key: string, value: unknown) {
-	db.prepare("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, JSON.stringify(value));
-}
-
-export const now = () => Date.now();
-export const uid = (p: string) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-
 // ---------------------------------------------------------------- 轻量迁移：给旧库补列
 for (const [table, col, ddl] of [
 	["agents", "description", "TEXT NOT NULL DEFAULT ''"],
@@ -227,3 +227,36 @@ db.exec(`CREATE TABLE IF NOT EXISTS remote_peers (
  device_id TEXT NOT NULL, sealed_token TEXT NOT NULL,
  owner INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used_at INTEGER
 )`);
+
+db.exec("PRAGMA user_version = 1; COMMIT");
+} catch (error) { db.exec("ROLLBACK"); throw error; }
+}
+if (schemaVersion < 2) {
+ try {
+ db.exec(`BEGIN IMMEDIATE;
+ CREATE INDEX IF NOT EXISTS messages_request_card ON messages(json_extract(meta, '$.requestId')) WHERE role = 'card';
+ CREATE INDEX IF NOT EXISTS messages_subagent_card ON messages(json_extract(meta, '$.subagentId'), conversation_id) WHERE role = 'card' AND json_extract(meta, '$.kind') = 'subagent';
+ CREATE INDEX IF NOT EXISTS messages_task_card ON messages(json_extract(meta, '$.taskId'), conversation_id) WHERE role = 'card' AND json_extract(meta, '$.kind') = 'task';
+ CREATE INDEX IF NOT EXISTS room_members_conversation ON room_members(conversation_id);
+ CREATE INDEX IF NOT EXISTS devices_token_hash ON devices(token_hash);
+ PRAGMA user_version = 2; COMMIT;`);
+ } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
+}
+const settings = new Map<string, string | null>();
+export function invalidateSettingsCache(key?: string) { if (key === undefined) settings.clear(); else settings.delete(key); }
+// TEMP triggers also invalidate direct SQL writers on this connection. Transaction reads never populate the cache.
+db.function("invalidate_setting", (key) => { invalidateSettingsCache(String(key)); return null; });
+for (const [event, row] of [["INSERT", "NEW"], ["DELETE", "OLD"], ["UPDATE", "OLD"]]) {
+ db.exec(`CREATE TEMP TRIGGER settings_cache_${event} AFTER ${event} ON main.settings BEGIN SELECT invalidate_setting(${row}.key); ${event === "UPDATE" ? "SELECT invalidate_setting(NEW.key);" : ""} END`);
+}
+const readSetting = db.prepare("SELECT value FROM settings WHERE key = ?");
+const writeSetting = db.prepare("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+export function getSetting<T>(key: string, fallback: T): T {
+ let raw = !db.isTransaction ? settings.get(key) : undefined;
+ if (raw === undefined) {
+  raw = (readSetting.get(key) as { value: string } | undefined)?.value ?? null;
+  if (!db.isTransaction) settings.set(key, raw);
+ }
+ return raw === null ? fallback : JSON.parse(raw) as T;
+}
+export function setSetting(key: string, value: unknown) { writeSetting.run(key, JSON.stringify(value)); }

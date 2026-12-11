@@ -7,7 +7,7 @@
  *   - 静态 JS/CSS：Accept-Encoding 含 gzip 时发 .gz（Content-Encoding / Content-Length / Vary / Cache-Control 正确），
  *     不带 gzip 时发原始件；HEAD 不破坏 Content-Length；Range 仍 206。
  *   - index.html：gzip + no-cache。
- *   - API JSON：gzip；不带 gzip 时是明文；Vary 正确。
+ *   - API JSON：本机不压缩；远端大响应 gzip，小响应明文；Vary 正确。
  *   - 二进制图片不二次压缩。
  * 边界：不读真实用户数据 / 不碰钥匙串 / 不调付费模型。
  */
@@ -16,6 +16,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -119,15 +121,33 @@ test("index.html：gzip 且 no-cache（更新要及时）", async () => {
 	assert.match(String(r.headers["cache-control"]), /no-cache/);
 });
 
-test("API JSON：gzip；不带 gzip 时明文；Vary 正确", async () => {
-	const gz = await raw("/api/system", { "Accept-Encoding": "gzip" });
-	assert.equal(gz.status, 200);
-	assert.equal(gz.headers["content-encoding"], "gzip");
-	assert.equal(String(gz.headers["vary"]).toLowerCase(), "accept-encoding");
-	const plain = await raw("/api/system", { "Accept-Encoding": "identity" });
-	assert.equal(plain.headers["content-encoding"], undefined);
-	// node:http 客户端不像 fetch 那样自动解压：压缩体要自己 gunzip 后再比内容
-	assert.equal(JSON.parse(gunzipSync(gz.body).toString("utf8")).serverId, JSON.parse(plain.body.toString("utf8")).serverId);
+test("API JSON：本机不压缩；远端大响应 gzip、明文及 Vary 正确；小响应不压缩", async () => {
+ const local = await raw("/api/system", { "Accept-Encoding": "gzip" });
+ assert.equal(local.status, 200);
+ assert.equal(local.headers["content-encoding"], undefined);
+ assert.ok(JSON.parse(local.body.toString("utf8")).serverId);
+ const token = "hh_compression-test-only";
+ const fixture = new DatabaseSync(join(dataDir, "data.db"));
+ try {
+  fixture.prepare("INSERT INTO devices(id,name,token_hash,status,created_at) VALUES('compress-device','test',?,'active',1)")
+   .run(createHash("sha256").update(token).digest("hex"));
+  for (let i=0;i<12;i++) fixture.prepare("INSERT INTO agents(id,name,avatar,color,created_at) VALUES(?,?,'A','#000',1)")
+   .run("compress-agent-"+i,"Synthetic Agent "+i);
+ } finally { fixture.close(); }
+ const remote = { "X-Forwarded-For": "192.0.2.1", Authorization: "Bearer "+token };
+ const gz = await raw("/api/agents", { ...remote, "Accept-Encoding": "gzip" });
+ assert.equal(gz.status, 200);
+ assert.equal(gz.headers["content-encoding"], "gzip");
+ assert.equal(String(gz.headers["vary"]).toLowerCase(), "accept-encoding");
+ const plain = await raw("/api/agents", { ...remote, "Accept-Encoding": "identity" });
+ assert.equal(plain.status, 200);
+ assert.equal(plain.headers["content-encoding"], undefined);
+ assert.ok(plain.body.length >= 2048);
+ assert.deepEqual(JSON.parse(gunzipSync(gz.body).toString("utf8")), JSON.parse(plain.body.toString("utf8")));
+ const small = await raw("/api/system/public", { ...remote, "Accept-Encoding": "gzip" });
+ assert.equal(small.status, 200);
+ assert.ok(small.body.length < 2048);
+ assert.equal(small.headers["content-encoding"], undefined);
 });
 
 test("二进制图片不二次压缩", async () => {

@@ -1,3 +1,4 @@
+import { AcpDiagnostics } from "./acp-diagnostics.ts";
 /**
  * 一个长驻的 ACP 命令行进程（OpenCode 等；每个 Pi 会话一个，方案 docs/design/acp-cli-models.md）。
  *
@@ -14,7 +15,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { ACP_IDLE_MS, ACP_TOOL_IDLE_MS, AcpInactivity, type AcpClock } from "./acp-inactivity.ts";
-import { nativeMcpServers } from "./native-mcp.ts";
+import { nativeMcpServers, nativeMcpTransport } from "./native-mcp.ts";
 import { acpUsageOf, configValues, convertAcpUpdate, pickAllowOption, pickEffort, pickOnceOption, type AcpEvent, type NativeAcpToolEvent } from "./acp-events.ts";
 import type { TokenUsage } from "./events.ts";
 import { RpcClient, type RpcExit } from "./jsonrpc-stdio.ts";
@@ -150,7 +151,6 @@ export class AcpProcess {
 	get whenReady(): Promise<void> {
 		return this.ready;
 	}
-
 	private client: RpcClient | undefined;
 	private dir: string | undefined;
 	private sink: AcpSink | undefined;
@@ -176,6 +176,7 @@ export class AcpProcess {
 	initializeResult: unknown;
 	private acceptingUpdates = false;
 	private handshakeDone = false;
+	private diagnostics: AcpDiagnostics;
 	/** 能力不支持 load 而新建，必须使用上层提供的完整历史输入。 */
 	private freshFallback = false;
 	private turnContext?: { used: number; size: number };
@@ -188,13 +189,14 @@ export class AcpProcess {
 
 	constructor(private readonly opts: AcpProcessOptions) {
 		this.sessionId = opts.sessionId;
+		this.diagnostics = new AcpDiagnostics(opts.generation, opts.tools.length);
 		this.inactivity = new AcpInactivity(() => this.runningNativeTools.size ? (opts.toolInactivityMs ?? opts.inactivityMs ?? ACP_TOOL_IDLE_MS) : (opts.inactivityMs ?? ACP_IDLE_MS), () => this.permissions.size > 0 || !!opts.isWaitingForApproval?.(), () => {
 			const message = this.runningNativeTools.size ? "工具执行长时间没有任何新进展，已停止这一轮" : "编程工具长时间没有任何动静，已停止这一轮";
 			this.abort();
 			this.deliverResult(true, message, "inactivity");
 		}, opts.clock);
 		this.bridgeRun = (opts.bridge ?? toolBridge).register({
-			tools: opts.tools,
+			tools: opts.tools, onDiscovery: (event, at, count) => this.diagnostics.discovery(event, at, count),
 			callKey: () => undefined,
 			onCall: (c) => this.onBridgeCall(c),
 			// 调用前闸门按「进程身份」判定：本进程启动时冻结的档案 + 当前 pid + 会话键
@@ -223,7 +225,6 @@ export class AcpProcess {
 	get busy(): boolean {
 		return !!this.sink;
 	}
-
 	private cleanup(): void {
 		if (this.dir) rmSync(this.dir, { recursive: true, force: true });
 		this.dir = undefined;
@@ -267,24 +268,25 @@ export class AcpProcess {
 			this.deliverResult(true, e instanceof Error ? e.message : String(e), "error");
 		});
 	}
-
 	private async handshake(): Promise<void> {
 		const c = this.client!;
 		this.initializeResult = await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} }, HANDSHAKE_TIMEOUT_MS);
 		const native = this.opts.profile.mode === "native";
 		const url = `${this.opts.bridgeBaseUrl.replace(/\/+$/, "")}/internal/tool-bridge/${this.bridgeRun.id}`;
 		const mcpServers = native ? nativeMcpServers(url, this.bridgeRun.token, this.initializeResult, this.dir!) : this.opts.profile.mcpServers(url, this.bridgeRun.token);
+		this.diagnostics.start(this.bridgeRun.id, native ? nativeMcpTransport(this.initializeResult) : "http");
 		const params = { cwd: this.opts.workDir, mcpServers };
 		const caps = isObj(this.initializeResult) && isObj(this.initializeResult.agentCapabilities) ? this.initializeResult.agentCapabilities : {};
 		if (native && this.sessionId && caps.loadSession !== true) {
 			this.freshFallback = true;
 			this.sessionId = undefined;
 		}
+		const sessionMethod = this.sessionId ? native ? "session/load" : "session/resume" : "session/new";
 		const res = this.sessionId ? await c.request<unknown>(native ? "session/load" : "session/resume", { sessionId: this.sessionId, ...params, ...(native ? this.opts.profile.loadParams : {}) }, HANDSHAKE_TIMEOUT_MS) : await c.request<unknown>("session/new", params, HANDSHAKE_TIMEOUT_MS);
 		if (!this.sessionId) this.sessionId = isObj(res) && typeof res.sessionId === "string" ? res.sessionId : undefined;
 		if (!this.sessionId) throw new Error("session/new 没有返回会话 id");
 		this.learnOptions(isObj(res) ? res.configOptions : undefined);
-		this.handshakeDone = true;
+		this.handshakeDone = true; this.diagnostics.sessionReady(sessionMethod);
   if (native && isObj(res) && isObj(res.models)) {
    const list = res.models.availableModels;
    this.legacyModels = Array.isArray(list) ? list.filter(isObj).flatMap(m => typeof m.modelId === "string" ? [m.modelId] : []) : [];
@@ -339,7 +341,6 @@ export class AcpProcess {
 			}
 		}
 	}
-
 	private deliver(item: AcpItem): void {
 		try {
 			this.sink?.onItem(item);
@@ -347,7 +348,6 @@ export class AcpProcess {
 			// 回调出错不能打断读进程输出
 		}
 	}
-
 	private deliverResult(isError: boolean, text: string, stopReason: string, usage: TokenUsage = emptyUsage(), cause?: unknown): void {
 		this.promptRunning = false;
 		this.acceptingUpdates = false;
@@ -387,6 +387,7 @@ export class AcpProcess {
 				if (this.aborted || this.opts.isPaused?.()) { this.abort(); return; }
 				if (this.freshFallback && !freshPrompt) throw new Error("原生 ACP 不支持 load，需上层提供完整历史和首条人设以新建会话");
 				if (this.freshFallback) checkFallback?.();
+				this.diagnostics.prompt();
 				const pending = c.request<unknown>("session/prompt", { sessionId: this.sessionId, prompt: this.freshFallback ? freshPrompt : prompt }, 0);
 				this.freshFallback = false;
 				this.acceptingUpdates = true;
@@ -401,7 +402,6 @@ export class AcpProcess {
 			});
 		return true;
 	}
-
 	private onNotification(method: string, params: unknown): void {
 		if (this.opts.profile.mode === "native") {
 			if (isObj(params) && params.sessionId !== undefined && params.sessionId !== this.sessionId) return;
@@ -441,7 +441,6 @@ export class AcpProcess {
 			c.respond(id, { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } });
 		} else c.respondError(id, { code: -32601, message: `不支持的方法：${method}` });
 	}
-
 	private async nativePermission(id: number | string, params: unknown): Promise<void> {
 		const c = this.client!;
 		const options = isObj(params) ? params.options : undefined;
@@ -466,7 +465,6 @@ export class AcpProcess {
 			this.inactivity.activity();
 		}
 	}
-
 	private cancelPermissions(): void {
 		for (const [id, controller] of this.permissions) {
 			controller.abort();
@@ -493,20 +491,17 @@ export class AcpProcess {
 		clearTimeout(this.settleTimer);
 		this.settleTimer = this.turn.bridge >= this.turn.acp ? setTimeout(() => this.fireReady(), this.opts.settleMs ?? ACP_SETTLE_MS) : undefined;
 	}
-
 	private clearCollect(): void {
 		clearTimeout(this.maxTimer);
 		clearTimeout(this.settleTimer);
 		this.maxTimer = this.settleTimer = undefined;
 		this.turn.collecting = false;
 	}
-
 	private fireReady(): void {
 		if (!this.turn.collecting) return;
 		this.clearCollect();
 		this.deliver({ type: "tools_ready" });
 	}
-
 	private armIdle(): void {
 		clearTimeout(this.idleTimer);
 		if (this.sink) return; // 这一轮还没人收尾，等 detach 再计时
@@ -574,7 +569,6 @@ export class AcpProcess {
 		t.unref();
 		void this.done.then(() => clearTimeout(t));
 	}
-
 	private onExit(exit: RpcExit): void {
 		this.exited = true;
 		this.acceptingUpdates = false;

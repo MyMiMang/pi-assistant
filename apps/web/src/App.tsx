@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ApiError, connectWs, getConn, refreshFromRendezvous, saveConn } from "./api";
 import Chat from "./components/Chat";
 import RoomChat from "./components/RoomChat";
@@ -38,7 +39,19 @@ export default function App() {
 }
 function TargetApp() {
 	const { activePeerId, peerError, retry, openConnectModal, switchToPeer } = useRemotePeers();
-	const { system, current, drawer, settings, set, loadSystem, loadAgents, selectAgent, handle, layout, setLayout, room, loadRooms, selectRoom, subagent, subagentTabs, convs } = useStore();
+	const { sysReady, sysOnboarded, sysModelReady, current, drawer, settings, layout, room, subagent, subagentTabs, currentConv } = useStore(useShallow((s) => ({
+		sysReady: !!s.system,
+		sysOnboarded: s.system?.onboarded,
+		sysModelReady: s.system?.modelReady,
+		current: s.current,
+		drawer: s.drawer,
+		settings: s.settings,
+		layout: s.layout,
+		room: s.room,
+		subagent: s.subagent,
+		subagentTabs: s.subagentTabs,
+		currentConv: s.current ? s.convs[s.current]?.current : undefined,
+	})));
 	const width = useWindowWidth();
 	const L = resolveLayout(width, layout);
 	const dockShown = useSidePanelShown();
@@ -64,25 +77,24 @@ function TargetApp() {
 		(async () => {
 			const c = getConn();
 			if (c && c.base && c.base !== location.origin) await refreshFromRendezvous();
+			const st = useStore.getState();
 			try {
-				await loadSystem();
+				await st.loadSystem();
 				if (!alive) return;
 				void useThemeLibrary.getState().refresh().catch(() => {});
-				await loadAgents();
-				if (!alive) return;
-				await loadRooms().catch(() => {});
+				await Promise.all([st.loadAgents(), st.loadRooms().catch(() => {})]);
 				if (!alive) return;
 			} catch (e) {
 				if (!alive) return;
 				const unauthorized = e instanceof ApiError && e.status === 401;
 				setFatal(unauthorized ? "unpaired" : "offline");
-				set({ conn: unauthorized ? "unauthorized" : "closed" });
+				useStore.getState().set({ conn: unauthorized ? "unauthorized" : "closed" });
 				if (activePeerId) useRemotePeers.setState({ peerError: { kind: unauthorized ? "unauthorized" : "offline", message: unauthorized ? "授权已被对方撤销，请重新配对。" : "请确认对方电脑已开机、应用正在运行，并且开启了远程访问。" } });
 				return;
 			}
-			stop = connectWs(handle, (s) => {
+			stop = connectWs(useStore.getState().handle, (s) => {
 				if (!alive) return;
-				set({ conn: s });
+				useStore.getState().set({ conn: s });
 				if (activePeerId && s === "closed") useRemotePeers.setState({ peerError: { kind: "offline", message: "连不上对方电脑，请确认对方已开机并开启远程访问。" } });
 				if (s === "open") {
 					useRemotePeers.setState({ peerError: null });
@@ -94,13 +106,14 @@ function TargetApp() {
 						return;
 					}
 					// 重连后重新拉取快照，保证所有设备一致
-					void loadSystem().catch(() => {});
-					void loadAgents().then(() => {
-						const st = useStore.getState();
-						if (st.room) void selectRoom(st.room).catch(() => {});
-						else if (st.current) void selectAgent(st.current).catch(() => {});
+					const cur = useStore.getState();
+					void cur.loadSystem().catch(() => {});
+					void cur.loadAgents().then(() => {
+						const now = useStore.getState();
+						if (now.room) void now.selectRoom(now.room).catch(() => {});
+						else if (now.current) void now.selectAgent(now.current).catch(() => {});
 					}).catch(() => {});
-					void loadRooms().catch(() => {});
+					void cur.loadRooms().catch(() => {});
 				}
 				if (s === "unauthorized") setFatal("unpaired");
 			});
@@ -122,12 +135,12 @@ function TargetApp() {
 	useEffect(() => {
 		const st = useStore.getState();
 		// 这里只补首次快照的加载；侧栏 selectAgent 已启动/完成的请求不再重复。
-		if (current && !st.room && !st.msgState[current]?.loading && !st.msgState[current]?.loaded) void selectAgent(current).catch(() => {});
+		if (current && !st.room && !st.msgState[current]?.loading && !st.msgState[current]?.loaded) void st.selectAgent(current).catch(() => {});
 	}, [current]);
 	useEffect(() => {
-		if (room) void selectRoom(room).catch(() => {});
+		if (room) void useStore.getState().selectRoom(room).catch(() => {});
 	}, [room]);
-	const tabs = subagentTabs.filter((t) => room ? t.roomId === room : !t.roomId && t.agent_id === current && t.conversation_id === convs[current ?? ""]?.current);
+	const tabs = useMemo(() => subagentTabs.filter((t) => room ? t.roomId === room : !t.roomId && t.agent_id === current && t.conversation_id === currentConv), [subagentTabs, room, current, currentConv]);
 
 	if (activePeerId && (fatal || peerError)) return <main className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center" data-testid="remote-peer-recovery">
 		<h1 className="text-lg font-semibold">{fatal === "unpaired" || peerError?.kind === "unauthorized" ? "授权已被对方撤销" : "连不上对方电脑"}</h1>
@@ -163,7 +176,7 @@ function TargetApp() {
 				</div>
 			</div>
 		);
-	if (!system) return <div className="flex h-full items-center justify-center text-sm text-zinc-500">正在连接…</div>;
+	if (!sysReady) return <div className="flex h-full items-center justify-center text-sm text-zinc-500">正在连接…</div>;
 
 	return (
 		<div
@@ -176,11 +189,11 @@ function TargetApp() {
 				<i className="pa-b3" />
 			</div>
 			{/* 左侧：助理列表（手机上为抽屉） */}
-			{L.sideDrawer && !workspaceCoversChat && <div className={`fixed inset-0 z-40 bg-black/40 transition-opacity ${drawer ? "opacity-100" : "pointer-events-none opacity-0"}`} onClick={() => set({ drawer: false })} />}
+			{L.sideDrawer && !workspaceCoversChat && <div className={`fixed inset-0 z-40 bg-black/40 transition-opacity ${drawer ? "opacity-100" : "pointer-events-none opacity-0"}`} onClick={() => useStore.getState().set({ drawer: false })} />}
 			{(L.sideDocked || L.sideDrawer) && (
 				<div inert={workspaceCoversChat} className={`pa-drawer transition-transform ${L.sideDrawer ? (drawer ? "translate-x-0" : "-translate-x-[110%]") : ""}`}>
 					<Sidebar />
-					{L.sideDocked && <Resizer side="right" value={layout.sideW} onChange={(v) => setLayout({ sideW: clampSide(v) })} onReset={() => setLayout({ sideW: SIDE.def })} onCollapse={() => setLayout({ sideCollapsed: true })} label="调整助理列表宽度" />}
+					{L.sideDocked && <Resizer side="right" value={layout.sideW} onChange={(v) => useStore.getState().setLayout({ sideW: clampSide(v) })} onReset={() => useStore.getState().setLayout({ sideW: SIDE.def })} onCollapse={() => useStore.getState().setLayout({ sideCollapsed: true })} label="调整助理列表宽度" />}
 				</div>
 			)}
 			<main className="pa-chat" inert={workspaceCoversChat}>
@@ -193,10 +206,10 @@ function TargetApp() {
 			<DeviceApproval />
 			<ImageViewerHost />
 			<AppContextMenuHost />
-			{system.onboarded && system.modelReady === false && !modelWarnClosed && !fatal && (
+			{sysOnboarded && sysModelReady === false && !modelWarnClosed && !fatal && (
 				<div className="fixed bottom-4 left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-lg dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200" data-testid="model-unavailable">
 					<span>模型配置暂时读不出（已保留原设置，未重置）。请检查网络，或到设置里重新登录模型服务。</span>
-					<Button size="sm" variant="outline" onClick={() => set({ settings: "models" })}>
+					<Button size="sm" variant="outline" onClick={() => useStore.getState().set({ settings: "models" })}>
 						去设置
 					</Button>
 					<button className="text-amber-700 underline dark:text-amber-300" onClick={() => setModelWarnClosed(true)}>
@@ -204,7 +217,7 @@ function TargetApp() {
 					</button>
 				</div>
 			)}
-			{!system.onboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
+			{!sysOnboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
 		</div>
 	);
 }
