@@ -87,6 +87,9 @@ export interface AntigravityDeps {
 		scopeGeneration?: () => number;
 		launchEnv: (req: { key?: string; scope?: string | null; generation?: number }) => Promise<NodeJS.ProcessEnv | null>;
 		retirePerTurn?: boolean;
+		requireMcpReadyBeforePrompt?: boolean;
+		mcpReadyGraceMs?: number;
+		mcpReadyRetries?: number;
 	};
 }
 
@@ -315,6 +318,9 @@ export function createAntigravityChannel(deps: AntigravityDeps) {
 			baseEnv: () => deps.baseEnv ?? {},
 			extraEnv: deps.extraEnv,
 			retirePerTurn: deps.acp.retirePerTurn ?? true,
+			requireMcpReadyBeforePrompt: deps.acp.requireMcpReadyBeforePrompt ?? true,
+			mcpReadyGraceMs: deps.acp.mcpReadyGraceMs,
+			mcpReadyRetries: deps.acp.mcpReadyRetries,
 			processHooks: undefined,
 			models: [],
 			// 家族 + 思考档位 → 官方 ACP 的模型 id（合并形态如 gemini-4-neon-xhigh；拆分形态原样返回家族）

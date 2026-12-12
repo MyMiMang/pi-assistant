@@ -54,7 +54,7 @@ test("持久 ACP 渠道连续两次全局停机均回收进程，永久释放后
 	writeFileSync(command, "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo ' acp '; exit 0; fi\nexec " + JSON.stringify(process.execPath) + " " + JSON.stringify(fake) + " --trace " + JSON.stringify(trace) + "\n", { mode: 0o755 });
 	assert.equal(await agySupportsAcpAsync(command), true);
 	const channel = createAntigravityChannel({ dataDir: dir, command: () => command, bridgeBaseUrl: () => "http://127.0.0.1:9",
-		acp: { accountScope: () => "a", launchEnv: async () => ({}), retirePerTurn: false } });
+		acp: { accountScope: () => "a", launchEnv: async () => ({}), retirePerTurn: false, requireMcpReadyBeforePrompt: false } });
 	const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 	try {
 		for (let n = 0; n < 2; n++) {

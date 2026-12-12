@@ -1,4 +1,4 @@
-import { AcpDiagnostics } from "./acp-diagnostics.ts";
+import { AcpDiagnostics, AcpMcpNotReadyError } from "./acp-diagnostics.ts";
 /**
  * 一个长驻的 ACP 命令行进程（OpenCode 等；每个 Pi 会话一个，方案 docs/design/acp-cli-models.md）。
  *
@@ -84,7 +84,11 @@ export interface AcpExit extends RpcExit {
 	idle: boolean;
 }
 
+export type HandshakeOutcome = { ok: true } | { ok: false; mcpNotReady: boolean; message: string; cause?: unknown };
+
 export interface AcpProcessOptions {
+	requireMcpReadyBeforePrompt?: boolean;
+	mcpReadyGraceMs?: number;
 	profile: AcpProfile;
 	command: string;
 	/** 运行目录的父目录，不存在会建 */
@@ -148,9 +152,17 @@ export class AcpProcess {
 	/** 会话 id：续用时一开始就有，新开的从 `session/new` 得到 */
 	sessionId: string | undefined;
 	/** 握手 / session 建立完成的信号（测试与上层可等待；不会 reject） */
-	get whenReady(): Promise<void> {
-		return this.ready;
+	get whenReady(): Promise<void> { return this.ready; }
+	get mcpToolsListed(): boolean { return this.diagnostics.hasToolsListed; }
+	get wasAborted(): boolean { return this.aborted; }
+	get exitInfo(): AcpExit | undefined { return this.lastExit; }
+	async waitHandshake(): Promise<HandshakeOutcome> {
+		await this.handshakeReady;
+		if (this.handshakeOutcome.ok && this.dead) return { ok: false, mcpNotReady: false, message: this.aborted ? "已停止" : "握手期间进程已退出" };
+		return this.handshakeOutcome;
 	}
+	mcpRetry(attempt: number, maxAttempts: number) { this.diagnostics.mcpRetry(attempt, maxAttempts); }
+	mcpFailed(attempts: number) { this.diagnostics.mcpFailed(attempts); }
 	private client: RpcClient | undefined;
 	private dir: string | undefined;
 	private sink: AcpSink | undefined;
@@ -158,8 +170,9 @@ export class AcpProcess {
 	private aborted = false;
 	private idleExit = false;
 	private exited = false;
-	/** 握手失败（已经报过错），不再发提示 */
-	private startFailed = false;
+	private handshakeReady = this.ready;
+	private handshakeOutcome: HandshakeOutcome = { ok: true };
+	private lastExit?: AcpExit;
 	private promptRunning = false;
 	private maxTimer: NodeJS.Timeout | undefined;
 	private settleTimer: NodeJS.Timeout | undefined;
@@ -185,7 +198,7 @@ export class AcpProcess {
 	private readonly runningNativeTools = new Set<string>();
 	private readonly inactivity: AcpInactivity;
 	private nativeOptions: Array<{ id: string; category?: unknown; values: string[] }> = [];
- private legacyModels: string[] = [];
+	private legacyModels: string[] = [];
 
 	constructor(private readonly opts: AcpProcessOptions) {
 		this.sessionId = opts.sessionId;
@@ -202,29 +215,15 @@ export class AcpProcess {
 			// 调用前闸门按「进程身份」判定：本进程启动时冻结的档案 + 当前 pid + 会话键
 			onToolCallGate: opts.toolGate ? (call) => opts.toolGate!(call, { pid: this.client?.pid, scope: opts.scope ?? null, key: opts.key ?? "", generation: opts.generation }) : undefined,
 		});
-		this.done = new Promise((resolve) => {
-			this.resolveDone = resolve;
-		});
+		this.done = new Promise(resolve => { this.resolveDone = resolve; });
 	}
 
 	/** 运行目录（运行期间存在，结束后删除）；测试用 */
-	get runDir(): string | undefined {
-		return this.dir;
-	}
-
-	get pid(): number | undefined {
-		return this.client?.pid;
-	}
-
-	/** 进程已经结束（或正在被中止），不能再用 */
-	get dead(): boolean {
-		return this.exited || this.aborted || (!!this.client && !this.client.alive);
-	}
-
-	/** 这一轮有接收方（还没 `detach`） */
-	get busy(): boolean {
-		return !!this.sink;
-	}
+	get runDir(): string | undefined { return this.dir; }
+	get pid(): number | undefined { return this.client?.pid; }
+	get dead(): boolean { return this.exited || this.aborted || (!!this.client && !this.client.alive); }
+	/** 门禁开启时，尚未 attach 的握手也占用该进程。 */
+	get busy(): boolean { return !!this.sink || (!!this.opts.requireMcpReadyBeforePrompt && !this.handshakeDone); }
 	private cleanup(): void {
 		if (this.dir) rmSync(this.dir, { recursive: true, force: true });
 		this.dir = undefined;
@@ -263,9 +262,10 @@ export class AcpProcess {
 			this.bridgeRun.close();
 			throw e;
 		}
-		this.ready = this.handshake().catch((e) => {
-			this.startFailed = true;
-			this.deliverResult(true, e instanceof Error ? e.message : String(e), "error");
+		this.ready = this.handshakeReady = this.handshake().catch((cause) => {
+			const message = cause instanceof Error ? cause.message : String(cause);
+			this.handshakeOutcome = { ok: false, mcpNotReady: cause instanceof AcpMcpNotReadyError, message, cause };
+			if (this.sink) this.deliverResult(true, message, "error", undefined, cause);
 		});
 	}
 	private async handshake(): Promise<void> {
@@ -286,12 +286,18 @@ export class AcpProcess {
 		if (!this.sessionId) this.sessionId = isObj(res) && typeof res.sessionId === "string" ? res.sessionId : undefined;
 		if (!this.sessionId) throw new Error("session/new 没有返回会话 id");
 		this.learnOptions(isObj(res) ? res.configOptions : undefined);
-		this.handshakeDone = true; this.diagnostics.sessionReady(sessionMethod);
-  if (native && isObj(res) && isObj(res.models)) {
-   const list = res.models.availableModels;
-   this.legacyModels = Array.isArray(list) ? list.filter(isObj).flatMap(m => typeof m.modelId === "string" ? [m.modelId] : []) : [];
-   if (typeof res.models.currentModelId === "string") this.cur.model = res.models.currentModelId;
-  }
+		this.diagnostics.sessionReady(sessionMethod);
+		if (native && isObj(res) && isObj(res.models)) {
+			const list = res.models.availableModels;
+			this.legacyModels = Array.isArray(list) ? list.filter(isObj).flatMap(m => typeof m.modelId === "string" ? [m.modelId] : []) : [];
+			if (typeof res.models.currentModelId === "string") this.cur.model = res.models.currentModelId;
+		}
+		if (this.opts.requireMcpReadyBeforePrompt && this.opts.tools.length > 0) {
+			const ready = await this.diagnostics.waitForToolsList(this.opts.mcpReadyGraceMs ?? 500);
+			if (this.dead) return;
+			if (!ready) throw new AcpMcpNotReadyError("发送前未收到 Pi 内置工具目录");
+		}
+		this.handshakeDone = true;
 	}
 
 	/** 记下命令行当前的模型和这个模型能选的思考强度 */
@@ -342,18 +348,17 @@ export class AcpProcess {
 		}
 	}
 	private deliver(item: AcpItem): void {
-		try {
-			this.sink?.onItem(item);
-		} catch {
-			// 回调出错不能打断读进程输出
-		}
+		try { this.sink?.onItem(item); } catch { /* 回调出错不能打断读进程输出 */ }
 	}
-	private deliverResult(isError: boolean, text: string, stopReason: string, usage: TokenUsage = emptyUsage(), cause?: unknown): void {
-		this.promptRunning = false;
+	private endTurn(): void {
 		this.acceptingUpdates = false;
 		this.inactivity.stop(); this.runningNativeTools.clear();
 		this.cancelPermissions();
 		this.clearCollect();
+	}
+	private deliverResult(isError: boolean, text: string, stopReason: string, usage: TokenUsage = emptyUsage(), cause?: unknown): void {
+		this.promptRunning = false;
+		this.endTurn();
 		this.deliver({ type: "result", stopReason, isError, text, usage, sessionId: this.sessionId ?? "", context: this.turnContext, cause });
 		if (this.aborted) { if (stopReason !== "inactivity") this.client?.close(); }
 		else this.armIdle();
@@ -382,7 +387,7 @@ export class AcpProcess {
 		const c = this.client;
 		this.ready = this.ready
 			.then(async () => {
-				if (this.startFailed || this.aborted || !this.sessionId) return;
+				if (!this.handshakeOutcome.ok || this.dead || !this.sessionId) return;
 				await this.configure(model, effort);
 				if (this.aborted || this.opts.isPaused?.()) { this.abort(); return; }
 				if (this.freshFallback && !freshPrompt) throw new Error("原生 ACP 不支持 load，需上层提供完整历史和首条人设以新建会话");
@@ -541,6 +546,7 @@ export class AcpProcess {
 
 	/** 正常收摊：关 stdin 让命令行做完手上的就退出（`RpcClient.close` 3 秒不退就强杀）。 */
 	shutdown(): void {
+		this.diagnostics.cancelWait();
 		this.inactivity.stop(); this.runningNativeTools.clear();
 		this.cancelPermissions();
 		this.client?.close();
@@ -550,10 +556,8 @@ export class AcpProcess {
 	abort(): void {
 		if (this.aborted) return;
 		this.aborted = true;
-		this.acceptingUpdates = false;
-		this.inactivity.stop(); this.runningNativeTools.clear();
-		this.cancelPermissions();
-		this.clearCollect();
+		this.endTurn();
+		this.diagnostics.cancelWait();
 		clearTimeout(this.idleTimer);
 		this.bridgeRun.cancelAll();
 		const c = this.client;
@@ -571,14 +575,13 @@ export class AcpProcess {
 	}
 	private onExit(exit: RpcExit): void {
 		this.exited = true;
-		this.acceptingUpdates = false;
-		this.inactivity.stop(); this.runningNativeTools.clear();
-		this.cancelPermissions();
-		this.clearCollect();
+		this.endTurn();
+		this.diagnostics.cancelWait();
 		clearTimeout(this.idleTimer);
 		this.bridgeRun.close(); // 还挂着的工具调用统统返回「已取消」
 		this.cleanup();
 		const full: AcpExit = { ...exit, aborted: this.aborted, idle: this.idleExit };
+		this.lastExit = full;
 		const sink = this.sink;
 		this.sink = undefined;
 		try {

@@ -76,8 +76,9 @@ if (argv[0] === "acp") {
 	const rl = createInterface({ input: process.stdin });
 	let seq = 0;
 	const sessions = new Map();
-	async function bashThroughBridge(sessionId) {
-		const server = sessions.get(sessionId)?.find(s => s.name === "pia" && s.type === "http");
+	async function discover(servers) {
+		const server = servers.find(s => s.name === "pia" && s.type === "http");
+		if (!server) return;
 		const url = server && new URL(server.url);
 		if (!url || url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.pathname.startsWith("/internal/tool-bridge/")) {
 			throw new Error("fake-agy: 缺少本机 Pi MCP 工具桥");
@@ -92,8 +93,19 @@ if (argv[0] === "acp") {
 		const init = await post(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agy-acp", version: "1" } });
 		if (!init?.result) throw new Error("fake-agy: MCP 握手失败");
 		await post(undefined, "notifications/initialized");
+		const list = await post(2, "tools/list", {});
+		if (!list?.result?.tools) throw new Error("fake-agy: MCP 目录读取失败");
+		return post;
+	}
+	async function loadBridge(sessionId, servers) {
+		// 模拟官方预载：本机桥不可达也能建会话，但绝不伪造 tools/list；是否放行由宿主判断。
+		if (servers) sessions.set(sessionId, await discover(servers).catch(() => undefined));
+	}
+	async function bashThroughBridge(sessionId) {
+		const post = sessions.get(sessionId);
+		if (!post) throw new Error("fake-agy: 缺少本机 Pi MCP 工具桥");
 		// 只由 Pi 工具桥执行；审批、拒绝和暂停都走原有宿主权限路径。
-		const result = await post(2, "tools/call", { name: "bash", arguments: approvalBash() });
+		const result = await post(3, "tools/call", { name: "bash", arguments: approvalBash() });
 		return `got:${textOfResult(result)}`;
 	}
 	const modelIds = process.env.FAKE_AGY_MODELS_FILE ? JSON.parse(readFileSync(process.env.FAKE_AGY_MODELS_FILE, "utf8")) : [];
@@ -121,13 +133,13 @@ if (argv[0] === "acp") {
 				return;
 			}
 			const sid = `fake-acp-${++seq}`;
-			sessions.set(sid, msg.params?.mcpServers ?? []);
+			await loadBridge(sid, msg.params?.mcpServers);
 			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions } });
 			return;
 		}
 		if (method === "session/load" || method === "session/resume") {
 			const sid = msg.params?.sessionId ?? `fake-acp-${++seq}`;
-			sessions.set(sid, msg.params?.mcpServers ?? sessions.get(sid) ?? []);
+			await loadBridge(sid, msg.params?.mcpServers);
 			out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions } });
 			return;
 		}

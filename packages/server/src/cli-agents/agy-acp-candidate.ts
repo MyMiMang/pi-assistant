@@ -53,6 +53,9 @@ export interface AgyAcpCandidateOptions {
 	baseEnv?: () => NodeJS.ProcessEnv;
 	/** 每轮结束即退役进程与桥凭据（同进程内旧请求没有轮次凭据的替代方案） */
 	retirePerTurn?: boolean;
+	requireMcpReadyBeforePrompt?: boolean;
+	mcpReadyGraceMs?: number;
+	mcpReadyRetries?: number;
 	extraEnv?: () => Record<string, string>;
 	/** 调用前闸门（按进程身份判定）；不给 = 只拦旧账号进程 */
 	toolGate?: (call: { toolUseId: string; name: string; args: unknown }, ctx: { pid: number | undefined; scope: string | null; key: string }) => { content: Array<{ type: "text"; text: string }>; isError?: boolean } | null;
@@ -149,6 +152,9 @@ export function createAgyAcpCandidate(o: AgyAcpCandidateOptions): AgyAcpCandidat
 			mode: "native",
 			allowOneShotWithoutContext: true,
 			freshInputMaxChars: o.freshInputMaxChars,
+			requireMcpReadyBeforePrompt: o.requireMcpReadyBeforePrompt,
+			mcpReadyGraceMs: o.mcpReadyGraceMs,
+			mcpReadyRetries: o.mcpReadyRetries,
 			name: o.name,
 			notFound: o.notFound,
 			errorStyle: { label: "反重力 ACP", loginCommand: "agy acp --login", loginHint: "请到 设置 › 模型与渠道 › Antigravity 里点「登录」", notLoggedIn: /authentication required|not authenticated|please (sign|log) ?in/i, authFailed: /invalid_grant|unauthenticated|401\b/i },

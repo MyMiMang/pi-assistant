@@ -448,6 +448,7 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 				l = await backend.launch({ contextWindow: model.contextWindow, protectFreshFallback: Boolean(protectedSend()), ctx: p.launchCtx, signal: options?.signal && intent?.piaModelSelection ? AbortSignal.any([options.signal, intent.piaModelSelection]) : options?.signal ?? intent?.piaModelSelection, key, model: payload.model, effort: payload.effort, serviceTier: payload.serviceTier, systemPrompt: payload.systemPrompt, resumeSessionId: payload.resumeSessionId, input: payload.input, freshInput: fresh, checkFramed: (input, frame, force) => { intent?.piaModelSelection?.throwIfAborted(); options?.signal?.throwIfAborted(); if (force || protectedSend() || protectProjection || tightenedFresh) check(input, frame); }, tools, oneShot, sandbox: options?.piaSandbox, composite: composite!, forget: (x) => finish(x as L) });
 			} catch (e) {
 				if (intent?.piaModelSelection?.aborted) return b.fail("aborted", "模型已切换，旧轮次已停止。");
+				if (options?.signal?.aborted) return b.fail("aborted", "已停止");
 				const msg = e instanceof Error ? e.message : String(e);
 				if (!recovery && plan.mode === "resume" && attempt === 0 && backend.isResumeFailure(msg)) {
 					if (key) store.delete(key, scope);

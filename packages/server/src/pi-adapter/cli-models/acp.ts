@@ -14,7 +14,7 @@
  * - 没有工具的请求（Pi 整理上下文时的总结等）：单次跑完就关进程，不进对照表。
  */
 import { isAbsolute, join } from "node:path";
-import { AcpProcess, type AcpExit, type AcpItem, type AcpProfile } from "../../cli-agents/acp-process.ts";
+import { AcpProcess, type AcpExit, type AcpItem, type AcpProfile, type HandshakeOutcome } from "../../cli-agents/acp-process.ts";
 import { toolBridge, type Tool, type ToolBridge } from "../../cli-agents/tool-bridge.ts";
 import { createCliChannel, type CliBackend, type CliLive, type LaunchRequest, type Step } from "./channel-core.ts";
 import { blocksToAcpPrompt, toolsPromptComposite } from "./convert.ts";
@@ -31,6 +31,10 @@ export interface AcpChannelConfig {
 	mode?: "brain" | "native";
 	allowOneShotWithoutContext?: boolean;
 	freshInputMaxChars?: number;
+	/** 仅显式开启的渠道在发首条 prompt 前等待本进程的 Pi 工具目录。 */
+	requireMcpReadyBeforePrompt?: boolean;
+	mcpReadyGraceMs?: number;
+	mcpReadyRetries?: number;
 	/** 安装版本 / 隔离策略变更时更新，避免沿用旧线程。 */
 	sessionPolicy?: string;
 	/** 数据目录下的子目录前缀，如 `opencode`：对照表 `<前缀>-sessions.json`、运行目录 `<前缀>-runs`、工作目录 `<前缀>-work` */
@@ -123,6 +127,7 @@ export function sameLaunchCtx(a: LaunchCtx, b: LaunchCtx): boolean {
 function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 	const label = cfg.profile.label;
 	const pool = new ProcessPool<AcpProcess>();
+	let disposeEpoch = 0;
 	// 进程 → 启动时的账号档案（不按“当前”账号判定，避免切号后误认）
 	const scopes = new Map<AcpProcess, LaunchCtx>();
 	const readCtx = (): LaunchCtx => ({ scope: deps.accountScope?.() ?? null, gen: deps.scopeGeneration?.() ?? 0 });
@@ -196,28 +201,48 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 				if (!deferFallback && req.resumeSessionId) checkFallback();
 			};
 			check();
-			let initialInput = oneShotNoContext ? actual : req.input;
+			const needsMcpGate = cfg.requireMcpReadyBeforePrompt === true && req.tools.length > 0;
+			const retries = cfg.mcpReadyRetries ?? 2;
+			const maxRetries = needsMcpGate && Number.isFinite(retries) ? Math.max(0, Math.floor(retries)) : 0;
+			const epoch = disposeEpoch;
 			// 账号档案在启动开始那一刻冻结：await 期间切号不得把新档案绑定到旧进程上
 			// 一次启动 = 一份不可变上下文（档案 + 单调世代）：环境、复用、最终校验、桥、退出结清都用它
 			const launchCtx = req.ctx ?? readCtx();
 			const launchScope = launchCtx.scope;
 			const scopeChanged = () => !sameCtx(readCtx(), launchCtx);
-			if (deps.retirePerTurn) {
-				// 每轮独立桥：不复用旧进程，且必须等旧 PID 真正退出（同一 Pi 会话仍按档案 session/load 续用）
-				const pending = dying.get(req.key ?? "");
-				if (pending) await pending;
-			}
-			let proc = deps.retirePerTurn ? undefined : await pool.take(req.key, req.composite, (p) => { const c = scopes.get(p); return !!c && sameCtx(c, launchCtx) && !!req.resumeSessionId && p.sessionId === req.resumeSessionId; });
+			const switched = `${label} 的账号在启动过程中已切换，本次启动已取消`;
+			const paused = "电脑操作已暂停，无法启动原生渠道";
+			const interrupted = (p?: AcpProcess) => {
+				if (req.signal?.aborted) return "已停止";
+				if ((p && suspended.has(p)) || scopeChanged()) return switched;
+				if (context?.isPaused()) return paused;
+				if (p?.wasAborted || epoch !== disposeEpoch) return "已停止";
+			};
+			// take 对不可复用的进程会先 shutdown 并等待 done，未拿到目录的旧桥不能借用。
+			let proc = deps.retirePerTurn ? undefined : await pool.take(req.key, req.composite, (p) => {
+				const c = scopes.get(p);
+				return !!c && sameCtx(c, launchCtx) && !!req.resumeSessionId && p.sessionId === req.resumeSessionId
+					&& (!needsMcpGate || p.mcpToolsListed);
+			});
 			if (proc && scopeChanged()) {
 				proc.shutdown();
 				throw new Error(`${label} 的账号在续用过程中已切换，本次启动已取消`);
 			}
-			try { check(); } catch (error) { proc?.abort(); throw error; }
-			if (!proc) {
+			if (proc) {
+				try { check(); } catch (error) { proc.abort(); throw error; }
+			}
+			const initialInput = proc ? req.input : actual;
+			for (let attempt = 1; !proc && attempt <= maxRetries + 1; attempt++) {
+				// 每次尝试都等上一进程及其桥退役，用原始会话 id 和冻结的档案重新申请启动票。
+				const pending = deps.retirePerTurn && dying.get(req.key ?? "");
+				if (pending) await pending;
+				check();
+				const stopped = needsMcpGate && interrupted();
+				if (stopped) throw new Error(stopped);
 				const dir = join(deps.dataDir, "cli-models");
-				// 本次启动的环境（含代理门禁结果）一次性取好；拒绝就抛错，不降级直连
-				const extra = (await deps.launchEnv?.({ ...req, scope: launchCtx.scope, generation: launchCtx.gen })) ?? null;
-				if (scopeChanged()) throw new Error(`${label} 的账号在启动过程中已切换，本次启动已取消`);
+				const extra = (await deps.launchEnv?.({ ...req, scope: launchScope, generation: launchCtx.gen })) ?? null;
+				const cancelled = needsMcpGate ? interrupted() : scopeChanged() ? switched : undefined;
+				if (cancelled) throw new Error(cancelled);
 				requireLaunchEnv(deps.envMode, extra, label);
 				const fresh = new AcpProcess({
 					profile: { ...cfg.profile, ...(native ? { mode: "native" as const } : {}), args: dir => [...(deps.commandArgs?.() ?? []), ...cfg.profile.args(dir)] },
@@ -236,6 +261,8 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					settleMs: deps.settleMs,
 					idleMs: deps.idleMs,
 					retireAfterTurn: deps.retirePerTurn,
+					requireMcpReadyBeforePrompt: needsMcpGate,
+					mcpReadyGraceMs: cfg.mcpReadyGraceMs,
 					baseEnv: extra ? (deps.envMode === "replace" ? extra : { ...deps.baseEnv, ...extra }) : deps.baseEnv,
 					extraEnv: deps.extraEnv?.(),
 					bridge: deps.bridge ?? toolBridge,
@@ -251,13 +278,13 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 					dying.set(k, done);
 				}
 				scopes.set(fresh, launchCtx);
+				pool.add(req.key, fresh, req.composite);
 				deps.processHooks?.started?.(info(fresh, req.key));
-				const started = fresh;
 				void fresh.done.then((exit) => {
 					// 先取启动时的档案，再出表：idle exit 也要带着启动档案上报
-					const doneCtx = scopes.get(started) ?? launchCtx;
-					scopes.delete(started);
-					reportExit(started, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted }, doneCtx);
+					const doneCtx = scopes.get(fresh) ?? launchCtx;
+					scopes.delete(fresh);
+					reportExit(fresh, req.key, { code: exit.code, signal: exit.signal, aborted: exit.aborted }, doneCtx);
 				});
 				if (context) {
 					const off = context.onPause(() => { context.cancelPending?.(); fresh.abort(); });
@@ -267,11 +294,40 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 						void fresh.done.then(offCleanup);
 					}
 					if (context.isPaused()) fresh.abort();
-					if (!req.resumeSessionId) initialInput = prepend(req.input);
 				}
-				pool.add(req.key, fresh, req.composite);
-				proc = fresh;
+				if (!needsMcpGate) { proc = fresh; break; }
+
+				// 此时还没有 live/sink，必须在等待握手期间单独接管取消。
+				const abort = () => fresh.abort();
+				req.signal?.addEventListener("abort", abort, { once: true });
+				let ready: HandshakeOutcome;
+				try {
+					if (req.signal?.aborted) abort();
+					ready = await fresh.waitHandshake();
+				} finally {
+					req.signal?.removeEventListener("abort", abort);
+				}
+				const reason = interrupted(fresh);
+				if (reason) {
+					if (reason === switched) fresh.shutdown();
+					else fresh.abort();
+					await fresh.done;
+					throw new Error(reason);
+				}
+				if (ready.ok) { proc = fresh; break; }
+
+				// 只有握手成功但没拿到目录才可重试。先撤销旧桥（含所有挂起调用），等进程彻底退出。
+				if (ready.mcpNotReady) fresh.bridgeRun.close();
+				if (!fresh.dead) fresh.shutdown();
+				await fresh.done;
+				const stop = interrupted(fresh);
+				if (stop) throw new Error(stop);
+				if (fresh.exitInfo?.spawnError) throw new Error(`无法启动 ${label}：${fresh.exitInfo.spawnError}`);
+				if (!ready.mcpNotReady) throw new Error(describeCliError(cfg.errorStyle, ready.message), { cause: ready.cause });
+				if (attempt <= maxRetries) fresh.mcpRetry(attempt + 1, maxRetries + 1);
+				else fresh.mcpFailed(attempt);
 			}
+			if (!proc) throw new Error(`${label} 未能在发送前挂载 Pi 内置工具桥（已重试 ${maxRetries} 次仍未收到工具目录），为避免丢失内置工具已中止本轮，请重新发送。`);
 			const queue = new EventQueue<Item | { type: "aborted" }>();
 			const l: AcpLive = { contextWindow: req.contextWindow, key: req.key, accountScope: launchScope ?? undefined, proc, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, keyOf: new Map(), responded: false, thinking: false, cleanEnd: false, cancelPending: context ? () => context.cancelPending?.() : undefined };
 			l.offs.push(
@@ -295,7 +351,7 @@ function acpBackend(cfg: AcpChannelConfig, deps: AcpDeps): AcpBackend {
 		resume: async (l, cont, ids, check) => resolveToolResults(l.keyOf, cont, ids, (key, result) => void l.proc.resolveTool(key, result), check),
 		abort: (l) => { l.cancelPending?.(); l.proc.abort(); },
 		release: (l, oneShot) => { if (!l.cleanEnd) l.cancelPending?.(); releaseProc(l.proc, l.cleanEnd, oneShot); },
-		dispose: () => pool.disposeAll(),
+		dispose: () => { disposeEpoch++; pool.disposeAll(); },
 		step(l, raw, b): Step[] {
 			const item = raw as Item;
 			const first: Step[] = l.responded || item.type === "exit" ? [] : [{ type: "responded" }];
