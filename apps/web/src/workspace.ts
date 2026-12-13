@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { create } from "zustand";
+import { resolveLayout } from "./layout";
+import { registerWorkspaceCoverCheck } from "./read-visibility";
 import { useStore } from "./store";
 import { WORKSPACE_LIMIT, WORKSPACE_START, emptyWorkspace, workspaceScope, workspaceStep, type WorkspaceAction, type WorkspaceState } from "./workspace-state";
 
@@ -74,4 +76,11 @@ export function syncWorkspaceScope() {
 // 清理早于下一次 React paint，含收起/放大时；迟到业务请求不能留住旧内容 DOM。
 useStore.subscribe((state, previous) => {
 	if (workspaceScope(state) !== workspaceScope(previous)) syncWorkspaceScope();
+});
+registerWorkspaceCoverCheck(() => {
+	const ws = useWorkspace.getState();
+	if (!ws.active || ws.collapsed) return false;
+	if (ws.expanded) return true;
+	const w = typeof window !== "undefined" ? window.innerWidth : 1280;
+	return !resolveLayout(w, useStore.getState().layout).previewDocked;
 });

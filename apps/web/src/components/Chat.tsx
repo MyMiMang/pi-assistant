@@ -30,7 +30,7 @@ import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { canFork, forkErrorMessage, forkFromMessage, newForkClientId } from "../fork-api";
 import { setComposerDraft, useComposerDrafts } from "../composerDrafts";
 import { locateAgentMessage, type LocateResult } from "../replies-api";
-import { ReplyBar, useComposerInset, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
+import { ReplyBar, HistorySendNotice, useComposerInset, useHistorySendFeedback, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
 export { Activity, activityOf, Thinking, group, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
 // 聊天里不再显示子代理指令卡：任务统一从 header 的「子代理」入口 → 任务概览 → 详情查看。
 export const BotPart = memo(function BotPart(props: { p: Part; live: boolean; busy?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
@@ -78,7 +78,12 @@ export default function Chat({ agentId }: { agentId: string }) {
 	}, []);
 	const locateMsg = useCallback((mid: string) => locateAgentMessage(cbRef.current.convId, mid), []);
 	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, locateMsg, openWindow, rKey, stick);
-	const returnLatest = useCallback(() => { latest(); void useStore.getState().returnToLatest(cbRef.current.agentId); }, [latest]);
+	const returnLatest = useCallback(async () => {
+		const ok = await useStore.getState().returnToLatest(cbRef.current.agentId);
+		if (ok) latest();
+		return ok;
+	}, [latest]);
+	const historySend = useHistorySendFeedback(!!st?.window?.hasNewer, rKey, returnLatest);
 	const [forkNotice, setForkNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 	// 「从这条消息另开新对话」：用 Pi 公开 fork 在服务端建分支对话；切到新对话并把正文放回输入框（不自动发）。
 	const onFork = useCallback(async (m: Message) => {
@@ -187,7 +192,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 					<AgentStatusLine agent={agent} conversation={convId ?? undefined} list={list} onJump={jump} />
 				</div>
 				<div className="pa-head-actions">
-					<ChatHistorySearch scope={{ agentId, conversationId: convId }} onJump={searchJump} onLatest={returnLatest} onCancel={clear} />
+					<ChatHistorySearch scope={{ agentId, conversationId: convId }} onJump={searchJump} onLatest={() => void returnLatest()} onCancel={clear} />
 					{agent.scope === "room" && agent.room_id && (
 						<button className="pa-chip" data-testid="back-to-room" onClick={() => void useStore.getState().selectRoom(agent.room_id!)} title="这是群专属助理，返回它所在的群">
 							<Users className="pa-ic" />
@@ -274,7 +279,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 										{st.loading ? "加载中…" : "加载较新消息"}
 									</button>
 								)}
-								<button className="pa-chip sm" onClick={returnLatest} data-testid="history-return-latest">
+								<button className="pa-chip sm" onClick={() => void returnLatest()} data-testid="history-return-latest">
 									回到最新
 								</button>
 							</div>
@@ -283,7 +288,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 				</div>
 			</div>
 			{replyCtx.menuEl}
-			{jumpState && !quote && <JumpHint s={jumpState.s} onRetry={retryJump} />}<JumpToLatest scroller={scroller} wrap={composerWrap} count={list.length} onLatest={st?.window ? returnLatest : undefined} />
+			{jumpState && !quote && <JumpHint s={jumpState.s} onRetry={retryJump} />}<JumpToLatest scroller={scroller} wrap={composerWrap} messages={list} scopeKey={rKey} extraCount={st?.window?.newCount ?? 0} onLatest={st?.window ? () => void returnLatest() : undefined} />
 			{forkNotice && (
 				<div className={cx("pa-fork-notice", forkNotice.kind === "error" && "error")} role="status" data-testid="fork-notice">
 					<span>{forkNotice.text}</span>
@@ -292,7 +297,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 					</button>
 				</div>
 			)}
-			<Composer onSend={() => { if (!st?.window?.hasNewer) latest(); }} ref={composer} agentId={agentId} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
+			<Composer onSend={() => { if (!st?.window?.hasNewer) latest(); }} onSentInHistory={historySend.markSent} historySend={historySend.state} onViewLatest={() => void historySend.viewLatest()} onDismissHistorySend={historySend.dismiss} ref={composer} agentId={agentId} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
 		</div>
 	);
 }
@@ -310,7 +315,7 @@ function ThreadSkeleton() {
 }
 
 // ------------------------------------------------------------------ 悬浮输入框：拖拽文件 / 粘贴图片
-function Composer({ onSend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
+function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
 	const [sendErr, setSendErr] = useState("");
 	// 草稿按「助理 + 对话」分桶（replyKey 复用回复草稿的键）：切对话 / fork 切换不丢字、不串对话
 	const draftKey = replyKey;
@@ -343,7 +348,9 @@ function Composer({ onSend, agentId, name, model, running, drag, ref, replyKey, 
 			return {
 				post: async () => {
 					const res = await api<Message>(`/api/agents/${agentId}/messages`, { method: "POST", json: body });
-					useStore.getState().reconcileAgentMessage(agentId, clientId, res);
+					const stNow = useStore.getState();
+					stNow.reconcileAgentMessage(agentId, clientId, res);
+					if (stNow.msgState[agentId]?.window?.hasNewer) onSentInHistory();
 				},
 				rollbackOptimistic: () => useStore.getState().removeOptimisticAgentMessage(agentId, clientId),
 			};
@@ -365,7 +372,8 @@ function Composer({ onSend, agentId, name, model, running, drag, ref, replyKey, 
 			<div className={cx("pa-composer @container", drag && "drag")}>
 				{drag && <div className="pointer-events-none pb-2 text-center text-sm text-accent">松开即可把文件发给 {name}</div>}
 				{quote && <ReplyBar reply={quote} quoteLabel={replyLabel} mentionLabel={null} onCancel={() => clearReplyDraft(replyKey)} onJump={onJump} jump={jumpState ? { s: jumpState.s, retry: onRetryJump } : null} />}
-				{sendErr && <div className="pb-2 text-xs text-red-600" data-testid="send-error">{sendErr}</div>}
+				{historySend && <HistorySendNotice state={historySend} onViewLatest={onViewLatest} onDismiss={onDismissHistorySend} />}
+				{sendErr && <div className="pb-2 text-xs text-red-600 dark:text-red-400" data-testid="send-error">{sendErr}</div>}
 				<AttachTray files={files} pending={pending} uploading={uploading} error={upErr} onRemove={(id) => setFiles((x) => x.filter((y) => y.fileId !== id))} onRemovePending={removePending} />
 				<textarea
 					ref={ta}
@@ -402,15 +410,14 @@ function Composer({ onSend, agentId, name, model, running, drag, ref, replyKey, 
 							});
 						}}
 					/>
-					{running && !text.trim() && !files.length ? (
-						<button className="pa-send" onClick={() => api(`/api/agents/${agentId}/abort?conversation=${useStore.getState().convs[agentId]?.current ?? ""}`, { method: "POST" })} aria-label={t("停止")} title={t("停止")}>
-							<Square size={13} fill="currentColor" />
-						</button>
-					) : (
-						<button className="pa-send" disabled={cannotSend} onClick={send} aria-label={t("发送")} title={keys.hint} aria-keyshortcuts={keys.keyshortcuts}>
-							<ArrowUp className="pa-ic" />
+					{running && (
+						<button type="button" className="pa-stop" onClick={() => void api(`/api/agents/${agentId}/abort?conversation=${useStore.getState().convs[agentId]?.current ?? ""}`, { method: "POST" }).catch(() => {})} aria-label={t("停止")} title={t("停止")} data-testid="chat-stop">
+							<Square size={12} fill="currentColor" />
 						</button>
 					)}
+					<button type="button" className="pa-send" disabled={cannotSend} onClick={send} aria-label={t("发送")} title={keys.hint} aria-keyshortcuts={keys.keyshortcuts}>
+						<ArrowUp className="pa-ic" />
+					</button>
 				</div>
 			</div>
 		</div>

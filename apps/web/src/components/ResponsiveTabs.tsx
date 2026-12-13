@@ -127,7 +127,7 @@ export function ResponsiveTabs({ tabs, value, onChange, className, testId, varia
 				)}
 			</div>
 			{open && overflow.length > 0 && (
-				<div ref={menu} role="menu" onKeyDown={onMenuKey} className="pa-pop absolute top-full right-3 z-30 mt-1 max-h-[50vh] overflow-y-auto rounded-xl border border-line bg-card p-1.5 shadow-lg [--pop-w:14rem]" data-testid={testId ? `${testId}-menu` : undefined}>
+				<div ref={menu} role="menu" onKeyDown={onMenuKey} className="pa-pop pa-pop-anchored absolute top-full right-3 z-30 mt-1 max-h-[50vh] overflow-y-auto rounded-xl border border-line bg-card p-1.5 shadow-lg [--pop-w:14rem]" data-testid={testId ? `${testId}-menu` : undefined}>
 					{overflow.map((i) => {
 						const [k, label] = tabs[i];
 						return (

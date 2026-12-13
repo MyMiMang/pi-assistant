@@ -9,7 +9,7 @@
 .pa-workspace-instance.scroll-content { overflow-y: auto; }
 .pa-workspace-instance.fixed-content { overflow: hidden; }
 .pa-workspace-instance > .pa-work-board { height: 100%; overflow-y: auto; }
-.pa-app > .pa-workspace[data-mode=expanded], .pa-app > .pa-workspace[data-mode=mobile] { position: fixed; z-index: 45; inset: 0; width: 100%; height: var(--pa-vvh); padding-bottom: env(safe-area-inset-bottom); border: 0; }
+.pa-app > .pa-workspace[data-mode=expanded], .pa-app > .pa-workspace[data-mode=mobile] { position: fixed; z-index: 45; inset: 0; top: var(--pa-peer-bar-h, 0px); width: 100%; height: calc(var(--pa-vvh) - var(--pa-peer-bar-h, 0px)); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); border: 0; }
 .pa-app.side-drawer:has(> .pa-workspace[data-mode=mobile]:not([hidden])) > .pa-drawer { visibility: hidden; }
 .pa-workspace-start { display: grid; gap: 12px; max-width: 620px; margin: clamp(32px, 15vh, 150px) auto 0; padding: 0 16px 24px; }
 .pa-workspace-shortcuts { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); }
@@ -21,5 +21,5 @@
 .pa-workspace-shortcuts small { color: var(--mut); }
 .pa-chat-agent-name { color: inherit; }
 body.pa-resizing .pa-workspace { pointer-events: none; }
-html.macos-tauri .pa-app > .pa-workspace { padding-top: calc(env(safe-area-inset-top) + var(--pa-titlebar-h)); }
+html.macos-tauri:not(.pa-peer-control) .pa-app > .pa-workspace { padding-top: calc(env(safe-area-inset-top) + var(--pa-titlebar-h)); }
 @media (max-width: 640px) { .pa-workspace-header { padding: 6px; } .pa-workspace-header [role=tab], .pa-workspace-header [data-measure] { max-width: 112px; } }

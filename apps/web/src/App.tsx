@@ -8,6 +8,7 @@ import { isStandalone, PairCodeForm } from "./components/PairPage";
 import Sidebar from "./components/Sidebar";
 import { Button } from "./components/ui";
 import { useStore } from "./store";
+import { isRoomLoading } from "./room-history";
 import { clampSide, resolveLayout, SIDE, useWindowWidth } from "./layout";
 import { Resizer } from "./components/Resizer";
 import { BRAND } from "@pi-assistant/shared";
@@ -137,7 +138,9 @@ function TargetApp() {
 		if (current && !st.room && !st.msgState[current]?.loading && !st.msgState[current]?.loaded) void st.selectAgent(current).catch(() => {});
 	}, [current]);
 	useEffect(() => {
-		if (room) void useStore.getState().selectRoom(room).catch(() => {});
+		const st = useStore.getState();
+		// 这里只补首屏 URL ?room= 的首次快照；侧栏等入口已触发/完成 selectRoom 不再重复请求。
+		if (room && !st.roomMsgs[room] && !isRoomLoading(room)) void st.selectRoom(room).catch(() => {});
 	}, [room]);
 	const tabs = useMemo(() => subagentTabs.filter((t) => room ? t.roomId === room : !t.roomId && t.agent_id === current && t.conversation_id === currentConv), [subagentTabs, room, current, currentConv]);
 

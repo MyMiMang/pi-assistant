@@ -18,7 +18,7 @@ import { useLocalAsrCatalog } from "../hooks/useLocalAsrCatalog";
 import { useDefaultVoicePrep } from "../hooks/useDefaultVoicePrep";
 import { formatBytes, installPercent, isIndeterminate, localAsrPick, memoryAdvice, tierLabel } from "../local-asr-intent";
 import type { LocalAsrModelView } from "../local-asr-api";
-import { Badge, Button, Help, Input, Select, cx } from "./ui";
+import { Badge, Button, Help, Input, Select, cx, useConfirm } from "./ui";
 import { DefaultVoicePrepPanel } from "./DefaultVoicePrep";
 
 function StatusBadge({ m }: { m: LocalAsrModelView }) {
@@ -42,6 +42,7 @@ export function LocalAsrModels() {
 	const [showDetails, setShowDetails] = useState(false);
 	const [showImport, setShowImport] = useState(false);
 	const [importDir, setImportDir] = useState("");
+	const [confirmDlg, askConfirm] = useConfirm();
 
 	const models = catalog.models;
 	// 下拉停在哪一项：已保存的（正在用的）→ 推荐 → 已安装 → 第一个；这次自己点过的保留，已保存的来源换了就跟过去。
@@ -118,7 +119,7 @@ export function LocalAsrModels() {
 
 			{models.length === 0 ? (
 				<div className="rounded-lg border border-dashed border-line p-3 text-xs text-mut" data-testid="local-asr-empty">
-					服务端没有返回可选的本地模型（不是前端写死了清单）。可先用下方 SenseVoice 导入，或稍后重试。
+					暂时没有可用的本地语音模型，请稍后重试。
 				</div>
 			) : (
 				<>
@@ -331,7 +332,21 @@ export function LocalAsrModels() {
 												<Button size="sm" variant="outline" disabled={!!busy} onClick={() => void update(selected)} data-testid="local-asr-update">
 													<RefreshCw size={12} /> 更新
 												</Button>
-												<Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void remove(selected)} data-testid="local-asr-remove">
+												<Button
+													size="sm"
+													variant="ghost"
+													disabled={!!busy}
+													onClick={async () => {
+														const ok = await askConfirm({
+															title: `删除本地语音模型「${selected.name}」？`,
+															body: "会删除本机已下载的模型权重文件；以后要用需要重新下载。",
+															ok: "删除",
+															danger: true,
+														});
+														if (ok) void remove(selected);
+													}}
+													data-testid="local-asr-remove"
+												>
 													<Trash2 size={12} /> 删除
 												</Button>
 											</div>
@@ -355,6 +370,7 @@ export function LocalAsrModels() {
 
 	return (
 		<div className="space-y-3">
+			{confirmDlg}
 			<DefaultVoicePrepPanel choice={chooser ? { models, runtime: catalog.runtime, value: selectedId, onChange: pick } : undefined} />
 			{card}
 		</div>

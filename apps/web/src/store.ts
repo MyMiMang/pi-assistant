@@ -4,7 +4,10 @@ import { bindAppearanceBridge, handleThemeEvent } from "./themes/live-preview";
 import { api, getTargetEpoch } from "./api";
 import { handleBrowserOpenedEvent } from "./browser-workspace";
 import { loadLayout, type LayoutPrefs, saveLayout } from "./layout";
+import { cancelScheduledRead, isTargetReadableInStore, scheduleTargetRead } from "./read-visibility";
+import { fetchRoomLatest, fetchRoomNewer, invalidateRoomRequests, ROOM_PAGE, runRoomSelect } from "./room-history";
 import { loadSelection, mergeMessages, patchMessageById, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
+export { ROOM_PAGE };
 import type { Agent, AgentFolder, Conversation, Device, Helper, Message, Room, SystemInfo } from "./types";
 const initAppearance = readStoredAppearance();
 const backgroundHelper = (r: Helper) => r.kind !== "heartbeat" && !r.parent_subagent_id; // tasks = 用户看得见的帮手（含旧后台任务、定时任务；巡检安静、下一层归上一层），信息面板执行记录和侧栏运行数用（决策 0027）
@@ -19,76 +22,27 @@ interface State {
 	current: string | null; subagent: string | null; subagentTabs: SubagentTab[];
 	openSubagent: (r: Omit<SubagentTab, "roomId">) => void;
 	closeSubagent: (id: string) => void;
-	/** 群聊 */
-	rooms: Room[];
-	/** 正在看的群（不为空时主区域显示群聊） */
-	room: string | null;
-	/** 群消息（按群） */
-	roomMsgs: Record<string, Message[]>;
-	/** 群聊历史窗口（引用跳远）：非空 = 当前群列表是围绕目标的连续窗口，不是实时末尾 */
-	roomWindow: Record<string, HistoryWindow | null>;
-	/** 群里点了成员头像：右侧面板显示这个助理 */
-	loadRooms: () => Promise<void>;
-	selectRoom: (id: string) => Promise<void>;
-	/** 引用跳远：用服务端有界上下文窗口替换当前列表（目标一定在窗口里，窗口内连续无洞；窗口外不预加载） */
+	rooms: Room[]; room: string | null; roomMsgs: Record<string, Message[]>; roomWindow: Record<string, HistoryWindow | null>;
+	loadRooms: () => Promise<void>; selectRoom: (id: string) => Promise<void>;
 	openHistoryWindow: (agentId: string, convId: string, r: { messages: Message[]; hasOlder: boolean | null; hasNewer: boolean | null }) => void;
-	/** 历史窗口内向前（更新方向）继续分页，直到实时末尾 */
-	loadNewerMessages: (agentId: string) => Promise<void>;
-	/** 从历史窗口回到最新：重新拉最近一页并清空窗口状态（不改数据、不删消息） */
-	returnToLatest: (agentId: string) => Promise<void>;
-	/** 群聊同上（复用同一窗口语义） */
+	loadNewerMessages: (agentId: string) => Promise<void>; returnToLatest: (agentId: string) => Promise<boolean>;
 	openRoomHistoryWindow: (roomId: string, r: { messages: Message[]; hasOlder: boolean | null; hasNewer: boolean | null }) => void;
-	loadNewerRoomMessages: (roomId: string) => Promise<void>;
-	returnRoomToLatest: (roomId: string) => Promise<void>;
-	/** 当前对话的消息（按助理） */
-	messages: Record<string, Message[]>;
-	/** 每个助理的对话列表与当前对话 */
-	convs: Record<string, { current: string; items: Conversation[] }>;
-	/** 每个助理的消息加载状态：loading / error / 已加载 / 对应对话 / 还有更早的 */
-	msgState: Record<string, MsgState>;
-	/** 账号隔离的选择存储 key（loadSystem 后确定；空 = 不持久化） */
-	selKey: string;
-	memoryVersion: number;
-	/** Hindsight 状态 / 同步队列变化 */
-	hindsightVersion: number;
-	/** 统一下载状态的实时更新（id → 最新状态，来自 downloads.changed 事件） */
+	loadNewerRoomMessages: (roomId: string) => Promise<void>; returnRoomToLatest: (roomId: string) => Promise<boolean>;
+	messages: Record<string, Message[]>; convs: Record<string, { current: string; items: Conversation[] }>; msgState: Record<string, MsgState>; selKey: string;
+	memoryVersion: number; hindsightVersion: number;
 	downloads: Record<string, import("./components/Downloads").DownloadInfo>;
-	hostVersion: number; actionsVersion: number;
-	channelsVersion: number; proactiveVersion: number;
-	inbox: boolean;
-	routinesVersion: number;
-	/** 长期任务看板版本：每次服务端 work.items 事件 +1，面板只按事件刷新，不轮询 */
-	workVersion: number;
-	subagentsVersion: number;
-	skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number; claudeEgressVersion: number; egressVersion: number; delegationsVersion: number;
-	tasks: Record<string, Helper[]>;
-	pendingDevices: Device[]; loginEvents: Record<string, any[]>;
-	drawer: boolean;
-	layout: LayoutPrefs;
-	setLayout: (p: Partial<LayoutPrefs>) => void;
-	/** 右侧信息面板当前页 */
-	settings: string | null;
-	/** 明暗：浅色 / 深色 / 跟随系统 */
-	theme: Theme;
-	/** 主题（见 themes/registry.ts） */
-	skin: string;
-	/** 强调色；空 = 主题默认 */
-	accent: string;
-	fileVersion: number;
-	set: (p: Partial<State>) => void;
-	loadSystem: (probe?: boolean) => Promise<void>;
-	loadAgents: () => Promise<void>;
-	selectAgent: (id: string) => Promise<void>;
-	loadTasks: (id: string) => Promise<void>;
+	hostVersion: number; actionsVersion: number; channelsVersion: number; proactiveVersion: number;
+	inbox: boolean; routinesVersion: number; workVersion: number;
+	subagentsVersion: number; skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number; claudeEgressVersion: number; egressVersion: number; delegationsVersion: number;
+	tasks: Record<string, Helper[]>; pendingDevices: Device[]; loginEvents: Record<string, any[]>;
+	drawer: boolean; layout: LayoutPrefs; setLayout: (p: Partial<LayoutPrefs>) => void;
+	settings: string | null; theme: Theme; skin: string; accent: string; fileVersion: number;
+	set: (p: Partial<State>) => void; loadSystem: (probe?: boolean) => Promise<void>; loadAgents: () => Promise<void>;
+	selectAgent: (id: string) => Promise<void>; loadTasks: (id: string) => Promise<void>;
 	loadConversations: (id: string) => Promise<{ current: string; items: Conversation[] }>;
-	/** 拉取某个对话的消息；req 用于并发保护（晚返回的旧请求不覆盖新目标）；replace=true 时直接替换（从历史窗口回到最新不合并） */
-	loadMessages: (agentId: string, convId: string, req?: Request, replace?: boolean) => Promise<void>;
-	/** 加载失败后重试当前目标 */
-	retryMessages: (agentId: string) => Promise<void>;
-	/** 向上翻页加载更早的消息（不截断服务端模型会话） */
-	loadMoreMessages: (agentId: string) => Promise<void>;
-	switchConversation: (agentId: string, convId: string) => Promise<void>;
-	newConversation: (agentId: string) => Promise<void>;
+	loadMessages: (agentId: string, convId: string, req?: Request, replace?: boolean) => Promise<boolean>;
+	retryMessages: (agentId: string) => Promise<void>; loadMoreMessages: (agentId: string) => Promise<void>;
+	switchConversation: (agentId: string, convId: string) => Promise<void>; newConversation: (agentId: string) => Promise<void>;
 	addOptimisticAgentMessage: (agentId: string, convId: string | null, msg: Message) => void;
 	reconcileAgentMessage: (agentId: string, clientId: string, real: Message) => void;
 	removeOptimisticAgentMessage: (agentId: string, clientId: string) => void;
@@ -114,10 +68,9 @@ export interface MsgState {
 const MSG_BASE: MsgState = { loading: false, error: null, loaded: false, conv: null, hasMore: false, window: null };
 /** 每页消息数：首屏只拉最近一批（越小首屏越快），向上滚动再按需加载更早。服务端上限 500。 */
 export const PAGE = 50;
-/** 群聊首屏 / 每次向上加载的条数（与单聊一致）。 */
-export const ROOM_PAGE = 50;
 /** 每个助理的最新请求代号：晚返回的旧请求不能覆盖新目标 */
 const reqGen: Record<string, number> = {};
+const convReqGen: Record<string, number> = {};
 const aborters: Record<string, AbortController | undefined> = {};
 interface Request {
 	gen: number;
@@ -143,13 +96,13 @@ function persistSelection(key: string, patch: { agentId?: string | null; conv?: 
 	const next: Selection = { agentId: patch.agentId !== undefined ? patch.agentId : cur.agentId, convs: patch.conv ? { ...cur.convs, [patch.conv.agentId]: patch.conv.convId } : cur.convs };
 	saveSelection(key, next);
 }
-const isVisible = () => document.visibilityState === "visible";
-let readTimer: number | undefined;
 const taskInflight = new Map<string, Promise<void>>();
 export function invalidateStoreRequests() {
-	clearTimeout(readTimer);
+	cancelScheduledRead();
 	taskInflight.clear();
+	invalidateRoomRequests();
 	for (const id of Object.keys(reqGen)) { aborters[id]?.abort(); delete aborters[id]; reqGen[id]++; }
+	for (const id of Object.keys(convReqGen)) convReqGen[id]++;
 }
 export const useStore = create<State>((set, get) => ({
 	conn: "connecting", system: null,
@@ -158,7 +111,7 @@ export const useStore = create<State>((set, get) => ({
 	openSubagent: (r) => set((s) => ({ subagent: r.id, subagentTabs: s.subagentTabs.some((t) => t.id === r.id) ? s.subagentTabs : [...s.subagentTabs, { id: r.id, task: r.task, agent_id: r.agent_id, conversation_id: r.conversation_id, roomId: s.room }], drawer: false })),
 	closeSubagent: (id) => set((s) => ({ subagentTabs: s.subagentTabs.filter((t) => t.id !== id), subagent: s.subagent === id ? null : s.subagent })),
 	rooms: [],
-	room: new URLSearchParams(location.search).get("room"),
+	room: new URLSearchParams(typeof location !== "undefined" ? location.search : "").get("room"),
 	roomMsgs: {}, roomWindow: {},
 	messages: {}, convs: {}, msgState: {}, selKey: "",
 	memoryVersion: 0, hindsightVersion: 0, downloads: {},
@@ -168,7 +121,7 @@ export const useStore = create<State>((set, get) => ({
 	cloudflareSteps: [], tunnelSteps: [], desktopVersion: 0,
 	drawer: false,
 	layout: loadLayout(),
-	settings: new URLSearchParams(location.search).get("settings"),
+	settings: new URLSearchParams(typeof location !== "undefined" ? location.search : "").get("settings"),
 	theme: initAppearance.theme,
 	skin: initAppearance.skin,
 	accent: initAppearance.accent,
@@ -203,24 +156,33 @@ export const useStore = create<State>((set, get) => ({
 		const rooms = await api<Room[]>("/api/rooms");
 		set({ rooms, room: get().room && !rooms.some((r) => r.id === get().room) ? null : get().room });
 	},
-	async selectRoom(id) {
-		set({ room: id, drawer: false, ...(get().room !== id ? { subagent: null } : {}) });
-		// 首屏只拉最近一批：群历史可能很长，一次性 200 条 + 大 meta 在手机网络上很慢。更早的消息由「更早的消息」按需加载。
-		const msgs = await api<Message[]>(`/api/rooms/${id}/messages?limit=${ROOM_PAGE}&compact=1`);
-		set((s) => ({ roomMsgs: { ...s.roomMsgs, [id]: s.roomWindow[id] ? msgs : mergeMessages(msgs, s.roomMsgs[id]) }, rooms: s.rooms.map((r) => (r.id === id ? { ...r, unread: 0 } : r)) }));
-		void api(`/api/rooms/${id}/read`, { method: "POST" }).catch(() => {});
+	selectRoom(id) {
+		return runRoomSelect(
+			id,
+			() => set((s) => ({ room: id, drawer: false, ...(s.room !== id ? { subagent: null } : {}) })),
+			(msgs) => {
+				const readable = isTargetReadableInStore(get(), { kind: "room", id }, false);
+				set((s) => ({
+					roomMsgs: { ...s.roomMsgs, [id]: s.roomWindow[id] ? msgs : mergeMessages(msgs, s.roomMsgs[id]) },
+					roomWindow: s.roomWindow[id] ? { ...s.roomWindow, [id]: null } : s.roomWindow,
+					rooms: readable ? s.rooms.map((r) => (r.id === id ? { ...r, unread: 0 } : r)) : s.rooms,
+				}));
+				if (readable) void api(`/api/rooms/${id}/read`, { method: "POST" }).catch(() => {});
+			},
+		);
 	},
 	async selectAgent(id) {
+		const epoch = getTargetEpoch();
 		set((s) => ({ current: id, drawer: false, room: null, ...(s.current !== id || s.room ? { subagent: null } : {}) }));
 		persistSelection(get().selKey, { agentId: id });
-		const req = newRequest(id);
+		let activeReq = newRequest(id);
 		const knownConv = get().convs[id]?.current ?? get().agents.find((a) => a.id === id)?.conversation_id ?? storedConversation(loadSelection(get().selKey), id);
 		const hasCached = (get().messages[id]?.length ?? 0) > 0 && get().msgState[id]?.conv === knownConv && !get().msgState[id]?.window;
 		set((s) => ({ msgState: { ...s.msgState, [id]: { ...MSG_BASE, ...(s.msgState[id] ?? {}), loading: true, error: null, loaded: hasCached } } }));
-		const messages = knownConv ? get().loadMessages(id, knownConv, req) : null;
+		const messages = knownConv ? get().loadMessages(id, knownConv, activeReq) : null;
 		try {
 			const c = await get().loadConversations(id);
-			if (reqGen[id] !== req.gen) return; // 期间又切走了：丢弃这次结果
+			if (reqGen[id] !== activeReq.gen || epoch !== getTargetEpoch()) return; // 期间又切走了：丢弃这次结果
 			// 服务端 current 是权威；只有它不在列表里才退回本地记录（仍须属于这个助理）
 			const stored = storedConversation(loadSelection(get().selKey), id);
 			const target = c.items.some((x) => x.id === c.current) ? c.current : stored && c.items.some((x) => x.id === stored) ? stored : c.current;
@@ -228,27 +190,37 @@ export const useStore = create<State>((set, get) => ({
 				set((s) => ({ convs: { ...s.convs, [id]: { ...c, current: target } } }));
 				void api(`/api/agents/${id}/conversations/${target}/select`, { method: "POST" }).catch(() => {});
 			}
-			if (target && target !== knownConv) await get().loadMessages(id, target, knownConv ? newRequest(id) : req);
-			else await messages;
+			if (target && target !== knownConv) {
+				if (knownConv) activeReq = newRequest(id);
+				await get().loadMessages(id, target, activeReq);
+			} else await messages;
 		} catch (e) {
-			if (reqGen[id] !== req.gen) return;
+			if (reqGen[id] !== activeReq.gen || epoch !== getTargetEpoch()) return;
 			set((s) => ({ msgState: { ...s.msgState, [id]: { ...MSG_BASE, ...(s.msgState[id] ?? {}), loading: false, error: errText(e), loaded: s.msgState[id]?.loaded ?? false } } }));
 		}
+		if (reqGen[id] !== activeReq.gen || epoch !== getTargetEpoch()) return;
 		void get().loadTasks(id).catch(() => {});
-		void api(`/api/agents/${id}/read`, { method: "POST" }).catch(() => {});
+		if (isTargetReadableInStore(get(), { kind: "agent", id })) {
+			set((s) => ({ agents: s.agents.map((a) => (a.id === id ? { ...a, unread: 0 } : a)) }));
+			void api(`/api/agents/${id}/read`, { method: "POST" }).catch(() => {});
+		}
 	},
 	async loadConversations(id) {
+		const epoch = getTargetEpoch();
+		const gen = (convReqGen[id] = (convReqGen[id] ?? 0) + 1);
 		const c = await api<{ current: string; items: Conversation[] }>(`/api/agents/${id}/conversations`);
+		if (epoch !== getTargetEpoch() || convReqGen[id] !== gen) return get().convs[id] ?? c;
 		set((s) => ({ convs: { ...s.convs, [id]: c } }));
 		return c;
 	},
 	async loadMessages(agentId, convId, req, replace) {
 		const r = req ?? newRequest(agentId);
 		const cached = !replace && get().msgState[agentId]?.conv === convId && !get().msgState[agentId]?.window && !!get().messages[agentId]?.length;
-		set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: true, error: null, loaded: cached } } }));
+		const keepLoaded = replace ? (get().msgState[agentId]?.loaded ?? false) : cached;
+		set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: true, error: null, loaded: keepLoaded } } }));
 		try {
 			const msgs = await api<Message[]>(`/api/agents/${agentId}/messages?limit=${PAGE}&conversation=${convId}&compact=1`, { signal: r.signal });
-			if (reqGen[agentId] !== r.gen) return; // 晚返回的旧请求不覆盖新目标
+			if (reqGen[agentId] !== r.gen) return false; // 晚返回的旧请求不覆盖新目标
 			set((s) => {
 				// 同一对话：并进本地还没落库的乐观 / 流式消息；换了对话 / 从历史窗口回到最新（replace）：直接替换，不混
 				const prev = s.msgState[agentId];
@@ -256,9 +228,11 @@ export const useStore = create<State>((set, get) => ({
 				const list = sameConv ? mergeMessages(msgs, s.messages[agentId]) : msgs;
 				return { messages: { ...s.messages, [agentId]: list }, msgState: { ...s.msgState, [agentId]: { loading: false, error: null, loaded: true, conv: convId, hasMore: msgs.length >= PAGE, window: null } } };
 			});
+			return true;
 		} catch (e) {
-			if (reqGen[agentId] !== r.gen) return;
-			set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: false, error: errText(e), loaded: cached } } }));
+			if (reqGen[agentId] !== r.gen) return false;
+			set((s) => ({ msgState: { ...s.msgState, [agentId]: { ...MSG_BASE, ...(s.msgState[agentId] ?? {}), loading: false, error: errText(e), loaded: keepLoaded } } }));
+			return false;
 		}
 	},
 	async retryMessages(agentId) {
@@ -319,9 +293,9 @@ export const useStore = create<State>((set, get) => ({
 	},
 	async returnToLatest(agentId) {
 		const conv = get().convs[agentId]?.current ?? get().msgState[agentId]?.conv;
-		if (!conv) return;
+		if (!conv) return false;
 		// replace=true：不把窗口里的消息和最近一页合并（否则会跨 gap 拼出中段不可达的列表）
-		await get().loadMessages(agentId, conv, undefined, true);
+		return get().loadMessages(agentId, conv, undefined, true);
 	},
 	openRoomHistoryWindow(roomId, r) {
 		// 旧服务端（bounds 未实现）→ 退回旧的「并进群列表」行为，不进窗口模式。
@@ -339,7 +313,8 @@ export const useStore = create<State>((set, get) => ({
 		const newest = list[list.length - 1];
 		if (!w || !w.hasNewer || !newest?.seq) return;
 		try {
-			const newer = await api<Message[]>(`/api/rooms/${roomId}/messages?after=${newest.seq}&limit=${ROOM_PAGE}&compact=1`);
+			const newer = await fetchRoomNewer(roomId, newest.seq);
+			if (!newer) return;
 			set((s) => ({
 				roomMsgs: { ...s.roomMsgs, [roomId]: mergeMessages(newer, s.roomMsgs[roomId] ?? []) },
 				roomWindow: { ...s.roomWindow, [roomId]: { ...(s.roomWindow[roomId] ?? { newCount: 0 }), hasNewer: newer.length >= ROOM_PAGE } },
@@ -350,10 +325,12 @@ export const useStore = create<State>((set, get) => ({
 	},
 	async returnRoomToLatest(roomId) {
 		try {
-			const msgs = await api<Message[]>(`/api/rooms/${roomId}/messages?limit=${ROOM_PAGE}&compact=1`);
+			const msgs = await fetchRoomLatest(roomId);
+			if (!msgs) return false;
 			set((s) => ({ roomMsgs: { ...s.roomMsgs, [roomId]: msgs }, roomWindow: { ...s.roomWindow, [roomId]: null } }));
+			return true;
 		} catch {
-			/* 保留窗口与按钮，用户可再点重试 */
+			return false;
 		}
 	},
 	async switchConversation(agentId, convId) {
@@ -407,10 +384,18 @@ export const useStore = create<State>((set, get) => ({
 			return { messages: { ...s.messages, [id]: reconcileMessage(list, clientId, real) } };
 		});
 	},
-	removeOptimisticAgentMessage: (id, clientId) => set((s) => ({ messages: { ...s.messages, [id]: (s.messages[id] ?? []).filter((m) => !(m.meta?.optimistic && m.clientId === clientId)) } })),
+	removeOptimisticAgentMessage: (id, clientId) => set((s) => {
+		const list = s.messages[id];
+		if (!list?.some((m) => m.meta?.optimistic && m.clientId === clientId)) return {};
+		return { messages: { ...s.messages, [id]: list.filter((m) => !(m.meta?.optimistic && m.clientId === clientId)) } };
+	}),
 	addOptimisticRoomMessage: (id, msg) => set((s) => s.roomWindow[id]?.hasNewer ? {} : { roomMsgs: { ...s.roomMsgs, [id]: reconcileMessage(s.roomMsgs[id] ?? [], msg.clientId, msg) } }),
 	reconcileRoomMessage: (id, clientId, real) => set((s) => s.roomWindow[id]?.hasNewer ? {} : { roomMsgs: { ...s.roomMsgs, [id]: reconcileMessage(s.roomMsgs[id] ?? [], clientId, real) } }),
-	removeOptimisticRoomMessage: (id, clientId) => set((s) => ({ roomMsgs: { ...s.roomMsgs, [id]: (s.roomMsgs[id] ?? []).filter((m) => !(m.meta?.optimistic && m.clientId === clientId)) } })),
+	removeOptimisticRoomMessage: (id, clientId) => set((s) => {
+		const list = s.roomMsgs[id];
+		if (!list?.some((m) => m.meta?.optimistic && m.clientId === clientId)) return {};
+		return { roomMsgs: { ...s.roomMsgs, [id]: list.filter((m) => !(m.meta?.optimistic && m.clientId === clientId)) } };
+	}),
 	handle(e) {
 		const s = get();
 		const patchMsgs = (agentId: string, fn: (l: Message[]) => Message[]) => {
@@ -443,33 +428,29 @@ export const useStore = create<State>((set, get) => ({
 						if (w?.hasNewer) set((s) => ({ roomWindow: { ...s.roomWindow, [rid]: { ...w, newCount: w.newCount + 1 } } }));
 						else patchRooms((l) => reconcileMessage(l, m.clientId, m), rid);
 					}
-					const viewing = get().room === rid && isVisible();
+					const viewing = isTargetReadableInStore(get(), { kind: "room", id: rid });
 					set({ rooms: get().rooms.map((r) => (r.id === rid ? { ...r, unread: viewing ? 0 : r.unread + (m.role === "assistant" || m.role === "card" ? 1 : 0), last: (m.role === "user" || m.role === "assistant") && m.content ? { content: m.content, role: m.role, agent_id: m.agent_id, created_at: m.created_at } : r.last, updated_at: m.created_at } : r)) });
-					if (viewing) {
-						clearTimeout(readTimer);
-						readTimer = window.setTimeout(() => api(`/api/rooms/${rid}/read`, { method: "POST" }).catch(() => {}), 400);
-					}
+					if (viewing) scheduleTargetRead({ kind: "room", id: rid }, get);
 					break;
 				}
 				if (m.task_id) break;
 				const cur = get().convs[m.agent_id]?.current;
-				if (!cur || !m.conversation_id || m.conversation_id === cur) {
+				const sameConv = !cur || !m.conversation_id || m.conversation_id === cur;
+				if (sameConv) {
 					// 历史窗口且窗口外还有更新的消息：不跨 gap 追加（会让中段历史不可达），只计数提示
 					const w = get().msgState[m.agent_id]?.window;
 					if (w?.hasNewer) set((s) => ({ msgState: { ...s.msgState, [m.agent_id]: { ...(s.msgState[m.agent_id] ?? MSG_BASE), window: { ...w, newCount: w.newCount + 1 } } } }));
 					else patchMsgs(m.agent_id, (l) => reconcileMessage(l, m.clientId, m));
 				}
+				const viewing = sameConv && isTargetReadableInStore(get(), { kind: "agent", id: m.agent_id });
 				set({
 					agents: get().agents.map((a) =>
 						a.id === m.agent_id
-							? { ...a, last: m.role === "user" || m.role === "assistant" ? { content: m.content, role: m.role, created_at: m.created_at } : a.last, unread: a.unread + (m.role === "assistant" || m.role === "card" ? 1 : 0) }
+							? { ...a, last: m.role === "user" || m.role === "assistant" ? { content: m.content, role: m.role, created_at: m.created_at } : a.last, unread: viewing ? 0 : a.unread + (m.role === "assistant" || m.role === "card" ? 1 : 0) }
 							: a,
 					),
 				});
-				if (m.agent_id === get().current && isVisible()) {
-					clearTimeout(readTimer);
-					readTimer = window.setTimeout(() => api(`/api/agents/${m.agent_id}/read`, { method: "POST" }).catch(() => {}), 400);
-				}
+				if (viewing) scheduleTargetRead({ kind: "agent", id: m.agent_id }, get);
 				break;
 			}
 			case "message.delta":

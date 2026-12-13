@@ -8,15 +8,34 @@ import { taskStatus } from "./Tasks";
 import { useStore } from "../store";
 import { cx } from "./ui";
 
+type RequestResult = { ok?: boolean; error?: string; message?: string } | null | undefined;
+function formatRequestReject(res: RequestResult): string {
+	if (!res) return "操作未生效，请刷新后重试。";
+	if (res.error === "already_resolved") return "这条请求已经处理过了，无需重复操作。";
+	if (res.error === "not_found") return "这条请求已过期或不存在，请刷新查看最新状态。";
+	const detail = (typeof res.message === "string" && res.message) || (typeof res.error === "string" && res.error) || "";
+	return detail ? `操作未生效：${detail}` : "操作未生效，请稍后重试。";
+}
+function formatRequestError(e: unknown): string {
+	const msg = e instanceof Error ? e.message : String(e ?? "");
+	return msg ? `提交失败：${msg}` : "提交失败，请检查网络后重试。";
+}
+
 /** 结果卡片：审批 / 选项提问 / 后台任务（样式来自主题的 .pa-card 系列） */
 export function ApprovalCard({ m }: { m: Message }) {
 	const meta = m.meta;
 	const [busy, setBusy] = useState(false);
+	const [err, setErr] = useState("");
 	const pending = meta.status === "pending";
 	const decide = async (approved: boolean, scope?: "task") => {
+		if (!pending || busy) return;
 		setBusy(true);
+		setErr("");
 		try {
-			await api(`/api/requests/${meta.requestId}`, { method: "POST", json: { approved, scope } });
+			const res = await api<RequestResult>(`/api/requests/${meta.requestId}`, { method: "POST", json: { approved, scope } });
+			if (res && res.ok === false) setErr(formatRequestReject(res));
+		} catch (e) {
+			setErr(formatRequestError(e));
 		} finally {
 			setBusy(false);
 		}
@@ -39,21 +58,26 @@ export function ApprovalCard({ m }: { m: Message }) {
 			{meta.taskId && <div className="mt-2 text-xs text-mut2">来自后台任务</div>}
 			{pending ? (
 				<div className="pa-actions">
-					<button className="pa-btn ghost" disabled={busy} onClick={() => decide(false)}>
+					<button className="pa-btn ghost" disabled={busy} onClick={() => void decide(false)}>
 						{t("拒绝")}
 					</button>
 					{!!meta.allowTask && (
-						<button className="pa-btn ghost" disabled={busy} onClick={() => decide(true, "task")} title="这次任务里同类操作不再逐个询问">
+						<button className="pa-btn ghost" disabled={busy} onClick={() => void decide(true, "task")} title="这次任务里同类操作不再逐个询问">
 							{t("本任务内都允许")}
 						</button>
 					)}
-					<button className="pa-btn primary" disabled={busy} onClick={() => decide(true)}>
+					<button className="pa-btn primary" disabled={busy} onClick={() => void decide(true)}>
 						{t("批准")}
 					</button>
 				</div>
 			) : (
 				<div className="mt-3">
 					{meta.status === "approved" ? <span className="pa-res ok">✓ {meta.scope === "task" ? t("已批准（本任务内都允许）") : t("已批准")}</span> : meta.status === "rejected" ? <span className="pa-res no">{t("已拒绝")}</span> : <span className="pa-res no">{t("已过期")}</span>}
+				</div>
+			)}
+			{pending && err && (
+				<div className="mt-2 text-xs text-red-600 dark:text-red-400" role="alert" data-testid="approval-card-error">
+					{err}
 				</div>
 			)}
 		</div>
@@ -63,11 +87,25 @@ export function ApprovalCard({ m }: { m: Message }) {
 export function QuestionCard({ m }: { m: Message }) {
 	const meta = m.meta;
 	const [text, setText] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [err, setErr] = useState("");
 	const pending = meta.status === "pending";
-	const answer = (a: string) => api(`/api/requests/${meta.requestId}`, { method: "POST", json: { answer: a } });
+	const answer = async (a: string) => {
+		if (!pending || busy) return;
+		setBusy(true);
+		setErr("");
+		try {
+			const res = await api<RequestResult>(`/api/requests/${meta.requestId}`, { method: "POST", json: { answer: a } });
+			if (res && res.ok === false) setErr(formatRequestReject(res));
+		} catch (e) {
+			setErr(formatRequestError(e));
+		} finally {
+			setBusy(false);
+		}
+	};
 	const options = (meta.options as string[]) ?? [];
 	return (
-		<div className="pa-card pa-question w-full max-w-[560px]">
+		<div className="pa-card pa-question w-full max-w-[560px]" data-testid="question-card">
 			<div className="pa-card-top">
 				<Sparkles className="pa-ic accent" />
 				<b className="whitespace-pre-line">{meta.question}</b>
@@ -75,19 +113,24 @@ export function QuestionCard({ m }: { m: Message }) {
 			</div>
 			<div className="pa-opts">
 				{options.map((o, i) => (
-					<button key={o} disabled={!pending && meta.answer !== o} onClick={() => pending && answer(o)} className={cx("pa-opt", meta.answer === o && "picked", !pending && meta.answer !== o && "opacity-50")}>
+					<button key={o} disabled={busy || (!pending && meta.answer !== o)} onClick={() => pending && void answer(o)} className={cx("pa-opt", meta.answer === o && "picked", !pending && meta.answer !== o && "opacity-50")}>
 						<span className="pa-opt-label">{o}</span>
 						{pending && i === 0 && meta.recommended === o && <small>推荐</small>}
 					</button>
 				))}
 			</div>
 			{pending && meta.allowFreeText && (
-				<form className="mt-3 flex gap-2" onSubmit={(e) => (e.preventDefault(), text.trim() && answer(text.trim()))}>
-					<input className="pa-input" placeholder="或者直接输入回答…" value={text} onChange={(e) => setText(e.target.value)} />
-					<button className="pa-btn primary" type="submit">
+				<form className="mt-3 flex gap-2" onSubmit={(e) => (e.preventDefault(), text.trim() && void answer(text.trim()))}>
+					<input className="pa-input" disabled={busy} placeholder="或者直接输入回答…" value={text} onChange={(e) => setText(e.target.value)} />
+					<button className="pa-btn primary" type="submit" disabled={busy || !text.trim()}>
 						{t("发送")}
 					</button>
 				</form>
+			)}
+			{pending && err && (
+				<div className="mt-2 text-xs text-red-600 dark:text-red-400" role="alert" data-testid="question-card-error">
+					{err}
+				</div>
 			)}
 			{!pending && meta.answer && !options.includes(meta.answer) && <div className="mt-2 text-sm text-mut">你的回答：{meta.answer}</div>}
 		</div>

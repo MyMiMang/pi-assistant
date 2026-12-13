@@ -117,7 +117,7 @@ export function ConversationMenu({ agentId }: { agentId: string }) {
 												<span className="block truncate text-xs text-mut">{c.last ? c.last.slice(0, 40) : "还没有消息"} · {fmtTime(c.updated_at)}</span>
 											</span>
 											<button
-												className="pa-icon-btn ghost !h-7 !w-7 opacity-0 group-hover:opacity-100"
+												className="pa-icon-btn ghost !h-7 !w-7 pa-hover-action"
 												aria-label="重命名"
 												onClick={(e) => {
 													e.stopPropagation();
@@ -129,7 +129,7 @@ export function ConversationMenu({ agentId }: { agentId: string }) {
 												<Pencil size={13} />
 											</button>
 											<button
-												className="pa-icon-btn ghost !h-7 !w-7 opacity-0 group-hover:opacity-100"
+												className="pa-icon-btn ghost !h-7 !w-7 pa-hover-action"
 												aria-label="删除对话"
 												disabled={busy === `del:${c.id}`}
 												onClick={(e) => {

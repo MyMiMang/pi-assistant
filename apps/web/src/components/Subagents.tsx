@@ -196,7 +196,8 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 						<span className="min-w-0 flex-1 truncate text-xs text-mut2">{queued ? "帮手排队中，说「停」可取消" : running ? "帮手正在工作" : "继续这个帮手会话"} · {keys.hint}</span>
 						{d && <ThinkingButton testid="subagent-thinking" levels={levels} current={d.subagent.thinking ?? null} effective={d.subagent.resolvedThinking ?? null} modelName={d.subagent.model_id} followLabel="跟随助理默认" onPick={(v) => void setThinking(v)} title={clampNote} placement="up" loading={dm.loading} error={dm.error} onRetry={dm.reload} fast={fast} text={d.subagent.thinking ? undefined : `跟随·${THINKING_LABEL[d.subagent.resolvedThinking ?? ""] ?? d.subagent.resolvedThinking ?? "—"}`} />}
 					</div>
-					{stoppable && !text.trim() ? <button className="pa-send" onClick={() => void action("stop")} aria-label="停止帮手"><Square size={13} fill="currentColor" /></button> : <button className="pa-send" disabled={sending || !text.trim()} onClick={() => void send()} aria-label="发送给帮手" title={keys.hint} aria-keyshortcuts={keys.keyshortcuts}><ArrowUp className="pa-ic" /></button>}
+					{stoppable && <button type="button" className="pa-stop" onClick={() => void action("stop")} aria-label="停止帮手" title="停止帮手"><Square size={12} fill="currentColor" /></button>}
+					<button type="button" className="pa-send" disabled={sending || !text.trim()} onClick={() => void send()} aria-label="发送给帮手" title={keys.hint} aria-keyshortcuts={keys.keyshortcuts}><ArrowUp className="pa-ic" /></button>
 				</div>
 				</div>
 				<div className="pa-foot-note">{agent?.name ?? "主会话"} 会收到帮手的完成回报 · {keys.hint}</div>

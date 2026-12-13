@@ -249,7 +249,29 @@ function RemoteTab() {
 								</Button>
 							)}
 							{(system.local || d.id === system.deviceId) && (
-								<Button variant="ghost" size="icon" onClick={async () => (await api(`/api/devices/${d.id}`, { method: "DELETE" }), loadDevices())} aria-label="移除设备">
+								<Button
+									variant="ghost"
+									size="icon"
+									onClick={async () => {
+										const self = d.id === system.deviceId;
+										const ok = await askConfirm({
+											title: `移除设备「${d.name}」？`,
+											body: self ? "这台设备会立刻退出登录，之后需要重新配对才能访问。" : "这台设备会立刻失去访问权限，如需再使用要重新配对。",
+											ok: "移除",
+											danger: true,
+										});
+										if (!ok) return;
+										setOwnerErr("");
+										try {
+											await api(`/api/devices/${d.id}`, { method: "DELETE" });
+											await loadDevices();
+										} catch (e) {
+											setOwnerErr(e instanceof Error ? e.message : String(e));
+										}
+									}}
+									aria-label="移除设备"
+									data-testid={`device-remove-${d.id}`}
+								>
 									<Trash2 size={15} />
 								</Button>
 							)}

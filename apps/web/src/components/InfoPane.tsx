@@ -99,14 +99,29 @@ function InfoPane({ agentId, request }: { agentId: string; request: { tab: Detai
 const EMPTY_HELPERS: Helper[] = [];
 
 /** 概览：先看真实执行统计，再看三行配置摘要（大脑 / 操作你的电脑 / 任务），点哪行去哪个分类；不在这里再放一套编辑器。 */
-function Overview({ agentId, go }: { agentId: string; go: (tab: DetailTab) => void }) {
+export function Overview({ agentId, go }: { agentId: string; go: (tab: DetailTab) => void }) {
 	const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
+	const hasAgent = !!agent;
 	const list = useStore((s) => s.tasks[agentId] ?? EMPTY_HELPERS);
 	const routinesVersion = useStore((s) => s.routinesVersion);
-	if (!agent) return null;
 	const fx = useFx();
 	const catalog = useConfiguredModels();
 	const host = useHostControl();
+	const [routines, setRoutines] = useState<number | null>(null);
+	const [u, setU] = useState<{ calls: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; unknownCalls: number }>({ calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unknownCalls: 0 });
+	useEffect(() => {
+		if (!hasAgent) return;
+		let off = false;
+		api<unknown[]>(`/api/agents/${agentId}/routines`).then((r) => !off && setRoutines(r.length)).catch(() => !off && setRoutines(null));
+		return () => { off = true; };
+	}, [hasAgent, agentId, routinesVersion]);
+	useEffect(() => {
+		if (!hasAgent) return;
+		let off = false;
+		api<{ totals: typeof u }>(`/api/usage/summary?range=all&agent=${encodeURIComponent(agentId)}`).then((r) => !off && setU(r.totals)).catch(() => {});
+		return () => { off = true; };
+	}, [hasAgent, agentId]);
+	if (!agent) return null;
 	const model = catalog.models.find((m) => m.provider === agent.model?.provider && m.id === agent.model?.id);
 	const effective = agent.thinking ? THINKING_LABEL[agent.thinking] ?? agent.thinking : "待确认";
 	const thinking = !model
@@ -124,14 +139,6 @@ function Overview({ agentId, go }: { agentId: string; go: (tab: DetailTab) => vo
 				: host.d.status.paused ? "已暂停" : TIER_INFO[tier].label;
 	const done = list.filter((x) => x.status === "done").length;
 	const running = list.filter((x) => x.status === "running").length;
-	const [routines, setRoutines] = useState<number | null>(null);
-	useEffect(() => {
-		api<unknown[]>(`/api/agents/${agentId}/routines`).then((r) => setRoutines(r.length)).catch(() => setRoutines(null));
-	}, [agentId, routinesVersion]);
-	const [u, setU] = useState<{ calls: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; unknownCalls: number }>({ calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unknownCalls: 0 });
-	useEffect(() => {
-		api<{ totals: typeof u }>(`/api/usage/summary?range=all&agent=${encodeURIComponent(agentId)}`).then((r) => setU(r.totals)).catch(() => {});
-	}, [agentId]);
 	const brain = [model?.name ?? agent.model?.id ?? "未选择模型", thinking, model?.providerName].filter(Boolean).join(" · ");
 	const taskText = [`${running} 个运行中`, `共 ${list.length} 个`, routines != null ? `${routines} 个定时` : null].filter(Boolean).join(" · ");
 	return (

@@ -324,6 +324,9 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `upload.ts` | 单聊/群聊共用 32MB 顺序分块、已确认字节进度与失败/取消清理 |
 | `recall-api.ts` | 撤回的前端适配：canRecall、recallActions（气泡按钮 / 右键菜单共用） |
 | `store.ts` | 全局状态（zustand） |
+| `model-save-queue.ts` | 助理模型/思考强度/Fast 的目标代次隔离串行保存队列（切电脑丢弃旧目标排队写入） |
+| `read-visibility.ts` | 区分「当前选中」与「实际可阅读会话」的六态已读判定与延迟 `/read` 调度 |
+| `room-history.ts` | 群聊切群单飞去重、`roomWindow` 清理与带 `AbortController`/代次保护的向前/向后分页 |
 | `types.ts` | 前端类型 |
 | `i18n.ts` | 极简多语言 |
 | `latest-write.ts` | 「最后一次为准」写入守卫（必须复用） |

@@ -142,6 +142,39 @@ export function JumpHint({ s, onRetry }: { s: "loading" | "notfound" | "error"; 
 	);
 }
 
+/** 历史窗口（hasNewer）中发消息成功后的就地反馈状态管理（单聊 / 群聊共用）。 */
+export function useHistorySendFeedback(inHistoryWindow: boolean, scopeKey: string, returnLatest: () => Promise<boolean>) {
+	const [state, setState] = useState<null | "sent" | "loading" | "error">(null);
+	useEffect(() => {
+		if (!inHistoryWindow) setState(null);
+	}, [inHistoryWindow, scopeKey]);
+	const viewLatest = useCallback(async () => {
+		setState("loading");
+		const ok = await returnLatest();
+		if (ok) setState(null);
+		else setState("error");
+	}, [returnLatest]);
+	return {
+		state: inHistoryWindow ? state : null,
+		markSent: useCallback(() => setState("sent"), []),
+		dismiss: useCallback(() => setState(null), []),
+		viewLatest,
+	};
+}
+
+/** 历史窗口（hasNewer）中发消息成功后的就地反馈：不跨 gap 拼接、不抢走当前阅读位置，提供一键查看最新与失败重试。 */
+export function HistorySendNotice({ state, onViewLatest, onDismiss }: { state: "sent" | "loading" | "error"; onViewLatest: () => void; onDismiss: () => void }) {
+	return (
+		<div className={cx("mb-2 flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs", state === "error" ? "border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400" : "border-line bg-hover text-mut")} role={state === "error" ? "alert" : "status"} data-testid="history-send-notice" data-state={state}>
+			<span className="min-w-0 flex-1">{state === "error" ? "加载最新消息失败，原历史记录已保留，可重试。" : state === "loading" ? "正在回到最新消息…" : "已发送到最新对话（当前仍在查看历史记录）"}</span>
+			<button type="button" className="shrink-0 font-medium text-accent hover:underline disabled:opacity-50" disabled={state === "loading"} onClick={onViewLatest} data-testid="history-send-view-latest">
+				{state === "error" ? "重试查看最新" : "查看最新"}
+			</button>
+			<button type="button" className="shrink-0 text-mut2 hover:text-fg" aria-label="关闭提示" onClick={onDismiss}>×</button>
+		</div>
+	);
+}
+
 /**
  * 手机长按辅助入口：阈值触发；移动 > 10px（滚动 / 选择）、多指、长按瞬间已有非折叠选区都不触发。
  * 不调用 preventDefault，所以不打断正常文字选择 / 复制粘贴。

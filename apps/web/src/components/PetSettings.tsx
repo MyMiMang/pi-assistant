@@ -147,7 +147,7 @@ export function PetSettings() {
 			<section>
 				<H desc="点一只设为默认宠物。还可以导入 Codex 格式的宠物包（pet.json + 精灵图，或打包成 zip），或者用图片模型孵化一只。">宠物</H>
 				{current && (
-					<div className="mb-4 flex flex-col items-center gap-3 rounded-2xl border border-line bg-[color-mix(in_srgb,var(--accent)_5%,var(--card))] p-4 sm:flex-row" data-testid="pet-preview">
+					<div className="mb-4 flex flex-col items-center gap-3 rounded-2xl border border-line bg-[color-mix(in_srgb,var(--acc)_5%,var(--card))] p-4 sm:flex-row" data-testid="pet-preview">
 						<PetSprite url={current.url} row={STATE_ROW[preview]} scale={0.9} />
 						<div className="min-w-0 flex-1">
 							<div className="font-semibold">{current.name}</div>

@@ -18,7 +18,7 @@ import { RemotePeerSwitch } from "./RemotePeerSwitch";
 
 
 export default memo(function Sidebar() {
-	const { allAgents, current, conn, tasks, theme, rooms, room, sysLocal, sysTunnelOnline, sysMemoryWarn } = useStore(useShallow((s) => ({
+	const { allAgents, current, conn, tasks, theme, rooms, room, sysLocal, sysTunnelOnline } = useStore(useShallow((s) => ({
 		allAgents: s.agents,
 		current: s.current,
 		conn: s.conn,
@@ -28,7 +28,6 @@ export default memo(function Sidebar() {
 		room: s.room,
 		sysLocal: s.system?.local,
 		sysTunnelOnline: s.system?.tunnel.state === "online",
-		sysMemoryWarn: !!s.system?.memoryHealth && s.system.memoryHealth.level !== "ok",
 	})));
 	// 群专属助理不在侧边栏（在群成员里）
 	const agents = useMemo(() => allAgents.filter((a) => a.scope !== "room"), [allAgents]);
@@ -56,6 +55,7 @@ export default memo(function Sidebar() {
 		if (current === id && !room) openAgentDetails(id, tab, tab === "tasks" ? "background" : undefined);
 	});
 	const openWork = (id: string) => openDetails(id, "tasks");
+	const roomQuery = q.trim().toLowerCase();
 	const dark = document.documentElement.dataset.mode === "dark";
 	return (
 		<aside className="pa-sidebar safe-top h-full">
@@ -133,7 +133,7 @@ export default memo(function Sidebar() {
 					</div>
 				)} />
 				<SidebarRoomSection onCreate={() => setNewRoom(true)}>
-				{rooms.filter((r) => !q || r.name.includes(q)).map((r) => {
+				{rooms.filter((r) => !roomQuery || r.name.toLowerCase().includes(roomQuery)).map((r) => {
 					const who = r.last?.role === "user" ? "我" : r.members.find((m) => m.agentId === r.last?.agent_id)?.name;
 					return (
 						<button key={r.id} data-testid="sidebar-room" className={cx("pa-agent", r.id === room && "active")} onClick={() => void useStore.getState().selectRoom(r.id)}>
@@ -146,7 +146,7 @@ export default memo(function Sidebar() {
 						</button>
 					);
 				})}
-				{!rooms.length && !q && (
+				{!rooms.length && !roomQuery && (
 					<button className="mx-2.5 mb-1 text-left text-xs text-mut2 hover:text-fg" onClick={() => setNewRoom(true)}>
 						把几个助理拉进一个群，一起干活
 					</button>
@@ -174,7 +174,7 @@ export default memo(function Sidebar() {
 					{conn === "open" ? "已连接" : "连接中…"}
 				</span>
 				<InboxButton />
-				<button className="pa-icon-btn ghost relative" title={t("设置")} aria-label={t("设置")} onClick={() => useStore.getState().set({ drawer: false, settings: sysMemoryWarn ? "memory" : "models" })}>
+				<button className="pa-icon-btn ghost relative" title={t("设置")} aria-label={t("设置")} onClick={() => useStore.getState().set({ drawer: false, settings: "models" })}>
 					<Cog className="pa-ic" />
 					<MemoryHealthDot className="absolute top-1 right-1" />
 				</button>

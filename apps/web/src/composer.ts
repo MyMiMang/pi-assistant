@@ -483,6 +483,10 @@ export function useQueuedComposerSend<Extra = undefined>({
 		onClearExtra?.();
 		onError("");
 		void queueRef.current!.enqueue(async () => {
+			if (scopeRef.current !== sendScope || getTargetEpoch() !== sendEpoch) {
+				rollbackOptimistic();
+				return;
+			}
 			try {
 				await post();
 			} catch (e) {

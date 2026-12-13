@@ -232,14 +232,13 @@ html.pa-floatbar-root, html.pa-floatbar-root body, html.pa-floatbar-root #root {
 .pa-floatbar { margin: 6px; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 14px; border-radius: 999px; font-size: 13px;
   background: var(--card, #fff); color: var(--fg, #111); box-shadow: 0 6px 24px rgba(0,0,0,.18), 0 0 0 1px rgba(0,0,0,.06); -webkit-app-region: drag; user-select: none; }
 .pa-floatbar-dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; flex-shrink: 0; }
-.pa-floatbar.live .pa-floatbar-dot { background: #ef4444; animation: pa-pulse 1.2s ease-in-out infinite; }
+.pa-floatbar.live .pa-floatbar-dot { background: #ef4444; animation: pa-blink 1.2s ease-in-out infinite; }
 .pa-floatbar.paused .pa-floatbar-dot { background: #f59e0b; }
 .pa-floatbar-av { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 8px; background: var(--hover, #f3f4f6); font-size: 13px; flex-shrink: 0; }
 .pa-floatbar-btn { -webkit-app-region: no-drag; display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 12px; border-radius: 999px; font-weight: 600; flex-shrink: 0;
   background: #ef4444; color: #fff; }
 .pa-floatbar.paused .pa-floatbar-btn:not(.ghost) { background: var(--acc, #2563eb); }
 .pa-floatbar-btn.ghost { background: transparent; color: inherit; padding: 0 8px; }
-@keyframes pa-pulse { 50% { opacity: .35; } }
 
 /* 手机端防横向晃动（DESIGN §16.x）：页面只允许竖向拖动；宽内容只在自己的块里横向滚动 */
 html, body { overflow-x: hidden; max-width: 100%; overscroll-behavior-x: none; }
@@ -300,7 +299,7 @@ button.pa-room-sum{border:0;cursor:pointer}button.pa-room-sum:hover{background:c
 .pa-room-sum .pa-ic{width:14px;height:14px}
 @media (max-width:639px){.pa-room-member{max-width:150px}.pa-room-member-txt small{max-width:96px}.pa-room-sum{padding:0 10px}}
 .pa-room-name{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;margin-bottom:2px;min-width:0}
-.pa-room-badge{font-size:10px;font-weight:500;padding:1px 6px;border-radius:999px;background:rgba(245,158,11,.14);color:#b45309}
+.pa-room-badge{font-size:10px;font-weight:500;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--warn,#d97706) 16%,transparent);color:color-mix(in srgb,var(--warn,#d97706) 78%,var(--fg))}
 .pa-room-badge.muted{background:var(--hover);color:var(--mut)}
 /* 成员互问 / 回答：标签 + 「问 @对方」或回指原提问（回指复用 .pa-quoted） */
 .pa-peer-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:-4px}
@@ -356,13 +355,13 @@ html.pa-pet-root, html.pa-pet-root body, html.pa-pet-root #root { background: tr
 .pa-pet-actions { display: flex; gap: 6px; margin-top: 8px; }
 .pa-pet-actions.wrap { flex-wrap: wrap; }
 .pa-pet-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 999px; font-weight: 600; font-size: 12.5px; background: var(--hover, #f3f4f6); color: var(--fg, #111); }
-.pa-pet-btn.ok { background: var(--accent, #6366f1); color: #fff; }
+.pa-pet-btn.ok { background: var(--acc, #6366f1); color: var(--acc-fg, #fff); }
 .pa-pet-btn.ghost { background: transparent; color: var(--mut, #6b7280); margin-left: auto; }
 .pa-pet-btn:disabled { opacity: .5; }
 .pa-pet-input { display: flex; gap: 6px; margin-top: 4px; }
 .pa-pet-input input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line, #e5e7eb); background: var(--bg, #fff); outline: none; font-size: 13px; }
-.pa-pet-input input:focus { border-color: var(--accent, #6366f1); }
-.pa-pet-send { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--accent, #6366f1); color: #fff; }
+.pa-pet-input input:focus { border-color: var(--acc, #6366f1); }
+.pa-pet-send { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--acc, #6366f1); color: var(--acc-fg, #fff); }
 .pa-pet-send:disabled { opacity: .45; }
 .pa-pet-menu { display: flex; flex-direction: column; padding: 4px; border-radius: 12px; background: var(--card, #fff); box-shadow: 0 6px 22px rgba(0,0,0,.18), 0 0 0 1px rgba(0,0,0,.06); min-width: 170px; }
 .pa-pet-menu button { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; text-align: left; }
