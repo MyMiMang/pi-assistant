@@ -47,14 +47,30 @@ export function useWindowWidth() {
 	return w;
 }
 
-/** 根据窗口宽度决定两侧是常驻还是抽屉，并在常驻时保证聊天区不小于 CHAT_MIN */
-export function resolveLayout(width: number, p: LayoutPrefs) {
-	const sideDocked = width >= SIDE_DOCK_MIN && !p.sideCollapsed;
+export interface ResolvedLayout {
+	sideDocked: boolean;
+	sideDrawer: boolean;
+	sideAutoCollapsed: boolean;
+	previewDocked: boolean;
+	previewW: number;
+}
+
+/** 根据窗口宽度与工作区是否打开决定两侧常驻或抽屉，并在常驻时保证聊天区不小于 CHAT_MIN。 */
+export function resolveLayout(width: number, p: LayoutPrefs, previewOpen = false): ResolvedLayout {
+	const wantSideDocked = width >= SIDE_DOCK_MIN && !p.sideCollapsed;
+	let sideDocked = wantSideDocked;
+	let sideAutoCollapsed = false;
+	// 工作区打开且原本左栏常驻时，若三栏放不下但临时折起左栏后放得下「聊天 + 工作区」两栏，
+	// 仅在派生结果里将左栏转为抽屉，绝不改写用户的 sideCollapsed 持久化偏好；关闭工作区自动恢复。
+	if (previewOpen && wantSideDocked && width - p.sideW - CHAT_MIN < PREVIEW.min && width - CHAT_MIN >= PREVIEW.min) {
+		sideDocked = false;
+		sideAutoCollapsed = true;
+	}
 	const sideW = sideDocked ? p.sideW : 0;
 	// 工作区：扣掉左栏后，聊天区 ≥ CHAT_MIN 且侧栏 ≥ PREVIEW.min 才停靠；
-	// 放不下就保持全屏弹窗。实际宽度 = 偏好宽度，但不挤占聊天区的 CHAT_MIN。
+	// 放不下就保持覆盖层。实际宽度 = 偏好宽度，但不挤占聊天区的 CHAT_MIN。
 	const room = width - sideW - CHAT_MIN;
 	const previewDocked = room >= PREVIEW.min;
 	const previewW = previewDocked ? Math.min(p.previewW, room) : 0;
-	return { sideDocked, sideDrawer: width < SIDE_DOCK_MIN, previewDocked, previewW };
+	return { sideDocked, sideDrawer: width < SIDE_DOCK_MIN || sideAutoCollapsed, sideAutoCollapsed, previewDocked, previewW };
 }

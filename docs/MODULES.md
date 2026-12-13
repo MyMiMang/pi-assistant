@@ -336,6 +336,9 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `room-group.ts` | 群聊消息分组纯逻辑 `groupRoom`、`quietThinking` 及长对话屏幕外延迟渲染判定 `isOffscreenMsgRow`（决策 0026；`RoomChat.tsx` 与 `Chat.tsx` 共用） |
 | `member-status.ts` | 助理工作状态纯逻辑（群成员条和单聊顶部共用）：`memberActivity` 群成员（等你 > 在群里说话 > 在后台干活 > 帮手做任务 > 排队 > 空闲）、`agentActivity` 单聊、`roomSummary` 群总状态（几人在干活 / 有人等你 / 都停下了）、`pendingCardOf` 没处理的审批 / 提问卡 |
 | `composerDrafts.ts` | 输入框草稿 |
+| `attachmentDrafts.ts` | 已完成上传的轻量附件引用草稿（按目标电脑+对话分桶，切电脑自动清空防错投） |
+| `settings-search.ts` | 全屏设置页 5 组 18 项纯本地即时搜索元数据与俗称关键词过滤（零预加载） |
+| `settings-dirty.ts` | 设置页纯内存脏态离开守卫（不写 localStorage、不拦截安全动作） |
 | `device-access.ts` | 设备审批弹窗与设置页共用的授权请求（日常使用 / 完全控制、免确认配对与平台标签） |
 | `remote-peers.ts` | 本机远端电脑列表、刷新恢复、整界面切换、重命名、移除与未授权错误监听 |
 | `store-reset.ts` | 切换目标电脑时的请求代次失效与全局服务端快照清理（保留按目标隔离的草稿） |

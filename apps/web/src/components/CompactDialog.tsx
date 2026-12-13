@@ -13,7 +13,7 @@ import { CompactionProgress, shouldSuggestModelSwitch } from "./CompactionProgre
 import { api } from "../api";
 import { Button, Modal } from "./ui";
 
-export function useCompactDialog(conversationId: string | null): readonly [ReactNode, (onDone?: () => void) => void] {
+export function useCompactDialog(conversationId: string | null): readonly [ReactNode, (onDone?: () => void) => void, boolean] {
 	const [open, setOpen] = useState(false);
 	const [text, setText] = useState("");
 	const [operation, setOperation] = useState<{ id: string; conversationId: string } | null>(null);
@@ -134,5 +134,5 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 			</div>
 		</Modal>
 	);
-	return [node, show] as const;
+	return [node, show, open] as const;
 }

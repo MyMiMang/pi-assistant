@@ -282,37 +282,104 @@ export function useMessageJump(scroller: RefObject<HTMLElement | null>, locate: 
 	return { jump, retry, jumpState, clear, latest, readingHistory, searchJump };
 }
 
+export const CHAT_STICK_THRESHOLD = 120;
+
 /**
- * composer 高度变化 → 同步聊天区底部留白（引用条多一行时最后一条消息不被遮）。
- * 消息内容（.pa-thread-body）自己变高时也跟着：运行中状态条下面冒出「这一步已经 1 分钟了」这类不经整页重画的变化，不会被输入框挡住。
- * 只有用户本来就贴底（stick）时才跟随滚动，未贴底不抢滚动。
+ * 聊天滚动区贴底守恒与主动上滚即释放：
+ * - 输入栏已回归正常 flex 文档流，不再写 paddingBottom；当输入区增高或流式正文变长导致 .pa-scroll 尺寸变化时，
+ *   仅在用户原本贴底（stick）时补偿滚到底保持最后一条消息可见，阅读历史（!stick）保持原阅读锚点不跳底。
+ * - 保留 120px 自动贴底阈值；用户主动向上滚轮（deltaY < 0）或触屏向下拖动时立刻释放 stick，防止流式输出吸回底部。
  */
-export function useComposerInset(scroller: RefObject<HTMLElement | null>, wrap: RefObject<HTMLElement | null>, stick: RefObject<boolean>) {
-	useLayoutEffect(() => {
-		const el = wrap.current;
-		if (!el) return;
-		let lastBottomPx = -1;
-		const apply = (entries?: ResizeObserverEntry[]) => {
-			const s = scroller.current;
-			if (!s) return;
-			// 仅当输入框自身高度改变（或首次测量）时重算并写 paddingBottom，避免流式增长正文触发同值写样式+二次回流
-			if (lastBottomPx < 0 || !entries || entries.some((entry) => entry.target === el)) {
-				const nextPx = Math.round(el.getBoundingClientRect().height + 24);
-				if (nextPx !== lastBottomPx) {
-					lastBottomPx = nextPx;
-					s.style.paddingBottom = `${nextPx}px`;
-				}
+export function useChatScrollStick(
+	scroller: RefObject<HTMLElement | null>,
+	stick: RefObject<boolean>,
+	readingHistory?: RefObject<boolean>,
+	attachKey?: string,
+) {
+	const upGuard = useRef(false);
+	const lastTop = useRef(0);
+	const touchY = useRef<number | null>(null);
+
+	const handleScroll = useCallback((el: HTMLElement) => {
+		const top = el.scrollTop;
+		const dist = el.scrollHeight - top - el.clientHeight;
+		const movedUp = top < lastTop.current - 1;
+		lastTop.current = top;
+		if (readingHistory?.current) {
+			stick.current = false;
+			return;
+		}
+		if (movedUp || upGuard.current) {
+			if (dist <= 4) {
+				upGuard.current = false;
+				stick.current = true;
+			} else {
+				stick.current = false;
 			}
-			if (stick.current) s.scrollTop = s.scrollHeight;
+			return;
+		}
+		stick.current = dist < CHAT_STICK_THRESHOLD;
+	}, [stick, readingHistory]);
+
+	const pinToBottom = useCallback(() => {
+		const s = scroller.current;
+		if (!s || !stick.current) return;
+		s.scrollTop = s.scrollHeight;
+		lastTop.current = s.scrollTop;
+		upGuard.current = false;
+	}, [scroller, stick]);
+
+	useLayoutEffect(() => {
+		upGuard.current = false;
+		const s = scroller.current;
+		if (!s) return;
+		lastTop.current = s.scrollTop;
+		const onWheel = (e: WheelEvent) => {
+			if (e.deltaY < 0) { upGuard.current = true; stick.current = false; }
+			else if (e.deltaY > 0) upGuard.current = false;
 		};
-		apply();
-		const ro = new ResizeObserver((entries) => apply(entries));
-		ro.observe(el);
-		const body = scroller.current?.firstElementChild;
+		const onTouchStart = (e: TouchEvent) => { touchY.current = e.touches[0]?.clientY ?? null; };
+		const onTouchMove = (e: TouchEvent) => {
+			const y = e.touches[0]?.clientY;
+			if (y == null || touchY.current == null) return;
+			if (y - touchY.current > 4) { upGuard.current = true; stick.current = false; touchY.current = y; }
+			else if (y - touchY.current < -4) { upGuard.current = false; touchY.current = y; }
+		};
+		const onTouchEnd = () => { touchY.current = null; };
+		const ro = new ResizeObserver(() => {
+			if (stick.current) {
+				s.scrollTop = s.scrollHeight;
+				lastTop.current = s.scrollTop;
+			}
+		});
+		ro.observe(s);
+		const body = s.firstElementChild;
 		if (body) ro.observe(body);
-		return () => ro.disconnect();
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, []);
+		s.addEventListener("wheel", onWheel, { passive: true });
+		s.addEventListener("touchstart", onTouchStart, { passive: true });
+		s.addEventListener("touchmove", onTouchMove, { passive: true });
+		s.addEventListener("touchend", onTouchEnd, { passive: true });
+		return () => {
+			ro.disconnect();
+			s.removeEventListener("wheel", onWheel);
+			s.removeEventListener("touchstart", onTouchStart);
+			s.removeEventListener("touchmove", onTouchMove);
+			s.removeEventListener("touchend", onTouchEnd);
+		};
+	}, [scroller, stick, attachKey]);
+
+	return { handleScroll, pinToBottom };
+}
+
+/** 兼容旧调用签名（输入栏已回归正常流，不再覆写 paddingBottom，仅保留贴底补偿）。 */
+export function useComposerInset(
+	scroller: React.RefObject<HTMLDivElement | null>,
+	_wrap: React.RefObject<HTMLDivElement | null>,
+	stick: React.RefObject<boolean>,
+	readingHistory?: React.RefObject<boolean>,
+	attachKey?: string,
+) {
+	return useChatScrollStick(scroller, stick, readingHistory, attachKey);
 }
 
 export interface MessageInteraction {

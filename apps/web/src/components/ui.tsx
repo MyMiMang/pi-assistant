@@ -153,7 +153,7 @@ export function useEscLayer(open: boolean, act: () => void) {
 		const layer = { consume: () => fn.current() };
 		const remove = escLayers.push(layer);
 		const esc = (e: KeyboardEvent) => {
-			if (e.key !== "Escape") return;
+			if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
 			// 不是最上层（更晚打开的气泡 / 子弹层）就交回去，不抢先把下面这层关掉
 			if (!escLayers.isTop(layer)) return;
 			e.preventDefault();

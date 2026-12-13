@@ -2,6 +2,7 @@ import { CheckCircle2, ChevronDown, Copy, Loader2, MessageSquare, Plus, RefreshC
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { copyText } from "../clipboard";
+import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
 import { Badge, Button, cx, Help, Input, avatarText, useConfirm } from "./ui";
 
@@ -433,6 +434,10 @@ function ChannelForm({ kind, agents, publicUrl, existing, onDone }: { kind: Kind
 	const [agentId, setAgentId] = useState(existing?.agentId ?? agents[0]?.id ?? "");
 	const [err, setErr] = useState("");
 	const [busy, setBusy] = useState(false);
+	const dirty = existing
+		? name !== existing.name || agentId !== existing.agentId || KINDS[kind].fields.some((f) => (f.secret ? !!vals[f.key] : (vals[f.key] ?? "") !== (existing.config[f.key] ?? "")))
+		: name !== KINDS[kind].label || Object.values(vals).some((v) => !!v.trim());
+	useSettingsDirtyGuard(`channel-form-${existing?.id ?? kind}`, existing ? `编辑${KINDS[kind].label}` : `添加${KINDS[kind].label}`, dirty);
 	const save = async () => {
 		setBusy(true);
 		setErr("");

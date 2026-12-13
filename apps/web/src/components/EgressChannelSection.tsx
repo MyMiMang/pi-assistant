@@ -21,6 +21,7 @@ import {
 	type IsolatedBrowserStatus,
 	type PoolProbeResult,
 } from "../egress-api";
+import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
 import { EgressBindingControls } from "./EgressBindingControls";
 import { EgressPoolProbeSummary } from "./EgressPoolProbeSummary";
@@ -184,6 +185,14 @@ export function EgressChannelSection<T extends string>(props: EgressChannelSecti
 		},
 	});
 
+	const binding = snapshot?.bindings[props.channel];
+	const isDirty = Boolean(draft && binding && isBindingDraftDirty(draft, binding));
+	useSettingsDirtyGuard(
+		`egress-${props.channel}`,
+		props.channel === "claude" ? "Claude 固定代理" : "Antigravity 固定代理",
+		!unavailable && isDirty,
+	);
+
 	if (unavailable) return null;
 
 	const disabled = Boolean(props.disabled);
@@ -314,11 +323,9 @@ export function EgressChannelSection<T extends string>(props: EgressChannelSecti
 		}
 	};
 
-	const binding = snapshot?.bindings[props.channel];
 	const activeProxyId = draft?.proxyId ?? binding?.proxyId ?? null;
 	const selectedProxy = snapshot?.proxies.find((p) => p.id === activeProxyId) ?? null;
 	const latestProbe = (activeProxyId ? snapshot?.probes?.[activeProxyId] : null) ?? null;
-	const isDirty = Boolean(draft && binding && isBindingDraftDirty(draft, binding));
 	const browserStatus = snapshot?.[browserKey];
 	const browserNorm = normalizeIsolatedBrowserStatus(browserStatus);
 	const proxyReady = Boolean(binding?.enabled && binding?.proxyId);

@@ -1,6 +1,7 @@
 import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, Plus, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { PREVIEW, clampPreview } from "../layout";
+import { hasOpenModalLayer } from "../modal-stack";
 import { useStore } from "../store";
 import { workspaceScope } from "../workspace-state";
 import { registerWorkspace, unregisterWorkspace, updateWorkspace, useWorkspace, workspaceAction, type WorkspaceEntry } from "../workspace";
@@ -44,7 +45,7 @@ export const SidePanel = memo(function SidePanel({ open, onClose, title, panelKe
 /** 工作区显示时，窄屏/放大布局保留但禁用背后的聊天。 */
 export const useSidePanelShown = () => useWorkspace((s) => !!s.active && !s.collapsed);
 
-export const SidePanelDock = memo(function SidePanelDock({ docked, width }: { docked: boolean; width: number }) {
+export const SidePanelDock = memo(function SidePanelDock({ docked, width, inert = false }: { docked: boolean; width: number; inert?: boolean }) {
 	const state = useWorkspace();
 	const { active, entries, keys, collapsed, expanded } = state;
 	const setLayout = useStore((s) => s.setLayout);
@@ -62,21 +63,22 @@ export const SidePanelDock = memo(function SidePanelDock({ docked, width }: { do
 	}, [visible, full]);
 	// 内层 useEscLayer 在 document capture 消费，宿主只在 window bubble 处理剩余 Esc。
 	useEffect(() => {
-		if (!visible) return;
+		if (!visible || inert) return;
 		const dismiss = (event: KeyboardEvent) => {
-			if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('.pa-modal, [data-testid=image-viewer], [role="menu"]')) return;
+			if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || hasOpenModalLayer() || document.querySelector('.pa-modal, .pa-settings-page, [data-testid=image-viewer], [role="menu"]')) return;
 			const target = document.activeElement as HTMLElement | null;
 			if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) return;
+			if (target?.tagName === "CANVAS" && target.tabIndex >= 0) return;
 			collapseWorkspace();
 		};
 		window.addEventListener("keydown", dismiss);
 		return () => window.removeEventListener("keydown", dismiss);
-	}, [visible]);
+	}, [visible, inert]);
 	useEffect(() => {
-		if (!visible || !full) return;
+		if (!visible || !full || inert) return;
 		const trap = (event: KeyboardEvent) => {
-			if (event.key !== "Tab" || event.defaultPrevented || document.querySelector(".pa-modal, [data-testid=image-viewer]")) return;
-			if ((event.target as HTMLElement)?.closest('.pa-help-pop')) return;
+			if (event.key !== "Tab" || event.defaultPrevented || hasOpenModalLayer() || document.querySelector(".pa-modal, .pa-settings-page, [data-testid=image-viewer]")) return;
+			if ((event.target as HTMLElement)?.closest('.pa-help-pop, .pa-peer-banner')) return;
 			const items = [...(root.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [href], [tabindex="0"]') ?? [])].filter(el => el.getClientRects().length > 0 && el.tabIndex >= 0);
 			const index = items.indexOf(document.activeElement as HTMLElement);
 			event.preventDefault();
@@ -87,7 +89,7 @@ export const SidePanelDock = memo(function SidePanelDock({ docked, width }: { do
 		return () => document.removeEventListener("keydown", trap);
 	}, [visible, full]);
 	return (
-		<aside ref={root} tabIndex={-1} className="pa-workspace" data-testid="right-workspace" data-mode={mode} data-collapsed={collapsed ? "1" : "0"} data-scope={state.scope}
+		<aside ref={root} tabIndex={-1} inert={inert} className="pa-workspace" data-testid="right-workspace" data-mode={mode} data-collapsed={collapsed ? "1" : "0"} data-scope={state.scope}
 			aria-label="工作区" hidden={!visible} role={full ? "dialog" : "complementary"} aria-modal={full || undefined} style={{ ["--workspace-w" as string]: `${width}px` }}>
 			{docked && !expanded && <Resizer side="left" value={width} onChange={(v) => setLayout({ previewW: clampPreview(v) })} onReset={() => setLayout({ previewW: PREVIEW.def })} onCollapse={collapseWorkspace} label="调整侧栏宽度" />}
 			<header className="pa-workspace-header">

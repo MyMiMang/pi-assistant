@@ -1,6 +1,7 @@
 import { AlertTriangle, Hand, Loader2, Pause, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, getActivePeerId, getTargetEpoch } from "../api";
+import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
 import { Badge, Button, cx, ErrorBox, Input, avatarText, Help, useConfirm } from "./ui";
 import { FastExecutorSetting } from "./FastExecutorSetting";
@@ -180,6 +181,10 @@ export function HostControlSettings() {
 			if (autoTimer.current) clearTimeout(autoTimer.current);
 		};
 	}, [d, apps, scope, files, defaultTier]);
+	const sameScope = Boolean(d && (scope === "all" ? d.settings.agents === "all" : Array.isArray(d.settings.agents) && scope.length === d.settings.agents.length && scope.every((x) => d.settings.agents.includes(x))));
+	const sameApps = Boolean(d && apps && apps.length === d.settings.apps.length && apps.every((x) => d.settings.apps.some((y) => y.id === x.id)));
+	const dirty = Boolean(d && apps && (defaultTier !== (d.settings.defaultTier ?? "bounded") || !sameScope || files !== d.settings.workspaceFiles || !sameApps));
+	useSettingsDirtyGuard("host", "操作这台电脑", Boolean(d?.status.enabled && dirty));
 	if (!d || !apps) {
 		if (loading) return <div className="text-sm text-mut" data-testid="host-loading">正在载入…</div>;
 		return (
@@ -198,9 +203,6 @@ export function HostControlSettings() {
 	const tierOf = (id: string): Tier => d.tiers?.[id] ?? d.settings.defaultTier ?? "bounded";
 	const anyBounded = defaultTier === "bounded" || allowedIds.some((id) => tierOf(id) === "bounded");
 	const anyFull = defaultTier === "full" || allowedIds.some((id) => tierOf(id) === "full");
-	const sameScope = scope === "all" ? d.settings.agents === "all" : Array.isArray(d.settings.agents) && scope.length === d.settings.agents.length && scope.every((x) => d.settings.agents.includes(x));
-	const sameApps = apps.length === d.settings.apps.length && apps.every((x) => d.settings.apps.some((y) => y.id === x.id));
-	const dirty = defaultTier !== (d.settings.defaultTier ?? "bounded") || !sameScope || files !== d.settings.workspaceFiles || !sameApps;
 	const save = async (enabled: boolean, hash?: string, confirmFull = false) => {
 		setBusy(true);
 		setMsg(null);

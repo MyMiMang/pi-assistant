@@ -39,7 +39,7 @@ export async function buildFrontendTestBundle(entryCode: string, scanFiles: read
 	const classes = new Set<string>();
 	for (const file of scanFiles) {
 		const txt = readFileSync(join(SRC_DIR, file), "utf8");
-		for (const m of txt.matchAll(/[a-zA-Z0-9_:[\]./-]+/g)) classes.add(m[0]);
+		for (const m of txt.matchAll(/[a-zA-Z0-9_@:[\](),.!/-]+/g)) classes.add(m[0]);
 	}
 	const cssCode = compiled.build([...classes, "dark"]);
 	return { jsCode, cssCode };

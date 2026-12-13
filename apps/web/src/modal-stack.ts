@@ -11,6 +11,10 @@ export function isModalTop(id: symbol): boolean {
 	return modalStack.length > 0 && modalStack[modalStack.length - 1] === id;
 }
 
+export function hasOpenModalLayer(): boolean {
+	return modalStack.length > 0;
+}
+
 const useIsomorphicLayoutEffect = typeof document !== "undefined" ? useLayoutEffect : useEffect;
 
 export function useModalLayer(open: boolean, onClose: () => void): symbol {
@@ -24,7 +28,7 @@ export function useModalLayer(open: boolean, onClose: () => void): symbol {
 		const id = idRef.current!;
 		modalStack.push(id);
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && !e.defaultPrevented && isModalTop(id)) {
+			if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && isModalTop(id)) {
 				e.preventDefault();
 				onCloseRef.current();
 			}

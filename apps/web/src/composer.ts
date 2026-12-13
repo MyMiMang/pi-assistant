@@ -449,8 +449,8 @@ export function useQueuedComposerSend<Extra = undefined>({
 	useEffect(() => {
 		scopeRef.current++;
 		clientRef.current = null;
-		liveFiles.current = [];
-		clearFiles();
+		// 附件草稿已按 draftKey 分桶持久化（attachmentDrafts.ts）：切换对话只取消在途上传，不再清空已完成附件。
+		liveFiles.current = propFiles.current;
 		return () => { scopeRef.current++; };
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [draftKey, replyKey]);

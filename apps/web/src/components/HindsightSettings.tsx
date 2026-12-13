@@ -4,6 +4,7 @@ import { ModelPickerButton, useConfiguredModels, useModelPicks, type ModelEntry 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { pickKey } from "../modelMenu";
+import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
 import type { Provider } from "../types";
 import { Badge, Button, cx, Help, Input, ErrorBox } from "./ui";
@@ -156,6 +157,8 @@ export function HindsightSettings() {
 	useEffect(() => {
 		void load();
 	}, [version]);
+	const dirty = Boolean(d && s && JSON.stringify(s) !== JSON.stringify(d.settings));
+	useSettingsDirtyGuard("hindsight", "高级记忆设置", dirty);
 	if (!d || !s) return null;
 	const st = STATE[d.status.state] ?? STATE.off;
 	// 运行中但最近慢 / 出错：角标换成黄色「变慢」/ 红色「有问题」，下面一句话说清楚，细节放在 ? 里
@@ -170,7 +173,6 @@ export function HindsightSettings() {
 	const primaryProvider = (s.llm ?? d.autoModel)?.provider;
 	const sameChannel = !!primaryProvider && fallbacks.some((f) => f.provider === primaryProvider);
 	const embChanged = JSON.stringify(s.embedding) !== JSON.stringify(d.settings.embedding);
-	const dirty = JSON.stringify(s) !== JSON.stringify(d.settings);
 	const save = async () => {
 		setMsg(null);
 		try {

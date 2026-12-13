@@ -6,7 +6,7 @@ import { modelLabel } from "./ModelOptions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Button, cx } from "./ui";
+import { Button, cx, useEscLayer } from "./ui";
 import { useCompactDialog } from "./CompactDialog";
 import { ProviderQuotaSection } from "./ProviderQuotaSection";
 
@@ -45,7 +45,9 @@ export function ContextRing({ agentId, running }: { agentId: string; running: bo
 	});
 	const [ctxState, setCtxState] = useState<{ cid: string | null; data: Ctx | null }>({ cid: null, data: null });
 	const [open, setOpen] = useState(false);
+	const [compactOpen, setCompactOpen] = useState(false);
 	const ref = useRef<HTMLDivElement>(null);
+	const btnRef = useRef<HTMLButtonElement>(null);
 	const seqRef = useRef(0);
 	const cidRef = useRef(cid);
 	cidRef.current = cid;
@@ -82,6 +84,10 @@ export function ContextRing({ agentId, running }: { agentId: string; running: bo
 		document.addEventListener("pointerdown", h);
 		return () => document.removeEventListener("pointerdown", h);
 	}, [open, load]);
+	useEscLayer(open && !compactOpen, () => {
+		setOpen(false);
+		btnRef.current?.focus();
+	});
 	const pct = c?.percent ?? 0;
 	const r = 8;
 	const len = 2 * Math.PI * r;
@@ -89,7 +95,7 @@ export function ContextRing({ agentId, running }: { agentId: string; running: bo
 	const brief = c?.tokens != null ? `上下文 ${fmtTok(c.tokens)} / ${fmtTok(c.contextWindow)}（${c.percent ?? 0}%）` : "上下文：发送消息后显示";
 	return (
 		<div className="relative" ref={ref}>
-			<button className="pa-ctx-ring" onClick={() => setOpen(!open)} title={brief} aria-label="上下文用量" data-testid="context-ring" data-percent={c?.percent ?? ""}>
+			<button ref={btnRef} className="pa-ctx-ring" onClick={() => setOpen(!open)} title={brief} aria-label="上下文用量" aria-expanded={open} data-testid="context-ring" data-percent={c?.percent ?? ""}>
 				<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
 					<circle cx="10" cy="10" r={r} fill="none" stroke="currentColor" strokeOpacity=".22" strokeWidth="2.4" />
 					<circle cx="10" cy="10" r={r} fill="none" stroke={tone} strokeWidth="2.4" strokeLinecap="round" strokeDasharray={`${(len * pct) / 100} ${len}`} transform="rotate(-90 10 10)" style={{ transition: "stroke-dasharray .4s" }} />
@@ -97,19 +103,23 @@ export function ContextRing({ agentId, running }: { agentId: string; running: bo
 			</button>
 			{open && (
 				<div className="pa-pop absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-24px)] max-h-[75vh] overflow-y-auto space-y-3 rounded-xl border border-line bg-card p-3 text-sm shadow-lg sm:!w-80" data-testid="context-pop">
-					<ContextDetails conversationId={cid} running={running} initialContext={c} onUpdated={load} />
+					<ContextDetails conversationId={cid} running={running} initialContext={c} onUpdated={load} onCompactOpenChange={setCompactOpen} />
 				</div>
 			)}
 		</div>
 	);
 }
 
-export function ContextDetails({ conversationId: cid, running, initialContext, onUpdated }: { conversationId: string | null; running: boolean; initialContext?: Ctx | null; onUpdated?: () => void }) {
+export function ContextDetails({ conversationId: cid, running, initialContext, onUpdated, onCompactOpenChange }: { conversationId: string | null; running: boolean; initialContext?: Ctx | null; onUpdated?: () => void; onCompactOpenChange?: (open: boolean) => void }) {
 	const [state, setState] = useState<ContextDetailsState>(() => ({ cid, ctx: initialContext ?? null }));
 	const derived = resolveContextDetailsState(state, cid, initialContext);
 	if (derived !== state) setState(derived);
 	const c = derived.ctx;
-	const [compactNode, openCompact] = useCompactDialog(cid);
+	const [compactNode, openCompact, compactOpen] = useCompactDialog(cid);
+	useEffect(() => {
+		onCompactOpenChange?.(compactOpen);
+		return () => onCompactOpenChange?.(false);
+	}, [compactOpen, onCompactOpenChange]);
 	const seqRef = useRef(0);
 	const cidRef = useRef(cid);
 	cidRef.current = cid;

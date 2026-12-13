@@ -4,6 +4,7 @@
 import { Loader2, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { useSettingsDirtyGuard } from "../settings-dirty";
 import type { CustomProviderMeta, RegistryProvider, RelayCapabilityScope } from "../types";
 import { API_SHORT, buildCustomPutBody, RELAY_APIS } from "./CustomProvider";
 import type { ImageModelsData } from "./ImageModels";
@@ -55,6 +56,19 @@ export function ConnectionAndAdvancedTab({
 		setSavedHint(false);
 		setErr("");
 	}, [meta.id]);
+
+	const dirty =
+		name !== meta.name
+		|| apiType !== meta.api
+		|| baseUrl !== meta.baseUrl
+		|| noKey !== meta.noKey
+		|| !!apiKey.trim()
+		|| headers.length !== meta.headerNames.length
+		|| headers.some((h, i) => h.name !== meta.headerNames[i] || !!h.value)
+		|| RELAY_APIS.some((a) => (urls[a] ?? "") !== (meta.protocolUrls?.[a] ?? ""))
+		|| JSON.stringify(classifiers) !== JSON.stringify(meta.classifiers?.map((c) => ({ protocol: c.protocol, modelId: c.modelId })) ?? [])
+		|| JSON.stringify(scope) !== JSON.stringify(scopeDraft(meta.capabilityScope));
+	useSettingsDirtyGuard(`custom-conn-${meta.id}`, "连接与高级设置", dirty);
 
 	const saveAll = async () => {
 		setErr("");

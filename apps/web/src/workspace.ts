@@ -82,5 +82,5 @@ registerWorkspaceCoverCheck(() => {
 	if (!ws.active || ws.collapsed) return false;
 	if (ws.expanded) return true;
 	const w = typeof window !== "undefined" ? window.innerWidth : 1280;
-	return !resolveLayout(w, useStore.getState().layout).previewDocked;
+	return !resolveLayout(w, useStore.getState().layout, true).previewDocked;
 });

@@ -210,7 +210,7 @@ export function ModelServicesPanel() {
 	}
 
 	return (
-		<div className="space-y-4" data-testid="model-services">
+		<div className="@container space-y-4" data-testid="model-services">
 			{confirmUi}
 			{err && (
 				<div className="flex flex-wrap items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400" role="alert" data-testid="model-services-refresh-error">
@@ -222,7 +222,7 @@ export function ModelServicesPanel() {
 			)}
 
 			{/* 1. 顶部精简默认模型条 */}
-			<div className="grid gap-3 rounded-2xl border border-line bg-card p-3.5 sm:grid-cols-2" data-testid="model-defaults-bar">
+			<div className="grid gap-3 rounded-2xl border border-line bg-card p-3.5 @[540px]:grid-cols-2" data-testid="model-defaults-bar">
 				<div className="min-w-0 space-y-1.5">
 					<div className="text-xs font-medium text-mut">新助理默认模型</div>
 					<DefaultModelPicker compact />
@@ -247,10 +247,10 @@ export function ModelServicesPanel() {
 				</div>
 			</div>
 
-			{/* 2. Master-Detail 左右分栏工作台 */}
-			<div className="grid grid-cols-1 gap-4 md:grid-cols-[252px_minmax(0,1fr)]" data-testid="model-services-panel">
+			{/* 2. Master-Detail 左右分栏工作台（按实际内容容器宽度自适应，消除窄栏挤压与嵌套滚轮陷阱） */}
+			<div className="grid grid-cols-1 gap-4 @[680px]:grid-cols-[240px_minmax(0,1fr)] @[680px]:items-start" data-testid="model-services-panel">
 				{/* 左栏：我的渠道 */}
-				<aside className={cx("flex min-w-0 flex-col rounded-2xl border border-line bg-card p-3", mobileDetail && "hidden md:flex")} data-testid="channel-sidebar">
+				<aside className={cx("flex min-w-0 flex-col rounded-2xl border border-line bg-card p-3 @[680px]:sticky @[680px]:top-0", mobileDetail && "hidden @[680px]:flex")} data-testid="channel-sidebar">
 					{(configuredChannels.length + activeClis.length > 4 || q) && (
 						<div className="relative mb-2.5">
 							<Search size={13} className="absolute top-2.5 left-2.5 text-mut2" />
@@ -258,7 +258,7 @@ export function ModelServicesPanel() {
 						</div>
 					)}
 
-					<div className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto md:max-h-[58dvh]">
+					<div className="scrollbar-thin min-h-0 flex-1 space-y-4 @[680px]:max-h-[min(68dvh,640px)] @[680px]:overflow-y-auto">
 						{/* 分组 1：已配置渠道 */}
 						<div className="space-y-1">
 							<div className="px-2 text-[11px] font-medium text-mut2">已配置渠道（{configuredChannels.length}）</div>
@@ -321,7 +321,7 @@ export function ModelServicesPanel() {
 							{inactiveClis.length > 0 && (
 								<div className="px-1 pt-1">
 									<Fold title="更多本机工具" count={inactiveClis.length} open={moreCliOpen || !!q} onToggle={() => setMoreCliOpen((v) => !v)} testId="more-cli-fold">
-										<div className="max-h-52 space-y-0.5 overflow-y-auto">
+										<div className="space-y-0.5">
 											{inactiveClis.map((k) => {
 												const active = selected?.kind === "cli" && selected.id === k;
 												return (
@@ -352,8 +352,8 @@ export function ModelServicesPanel() {
 				</aside>
 
 				{/* 右栏：选中渠道工作台 */}
-				<section className={cx("min-w-0 rounded-2xl border border-line bg-card p-4", !mobileDetail && "hidden md:block")} data-testid="channel-detail-pane">
-					<button type="button" onClick={() => setMobileDetail(false)} className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-mut hover:text-fg md:hidden" data-testid="channel-mobile-back">
+				<section className={cx("min-w-0 rounded-2xl border border-line bg-card p-4", !mobileDetail && "hidden @[680px]:block")} data-testid="channel-detail-pane">
+					<button type="button" onClick={() => setMobileDetail(false)} className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-mut hover:text-fg @[680px]:hidden" data-testid="channel-mobile-back">
 						<ArrowLeft size={14} /> 返回渠道列表
 					</button>
 

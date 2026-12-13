@@ -13,6 +13,7 @@ import { api, upload } from "../api";
 import { t } from "../i18n";
 import { useStore } from "../store";
 import { resolveLayout, useWindowWidth } from "../layout";
+import { useWorkspace } from "../workspace";
 import type { Agent, Attachment, Message } from "../types";
 import { AttachButton, AttachTray, pasteFiles, useAttachUploader } from "./Attachments";
 import { Avatar, Button, cx, fmtSize } from "./ui";
@@ -30,7 +31,7 @@ import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { canFork, forkErrorMessage, forkFromMessage, newForkClientId } from "../fork-api";
 import { setComposerDraft, useComposerDrafts } from "../composerDrafts";
 import { locateAgentMessage, type LocateResult } from "../replies-api";
-import { ReplyBar, HistorySendNotice, useComposerInset, useHistorySendFeedback, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
+import { ReplyBar, HistorySendNotice, useChatScrollStick, useHistorySendFeedback, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
 export { Activity, activityOf, Thinking, group, UserMsg, SystemMsg, type Part, type Row } from "./ChatMessages";
 // 聊天里不再显示子代理指令卡：任务统一从 header 的「子代理」入口 → 任务概览 → 详情查看。
 export const BotPart = memo(function BotPart(props: { p: Part; live: boolean; busy?: boolean; onQuote?: (m: Message) => void; onJump?: (id: string) => void; interaction?: (m: Message) => any }) {
@@ -55,7 +56,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 	/** 上一次「贴顶部自动加载」时的滚动位置：同一次停在顶部只自动加载一页（见 onScroll）。 */
 	const lastAutoTop = useRef<number | null>(null);
 	const [drag, setDrag] = useState(false);
-	const composer = useRef<{ addFiles: (f: FileList | File[]) => void }>(null);
+	const composer = useRef<{ addFiles: (f: FileList | File[]) => void; focus: (atEnd?: boolean) => void }>(null);
 	const composerWrap = useRef<HTMLDivElement>(null);
 	// ---- 引用回复：draft 按「助理 + 对话」分桶；右键 / 长按只是辅助入口
 	const convId = currentConv ?? st?.conv ?? agent?.conversation_id ?? null;
@@ -66,6 +67,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 	const onQuote = useCallback((m: Message) => {
 		const { rKey: k, agentId: aid, agentName } = cbRef.current;
 		setReplyDraft(k, buildReplyRef(m, m.role === "user" ? { id: "user", name: "我" } : { id: aid, name: agentName ?? "助理" }));
+		composer.current?.focus();
 	}, []);
 	// 引用/搜索 jump 到未加载的旧消息：用服务端有界上下文窗口替换当前列表（窗口内连续无洞、不把沿途历史全加载），
 	// 再滚到目标。窗口外的新消息不跨 gap 合入，只计数提示（见 store.handle）。
@@ -97,6 +99,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 			await useStore.getState().loadConversations(aid);
 			await useStore.getState().switchConversation(aid, r.conversationId);
 			setForkNotice({ kind: "ok", text: r.draft ? "已从这条消息另开新对话，原文放回输入框了，改完自己发。" : "已从这条消息另开新对话。" });
+			composer.current?.focus(true);
 		} catch (e) {
 			setForkNotice({ kind: "error", text: forkErrorMessage(e) });
 		}
@@ -104,7 +107,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 	const onRecall = useCallback((m: Message) => recallActions(cbRef.current.rKey).onRecall(m), []);
 	const onReedit = useCallback((text: string) => recallActions(cbRef.current.rKey).onReedit(text), []);
 	const replyCtx = useReplyContext(onQuote, onFork, canFork, onRecall);
-	useComposerInset(scroller, composerWrap, stick);
+	const { handleScroll, pinToBottom } = useChatScrollStick(scroller, stick, readingHistory, agent ? rKey : "");
 	const running = agent?.status === "running";
 	const isLiveTail = !!running && !st?.window;
 	const lastRow = rows[rows.length - 1];
@@ -114,10 +117,9 @@ export default function Chat({ agentId }: { agentId: string }) {
 		if (!stick.current || !scroller.current || scrollRaf.current) return;
 		scrollRaf.current = requestAnimationFrame(() => {
 			scrollRaf.current = 0;
-			const el = scroller.current;
-			if (el && stick.current) el.scrollTop = el.scrollHeight;
+			pinToBottom();
 		});
-	}, [agentId, convId, list, pendingTurn]);
+	}, [agentId, convId, list, pendingTurn, pinToBottom]);
 	useEffect(() => () => { if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current); }, []);
 	// 向上加载更早的消息：优先按可见消息实际位移回填，不依赖屏幕外内容的预估高度；
 	// 正在往上翻时不因为加载而被拉到底（先解 stick）。失败保留错误提示，可重试。
@@ -212,7 +214,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 				className="pa-scroll"
 				onScroll={(e) => {
 					const el = e.currentTarget;
-					stick.current = !readingHistory.current && el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					handleScroll(el);
 					// 滑到接近顶部自动加载更早。
 					// 关键：同一次「停在顶部」只加载一页。内容插入上方后，浏览器滚动锚定会再次派发 scroll（位置几乎没变），
 					// 没有位置判断的话，用户停在顶部就会被一页页把整段历史自动拉完（几十万条的会话直接打爆手机内存 / DOM）。
@@ -315,13 +317,13 @@ function ThreadSkeleton() {
 }
 
 // ------------------------------------------------------------------ 悬浮输入框：拖拽文件 / 粘贴图片
-function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
+function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void; focus: (atEnd?: boolean) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
 	const [sendErr, setSendErr] = useState("");
 	// 草稿按「助理 + 对话」分桶（replyKey 复用回复草稿的键）：切对话 / fork 切换不丢字、不串对话
 	const draftKey = replyKey;
 	const text = useComposerDrafts((s) => s.drafts[draftKey] ?? "");
 	const setText = (v: string) => setComposerDraft(draftKey, v);
-	const { files, setFiles, pending, uploading, error: upErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => upload(agentId, f, progress, signal));
+	const { files, setFiles, pending, uploading, error: upErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => upload(agentId, f, progress, signal), draftKey);
 	const quote = useReplyDrafts((s) => s.drafts[replyKey] ?? null);
 	const ta = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
@@ -331,6 +333,15 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
 	}, [text]);
 	const cannotSend = uploading > 0 || (!text.trim() && !files.length);
+	const focusTa = useCallback((atEnd = false) => {
+		if (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches) return;
+		requestAnimationFrame(() => {
+			const el = ta.current;
+			if (!el) return;
+			el.focus();
+			if (atEnd) el.setSelectionRange(el.value.length, el.value.length);
+		});
+	}, []);
 	const send = useQueuedComposerSend({
 		draftKey,
 		replyKey,
@@ -344,6 +355,7 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 			const convId = state.convs[agentId]?.current ?? state.msgState[agentId]?.conv ?? state.agents.find((a) => a.id === agentId)?.conversation_id ?? null;
 			const body = agentSendBody(curText, curFiles.map((f) => f.fileId), convId, curQuote?.messageId, clientId);
 			onSend();
+			focusTa();
 			state.addOptimisticAgentMessage(agentId, convId, optimisticMessage(clientId, curText, curFiles, curQuote, { agentId, convId }));
 			return {
 				post: async () => {
@@ -366,12 +378,12 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 		}
 		return false;
 	}, replyKey);
-	if (ref && typeof ref === "object") (ref as React.RefObject<{ addFiles: typeof addFiles } | null>).current = { addFiles };
+	if (ref && typeof ref === "object") (ref as React.RefObject<{ addFiles: typeof addFiles; focus: typeof focusTa } | null>).current = { addFiles, focus: focusTa };
 	return (
 		<div className="pa-composer-wrap" ref={wrapRef}>
 			<div className={cx("pa-composer @container", drag && "drag")}>
 				{drag && <div className="pointer-events-none pb-2 text-center text-sm text-accent">松开即可把文件发给 {name}</div>}
-				{quote && <ReplyBar reply={quote} quoteLabel={replyLabel} mentionLabel={null} onCancel={() => clearReplyDraft(replyKey)} onJump={onJump} jump={jumpState ? { s: jumpState.s, retry: onRetryJump } : null} />}
+				{quote && <ReplyBar reply={quote} quoteLabel={replyLabel} mentionLabel={null} onCancel={() => { clearReplyDraft(replyKey); focusTa(); }} onJump={onJump} jump={jumpState ? { s: jumpState.s, retry: onRetryJump } : null} />}
 				{historySend && <HistorySendNotice state={historySend} onViewLatest={onViewLatest} onDismiss={onDismissHistorySend} />}
 				{sendErr && <div className="pb-2 text-xs text-red-600 dark:text-red-400" data-testid="send-error">{sendErr}</div>}
 				<AttachTray files={files} pending={pending} uploading={uploading} error={upErr} onRemove={(id) => setFiles((x) => x.filter((y) => y.fileId !== id))} onRemovePending={removePending} />
@@ -424,15 +436,17 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 	);
 }
 
-/** 左栏开关：窄屏打开抽屉；宽屏下左栏收起时显示，点击展开 */
+/** 左栏开关：抽屉态（窄屏或工作区挤出临时折叠）打开抽屉；宽屏手动收起时点击展开 */
 export function SideToggle() {
 	const width = useWindowWidth();
 	const layout = useStore((s) => s.layout);
-	const { sideDocked, sideDrawer } = resolveLayout(width, layout);
+	const previewOpen = useWorkspace((s) => !!s.active && !s.collapsed);
+	const { sideDocked, sideDrawer } = resolveLayout(width, layout, previewOpen);
 	if (sideDocked) return null;
 	return (
 		<button
 			className="pa-icon-btn ghost"
+			data-testid="side-toggle"
 			onClick={() => (sideDrawer ? useStore.getState().set({ drawer: true }) : useStore.getState().setLayout({ sideCollapsed: false }))}
 			aria-label={sideDrawer ? "打开助理列表" : "展开助理列表"}
 			title={sideDrawer ? "打开助理列表" : "展开助理列表"}

@@ -1,8 +1,9 @@
 import { MAX_UPLOAD_SIZE } from "@pi-assistant/shared";
 import type { UploadFn } from "../upload";
 import { AlertCircle, Download, File as FileIc, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Loader2, Paperclip, Presentation, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { download } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { download, getTargetEpoch } from "../api";
+import { clearAttachmentDraft, EMPTY_ATTACHMENT_DRAFTS, setAttachmentDraft, useAttachmentDrafts } from "../attachmentDrafts";
 import { useCachedBlobUrl } from "../hooks/useBlobUrl";
 import type { Attachment } from "../types";
 import { openFilePreview } from "./FilePreview";
@@ -118,15 +119,24 @@ const SEES: Record<ReturnType<typeof fileKind>, string> = {
 	other: "助理会拿到文件路径，可以用工具打开",
 };
 
-export function useAttachUploader(uploadFn: UploadFn) {
-	const [files, setFiles] = useState<Attachment[]>([]);
+export function useAttachUploader(uploadFn: UploadFn, draftKey?: string) {
+	const [localFiles, setLocalFiles] = useState<Attachment[]>([]);
+	const bucketFiles = useAttachmentDrafts((s) => (draftKey ? s.drafts[draftKey] ?? EMPTY_ATTACHMENT_DRAFTS : EMPTY_ATTACHMENT_DRAFTS));
+	const files = draftKey ? bucketFiles : localFiles;
+	const keyRef = useRef(draftKey);
+	keyRef.current = draftKey;
+	const setFiles = useCallback((next: Attachment[] | ((prev: Attachment[]) => Attachment[])) => {
+		const k = keyRef.current;
+		if (k) setAttachmentDraft(k, next);
+		else setLocalFiles(next);
+	}, []);
 	const [pending, setPending] = useState<Pending[]>([]);
 	const [uploading, setUploading] = useState(0);
 	const [error, setError] = useState("");
 	const fn = useRef(uploadFn);
 	fn.current = uploadFn;
 	const seq = useRef(0);
-	const selectionOrder = useRef(new WeakMap<Attachment, number>());
+	const selectionOrder = useRef(new Map<string, number>());
 	const mounted = useRef(true);
 	const controllers = useRef(new Map<string, AbortController>());
 	// 本地预览仅供托盘使用，移除不会打断已打开的服务端图片查看器。
@@ -146,6 +156,13 @@ export function useAttachUploader(uploadFn: UploadFn) {
 		mounted.current = true;
 		return () => { mounted.current = false; cancelAll(); };
 	}, []);
+	useEffect(() => {
+		if (!draftKey) return;
+		cancelAll();
+		setPending([]);
+		setUploading(0);
+		setError("");
+	}, [draftKey]);
 	const removePending = (key: string) => {
 		controllers.current.get(key)?.abort();
 		if (controllers.current.delete(key)) setUploading(controllers.current.size);
@@ -154,7 +171,9 @@ export function useAttachUploader(uploadFn: UploadFn) {
 	};
 	const addFiles = async (list: FileList | File[]) => {
 		setError("");
-		// 先登记整批，排队中的附件也可以立即取消，卸载后不会再开始下一份。
+		const uploadKey = keyRef.current;
+		const uploadEpoch = getTargetEpoch();
+		// 先登记整批，排队中的附件也可以立即取消，卸载或切对话后不会再开始下一份。
 		const queue: { f: File; key: string; order: number; controller: AbortController }[] = [];
 		for (const raw of Array.from(list)) {
 			const f = raw.name && raw.name !== "image.png" ? raw : new File([raw], `粘贴的图片-${Date.now()}.${raw.type.split("/")[1] || "png"}`, { type: raw.type });
@@ -173,26 +192,35 @@ export function useAttachUploader(uploadFn: UploadFn) {
 		}
 		setUploading(controllers.current.size);
 		for (const { f, key, order, controller } of queue) {
-			if (controller.signal.aborted) continue;
+			if (controller.signal.aborted || uploadEpoch !== getTargetEpoch() || uploadKey !== keyRef.current) continue;
 			try {
 				const info = await fn.current(f, (confirmed) => {
-					if (!controller.signal.aborted && mounted.current) setPending((p) => p.map((x) => x.key === key ? { ...x, confirmed } : x));
+					if (!controller.signal.aborted && mounted.current && uploadEpoch === getTargetEpoch()) setPending((p) => p.map((x) => x.key === key ? { ...x, confirmed } : x));
 				}, controller.signal);
-				if (controller.signal.aborted || !mounted.current) continue;
+				if (controller.signal.aborted || !mounted.current || uploadEpoch !== getTargetEpoch() || uploadKey !== keyRef.current) continue;
 				// 独立批次可能先后返回颠倒，已完成列表仍按用户选择顺序排列。
-				selectionOrder.current.set(info, order);
-				setFiles((x) => [...x, info].sort((a, b) => (selectionOrder.current.get(a) ?? 0) - (selectionOrder.current.get(b) ?? 0)));
+				selectionOrder.current.set(info.fileId, order);
+				const append = (x: Attachment[]) => [...x.filter((it) => it.fileId !== info.fileId), info].sort((a, b) => (selectionOrder.current.get(a.fileId) ?? 0) - (selectionOrder.current.get(b.fileId) ?? 0));
+				if (uploadKey) setAttachmentDraft(uploadKey, append);
+				else setLocalFiles(append);
 				dropPreview(key);
 				setPending((p) => p.filter((x) => x.key !== key));
 			} catch (e) {
-				if (!controller.signal.aborted && mounted.current) setPending((p) => p.map((x) => x.key === key ? { ...x, error: (e as Error).message } : x));
+				if (!controller.signal.aborted && mounted.current && uploadEpoch === getTargetEpoch() && uploadKey === keyRef.current) setPending((p) => p.map((x) => x.key === key ? { ...x, error: (e as Error).message } : x));
 			} finally {
 				controllers.current.delete(key);
 				if (mounted.current) setUploading(controllers.current.size);
 			}
 		}
 	};
-	const clear = () => { cancelAll(); setFiles([]); setPending([]); setUploading(0); setError(""); };
+	const clear = useCallback(() => {
+		cancelAll();
+		if (keyRef.current) clearAttachmentDraft(keyRef.current);
+		else setLocalFiles([]);
+		setPending([]);
+		setUploading(0);
+		setError("");
+	}, []);
 	return { files, setFiles, pending, uploading, error, addFiles, removePending, clear };
 }
 

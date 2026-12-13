@@ -1,6 +1,7 @@
 import { Loader2, Mail, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
 import { Button, cx, Help, Input, avatarText, useConfirm } from "./ui";
 
@@ -43,6 +44,8 @@ export function EmailSettings() {
 	const delRef = useRef(false);
 	const load = () => api("/api/email").then(setD);
 	useEffect(() => void load(), [v]);
+	const formDirty = Boolean(d && form && (form.address.trim() || form.password.trim() || form.name.trim() || form.imapHost?.trim() || form.smtpHost?.trim()));
+	useSettingsDirtyGuard("email-form", "添加邮箱", formDirty);
 	if (!d) return null;
 	const del = async (a: Account) => {
 		if (delRef.current) return;

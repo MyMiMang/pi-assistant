@@ -26,7 +26,7 @@ import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { locateRoomMessage, type LocateResult } from "../replies-api";
 import { peerAskDisplay, PeerWrap } from "./RoomPeer";
 import { ProjectTagged, useProjectRows } from "./RoomProjectFilter";
-import { recallActions } from "../recall-api"; import { ReplyBar, HistorySendNotice, useComposerInset, useHistorySendFeedback, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
+import { recallActions } from "../recall-api"; import { ReplyBar, HistorySendNotice, useChatScrollStick, useHistorySendFeedback, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
 export { memberOf } from "../member-status";
 
 export function StackedAvatars({ room, size = 22, max = 3 }: { room: Room; size?: number; max?: number }) {
@@ -60,7 +60,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	const [settings, setSettings] = useState(false);
 	const [drag, setDrag] = useState(false);
 	const { older, resetOlder, loadOlder } = useRoomOlderLoader(roomId, scroller, stick, (rid) => useStore.getState().roomMsgs[rid]?.[0], (rid, more) => useStore.setState((s) => ({ roomMsgs: { ...s.roomMsgs, [rid]: mergeMessages(more, s.roomMsgs[rid]) } })));
-	const composer = useRef<{ addFiles: (f: FileList | File[]) => void }>(null);
+	const composer = useRef<{ addFiles: (f: FileList | File[]) => void; focus: () => void }>(null);
 	const composerWrap = useRef<HTMLDivElement>(null);
 	// ---- 引用回复（draft 按群分桶；右键 / 长按只是辅助入口）
 	const rKey = replyDraftKey.room(roomId);
@@ -70,6 +70,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	const onQuote = useCallback((m: Message) => {
 		const { rKey: k, room: rm, agents: ag } = cbRef.current;
 		setReplyDraft(k, buildReplyRef(m, m.role === "user" ? { id: "user", name: "我" } : { id: m.agent_id, name: memberOf(rm, ag, m.agent_id).name }));
+		composer.current?.focus();
 	}, []);
 	const ensureLoaded = useCallback((r: LocateResult) => {
 		// 用服务端有界上下文窗口替换当前群列表：目标一定在窗口里、窗口内连续无洞；窗口外不预加载。
@@ -88,16 +89,15 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	const onRecall = useCallback((m: Message) => recallActions(cbRef.current.rKey).onRecall(m), []);
 	const onReedit = useCallback((text: string) => recallActions(cbRef.current.rKey).onReedit(text), []);
 	const replyCtx = useReplyContext(onQuote, undefined, undefined, onRecall);
-	useComposerInset(scroller, composerWrap, stick);
+	const { handleScroll, pinToBottom } = useChatScrollStick(scroller, stick, readingHistory, room ? roomId : "");
 	const scrollRaf = useRef(0);
 	useLayoutEffect(() => {
 		if (!stick.current || !scroller.current || scrollRaf.current) return;
 		scrollRaf.current = requestAnimationFrame(() => {
 			scrollRaf.current = 0;
-			const el = scroller.current;
-			if (el && stick.current) el.scrollTop = el.scrollHeight;
+			pinToBottom();
 		});
-	}, [roomId, list, room?.state.running, room?.state.current?.agentId]);
+	}, [roomId, list, room?.state.running, room?.state.current?.agentId, pinToBottom]);
 	useEffect(() => () => { if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current); }, []);
 	useEffect(() => {
 		stick.current = true;
@@ -154,10 +154,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 			<div
 				ref={scroller}
 				className="pa-scroll"
-				onScroll={(e) => {
-					const el = e.currentTarget;
-					stick.current = !readingHistory.current && el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-				}}
+				onScroll={(e) => handleScroll(e.currentTarget)}
 			>
 				<div className="pa-thread-body">
 					{list.length >= ROOM_PAGE && older !== "end" && (
@@ -258,20 +255,21 @@ const RoomBotTurn = memo(function RoomBotTurn({ row, room, agents, list, live, o
 
 // ------------------------------------------------------------------ 输入框：@ 选择（桌面弹出层，手机底部面板）
 const ALL = { agentId: "__all", name: "所有人" } as const;
-function RoomComposer({ onSend, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, room, running, drag, ref, replyKey, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; room: Room; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void }>; replyKey: string; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
+function RoomComposer({ onSend, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, room, running, drag, ref, replyKey, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; room: Room; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void; focus: () => void }>; replyKey: string; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
 	// 草稿按群分桶（与 1:1 输入框同一份草稿 store）：切群不丢字、不串群
 	const text = useComposerDrafts((s) => s.drafts[replyKey] ?? "");
 	const setText = (v: string) => setComposerDraft(replyKey, v);
 	const quote = useReplyDrafts((s) => s.drafts[replyKey] ?? null);
-	const { files, setFiles, pending, uploading, error: upErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => uploadRoom(room.id, f, progress, signal));
-	if (ref && typeof ref === "object") (ref as React.RefObject<{ addFiles: typeof addFiles } | null>).current = { addFiles };
+	const { files, setFiles, pending, uploading, error: upErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => uploadRoom(room.id, f, progress, signal), replyKey);
+	const ta = useRef<HTMLTextAreaElement>(null);
+	const isTouch = matchMedia("(pointer: coarse)").matches;
+	const focusTa = useCallback(() => { if (!isTouch) requestAnimationFrame(() => ta.current?.focus()); }, [isTouch]);
+	if (ref && typeof ref === "object") (ref as React.RefObject<{ addFiles: typeof addFiles; focus: typeof focusTa } | null>).current = { addFiles, focus: focusTa };
 	const [picked, setPicked] = useState<string[]>([]);
 	const [q, setQ] = useState<{ at: number; query: string } | null>(null);
 	const [hi, setHi] = useState(0);
 	const [sheet, setSheet] = useState(false);
 	const [err, setErr] = useState("");
-	const ta = useRef<HTMLTextAreaElement>(null);
-	const isTouch = matchMedia("(pointer: coarse)").matches;
 	const narrow = typeof window !== "undefined" && window.innerWidth < 640;
 	const members = room.members.filter((m) => !m.left && !m.deleted);
 	// 引用 + @ 的目标标签（展示用；最终由后端裁定）
@@ -338,6 +336,7 @@ function RoomComposer({ onSend, onSentInHistory, historySend, onViewLatest, onDi
 			const mentions = liveMentions(curPicked, curText, (id) => members.find((m) => m.agentId === id)?.name);
 			const payload = roomSendBody(curText, mentions, curFiles.map((f) => f.fileId), curQuote?.messageId, clientId);
 			onSend();
+			focusTa();
 			useStore.getState().addOptimisticRoomMessage(room.id, optimisticMessage(clientId, curText, curFiles, curQuote, { agentId: room.managerId ?? "", roomId: room.id }));
 			return {
 				post: async () => {
@@ -388,7 +387,7 @@ function RoomComposer({ onSend, onSentInHistory, historySend, onViewLatest, onDi
 			<div className={cx("pa-composer relative @container", drag && "drag")}>
 				{q && !sheet && <div className="pa-mention-pop">{list}</div>}
 				{drag && <div className="pointer-events-none pb-2 text-center text-sm text-accent">松开即可把文件发到群里</div>}
-				{quote && <ReplyBar reply={quote} quoteLabel={target.quoteLabel} mentionLabel={target.mentionLabel} unavailable={target.unavailable} onCancel={() => clearReplyDraft(replyKey)} onJump={onJump} jump={jumpState ? { s: jumpState.s, retry: onRetryJump } : null} />}
+				{quote && <ReplyBar reply={quote} quoteLabel={target.quoteLabel} mentionLabel={target.mentionLabel} unavailable={target.unavailable} onCancel={() => { clearReplyDraft(replyKey); focusTa(); }} onJump={onJump} jump={jumpState ? { s: jumpState.s, retry: onRetryJump } : null} />}
 				{historySend && <HistorySendNotice state={historySend} onViewLatest={onViewLatest} onDismiss={onDismissHistorySend} />}
 				<AttachTray files={files} pending={pending} uploading={uploading} error={upErr} onRemove={(id) => setFiles((x) => x.filter((y) => y.fileId !== id))} onRemovePending={removePending} />
 				{err && <div className="pb-2 text-xs text-red-600 dark:text-red-400">{err}</div>}

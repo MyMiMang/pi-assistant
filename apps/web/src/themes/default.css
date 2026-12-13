@@ -211,7 +211,7 @@
 
 /* ---- 居中大留白消息流（单聊 AI 直落画布，群聊保留成员头像与名字） ---- */
 [data-skin=default] .pa-scroll {
-	padding: 24px 28px 168px;
+	padding: 24px 28px 24px;
 }
 [data-skin=default] .pa-thread-body {
 	max-width: min(740px, 100%);
@@ -410,9 +410,9 @@
 	border-color: var(--line-strong);
 }
 
-/* ---- 底部悬浮输入框：克制焦点 + 工具行去框化 ---- */
+/* ---- 底部正常流输入框：克制焦点 + 工具行去框化 ---- */
 [data-skin=default] .pa-composer-wrap {
-	padding: 0 24px 18px;
+	padding: 8px 24px 18px;
 }
 [data-skin=default] .pa-composer {
 	max-width: 740px;
@@ -511,12 +511,15 @@
 		padding-top: calc(10px + env(safe-area-inset-top, 0px));
 	}
 	[data-skin=default] .pa-scroll {
-		padding: 16px 14px 160px;
+		padding: 16px 14px 20px;
 	}
 	[data-skin=default] .pa-msg.user .pa-bubble {
 		max-width: 86%;
 	}
 	[data-skin=default] .pa-composer-wrap {
-		padding: 0 10px calc(10px + env(safe-area-inset-bottom));
+		padding: 6px 10px calc(10px + env(safe-area-inset-bottom));
+	}
+	html.pa-kb-open [data-skin=default] .pa-composer-wrap {
+		padding-bottom: 10px;
 	}
 }

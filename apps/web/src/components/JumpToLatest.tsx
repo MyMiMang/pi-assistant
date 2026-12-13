@@ -83,13 +83,13 @@ export function JumpToLatest({
 	useEffect(() => {
 		const s = scroller.current;
 		if (!s) return;
-		// 位置：避开输入框和群聊输入框上方的状态条（谁在说话 / 排队），取它们里最靠上的那个往上 12px。
-		// 每次滚动 / 尺寸变化时现量（输入框在聊天记录加载完才出现，不能只在挂载时量一次）。
+		// 位置：贴着 .pa-scroll 下沿往上 12px（正常流下自然位于输入框、分支提示条与群状态条之上）。
 		const place = () => {
-			const host = s.parentElement, w = wrap.current;
-			if (!host || !w) return;
-			const tops = [w, ...host.querySelectorAll<HTMLElement>(":scope > .pa-room-status")].map((el) => el.getBoundingClientRect().top);
-			setBottom(Math.round(host.getBoundingClientRect().bottom - Math.min(...tops) + 12));
+			const host = s.parentElement;
+			if (!host) return;
+			const w = wrap.current;
+			const bottomEdge = Math.min(s.getBoundingClientRect().bottom, w ? w.getBoundingClientRect().top : Infinity);
+			setBottom(Math.max(12, Math.round(host.getBoundingClientRect().bottom - bottomEdge + 12)));
 		};
 		const check = () => {
 			const nextAway = s.scrollHeight - s.scrollTop - s.clientHeight > s.clientHeight;

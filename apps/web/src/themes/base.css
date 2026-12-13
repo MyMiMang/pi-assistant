@@ -70,7 +70,7 @@ html{--mo-scale:1;--mo-glow:1;--mo-style:smooth}
 .pa-history-window{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;align-self:center;max-width:100%;padding:6px 10px;border:1px dashed var(--line);border-radius:var(--r,12px);background:var(--hover);color:var(--mut);font-size:12.5px}
 .pa-history-note{color:var(--mut2)}
 .pa-history-actions{display:flex;gap:6px;align-items:center}
-.pa-scroll{flex:1;overflow:auto;padding:28px 24px 200px}
+.pa-scroll{flex:1;min-height:0;overflow:auto;padding:24px 24px 24px}
 .pa-thread-body{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
 .pa-day{align-self:center;font-size:12px;color:var(--mut2)}
 .pa-msg.user{display:flex;justify-content:flex-end}
@@ -150,7 +150,7 @@ html{--mo-scale:1;--mo-glow:1;--mo-style:smooth}
 .pa-opt.picked{border-color:var(--acc);background:var(--acc-soft);box-shadow:inset 0 0 0 1px var(--acc)}
 .pa-opt.picked::after{content:"✓";flex:none;margin-left:8px;color:var(--acc);font-weight:700}
 /* composer */
-.pa-composer-wrap{position:absolute;left:0;right:0;bottom:0;padding:0 24px 16px;background:linear-gradient(transparent,var(--fade,var(--bg)) 40%)}
+.pa-composer-wrap{position:relative;flex-shrink:0;padding:8px 24px 16px;background:transparent}
 .pa-composer{max-width:760px;margin:0 auto;border:1px solid var(--line);border-radius:var(--r-comp,22px);background:var(--card);box-shadow:var(--comp-shadow,var(--shadow));padding:12px 12px 10px 16px;transition:border-color .2s,box-shadow .2s}
 .pa-composer:focus-within{border-color:var(--acc);box-shadow:var(--comp-shadow,var(--shadow)),0 0 0 4px var(--acc-soft)}
 .pa-composer-input{min-height:24px;outline:none;padding:2px 0 10px}
@@ -201,7 +201,6 @@ html{--mo-scale:1;--mo-glow:1;--mo-style:smooth}
 /* 问题卡片选项：一律一行一个（不再在宽屏横向排成 chips）；整行可点、左对齐。 */
 .pa-opts{flex-direction:column;flex-wrap:nowrap}
 .pa-opt{flex:1 1 auto;width:100%;white-space:normal}
-.pa-scroll{padding-bottom:150px}
 /* 允许操作这台电脑时的提示条（聊天顶部，带一键暂停） */
 .pa-hostbar-wrap{position:relative;height:0;z-index:20;display:flex;justify-content:center;pointer-events:none}
 .pa-hostbar{pointer-events:auto;position:absolute;top:6px;display:inline-flex;align-items:center;gap:7px;max-width:min(560px,calc(100% - 32px));height:28px;padding:0 4px 0 10px;border-radius:999px;font-size:12px;line-height:1;background:color-mix(in oklab,var(--card) 88%,var(--warn,#f59e0b));color:var(--fg);border:1px solid color-mix(in oklab,var(--warn,#f59e0b) 35%,var(--line));box-shadow:0 4px 14px rgba(0,0,0,.08);backdrop-filter:blur(8px)}
@@ -306,7 +305,7 @@ button.pa-room-sum{border:0;cursor:pointer}button.pa-room-sum:hover{background:c
 .pa-peer-head .pa-quoted{margin:0;flex:1 1 180px;min-width:0}
 .pa-peer-to{font-size:12px;color:var(--mut)}
 .pa-peer{display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%;padding-left:8px;border-left:2px solid var(--acc-soft)}
-.pa-room-status{display:flex;flex-wrap:wrap;gap:6px;padding:4px 16px 0;max-width:100%;overflow:hidden}
+.pa-room-status{flex-shrink:0;display:flex;flex-wrap:wrap;gap:6px;padding:6px 24px 2px;width:100%;max-width:760px;margin:0 auto;overflow:hidden}
 .pa-room-st{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:999px;background:var(--acc-soft);color:var(--fg);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pa-room-st.muted{background:var(--hover);color:var(--mut)}
 .pa-room-hint{font-size:12px;color:var(--mut2);min-width:0}

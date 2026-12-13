@@ -24,7 +24,7 @@ body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--fo
 .pa-app > .pa-drawer, .pa-app > .pa-chat { position: relative; z-index: 1; }
 .pa-app > .pa-drawer { width: var(--side-w, 264px); flex-shrink: 0; }
 .pa-sidebar { overflow: hidden; }
-.pa-chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pa-chat { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .pa-app.side-drawer > .pa-drawer { position: fixed; z-index: 50; inset: 0 auto 0 0; width: min(300px, 85vw); }
 @keyframes pa-slide-in { from { transform: translateX(24px); opacity: .6; } to { transform: none; opacity: 1; } }
 /* 拖动手柄：贴在栏的边缘，悬停时显示一条强调色细线 */
@@ -38,8 +38,8 @@ body.pa-resizing { cursor: col-resize; user-select: none; }
 body.pa-resizing .pa-chat, body.pa-resizing .pa-pane { pointer-events: none; }
 .pa-drawer > .pa-sidebar { width: 100%; height: 100%; }
 
-/* 聊天区：消息流 + 悬浮输入框 */
-.pa-scroll { flex: 1; overflow: auto; padding: 24px 24px 170px; }
+/* 聊天区：独立滚动消息流 + 正常文档流输入区 */
+.pa-scroll { flex: 1; min-height: 0; overflow: auto; padding: 24px 24px 24px; }
 .pa-thread-body { max-width: min(760px, 100%); margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
 .pa-msg { position: relative; }
 .pa-msg.user { flex-direction: column; align-items: flex-end; }
@@ -77,8 +77,8 @@ body.pa-resizing .pa-chat, body.pa-resizing .pa-pane { pointer-events: none; }
 
 .caret::after { content: "▍"; animation: pa-blink 1s steps(1) infinite; margin-left: 1px; color: var(--acc); }
 @media (max-width: 820px) {
-  .pa-scroll { padding: 16px 12px 160px; }
-  .pa-composer-wrap { padding: 0 10px calc(10px + env(safe-area-inset-bottom)); }
+  .pa-scroll { padding: 16px 12px 20px; }
+  .pa-composer-wrap { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
   /* 键盘弹起时收起底部安全区留白，输入栏贴着键盘（视觉高度由 viewport.ts 写进 --pa-vvh） */
   html.pa-kb-open .pa-composer-wrap { padding-bottom: 10px; }
   /* 手机：机器人消息不留左侧头像列，左右边距对称（以前规则写的是 .pa-av，但头像组件外层不是这个类，规则没生效，整列右移约 38px） */
@@ -106,6 +106,7 @@ html[data-user-accent] .pa-ui-primary { background: var(--acc); color: var(--acc
 .pa-preview-inner { width: 200%; height: 300px; transform: scale(.5); transform-origin: 0 0; pointer-events: none; }
 .pa-preview .pa-bg-layer { position: absolute; }
 .pa-preview .pa-chat { position: relative; }
+.pa-preview .pa-composer-wrap { margin-top: auto; }
 .pa-preview .pa-app { background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 14px; }
 .pa-side-collapse { margin-left: 2px; }
 .pa-app.side-drawer .pa-side-collapse { display: none; }
@@ -175,8 +176,6 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
   .pa-scroll::-webkit-scrollbar-track { background: transparent; }
   .pa-scroll::-webkit-scrollbar-thumb { border-radius: 999px; border: 2px solid transparent; background-clip: content-box; background-color: color-mix(in srgb, var(--fg) 22%, transparent); }
   .pa-scroll::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--fg) 40%, transparent); }
-  /* 输入框浮层不要压住滚动条槽，否则底部 thumb 会被渐变压在下面 */
-  .pa-composer-wrap { right: var(--pa-sbw, 10px); }
 }
 /* Windows / Linux 桌面（desktopChrome.ts 加 .pa-classic-sb）：系统经典滚动条是浅色带箭头的，所有滚动区域统一成上面的细滚动条，跟主题走；Mac 不加这个 class，保持系统覆盖式 */
 .pa-classic-sb *::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -188,7 +187,6 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
 @supports not selector(::-webkit-scrollbar) {
   @media (hover: hover) and (pointer: fine) {
     .pa-scroll { scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg) 22%, transparent) transparent; }
-    .pa-composer-wrap { right: var(--pa-sbw, 10px); }
   }
 }
 .pa-thread-body, .pa-thread-body > *, .pa-msg { min-width: 0; max-width: 100%; }
@@ -215,7 +213,7 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
 @media (hover: none) { .pa-quote-btn { color: var(--mut); border-color: var(--line); background: var(--card); } }
 @media (max-width: 820px) { .pa-quote-btn-txt { display: inline; } }
 @media (max-width: 420px) { [data-testid="fork-btn"] .pa-quote-btn-txt { display: none; } }
-.pa-fork-notice { display: flex; align-items: center; gap: 8px; margin: 0 auto 6px; max-width: 92%; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--mut); font-size: 12px; }
+.pa-fork-notice { flex-shrink: 0; display: flex; align-items: center; gap: 8px; margin: 6px auto 2px; max-width: min(760px, 92%); padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--mut); font-size: 12px; }
 .pa-fork-notice.error { color: color-mix(in srgb, var(--danger, #dc2626) 80%, var(--fg)); border-color: color-mix(in srgb, var(--danger, #dc2626) 35%, transparent); }
 .pa-fork-notice button { margin-left: auto; color: inherit; opacity: .7; }
 

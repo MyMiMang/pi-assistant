@@ -15,6 +15,7 @@ import { fitThinkingLevel } from "../thinking-slider";
 import { LatestWrite, SerialWriteQueue } from "../latest-write";
 import { thinkingLevelsFor } from "@pi-assistant/shared";
 import { TaskInstructions, TaskRow, taskLive, taskStatus, taskTitle } from "./Tasks";
+import { useChatScrollStick } from "./MessageReply";
 import type { HelperBrief } from "../member-status";
 
 type Model = { provider: string; id: string; name?: string; providerName?: string; reasoning?: boolean };
@@ -85,9 +86,10 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 		const t = setInterval(() => void loadDetail(), 1000);
 		return () => clearInterval(t);
 	}, [visible, isLiveSubagent, conn, loadDetail]);
+	const { handleScroll, pinToBottom } = useChatScrollStick(scroller, stick, undefined, id);
 	useLayoutEffect(() => {
-		if (stick.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-	}, [d]);
+		pinToBottom();
+	}, [d, pinToBottom]);
 	useLayoutEffect(() => {
 		if (ta.current) { ta.current.style.height = "auto"; ta.current.style.height = `${Math.min(ta.current.scrollHeight, 200)}px`; }
 	}, [text]);
@@ -178,7 +180,7 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 				<WorkspaceButton />
 			</header>
 			{d?.subagent.task ? <div className="shrink-0 border-b border-line px-4 py-2"><TaskInstructions text={d.subagent.task} label="查看任务说明（完整指令）" /></div> : null}
-			<div ref={scroller} className="pa-scroll" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120; }}>
+			<div ref={scroller} className="pa-scroll" onScroll={(e) => handleScroll(e.currentTarget)}>
 				<div className="pa-thread-body">
 					{rows.map((r) => r.kind === "day" ? <div key={r.id} className="pa-day">{r.label}</div> : r.kind === "user" ? <UserMsg key={r.m.id} m={r.m} /> : r.kind === "system" ? <SystemMsg key={r.m.id} m={r.m} canContinue={false} /> : <BotTurn key={r.id} row={r} agent={avatar} live={running && r === last} />)}
 					{running && last?.kind !== "bot" && <BotTurn row={null} agent={avatar} live />}

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ApiError, connectWs, getConn, refreshFromRendezvous, saveConn } from "./api";
 import Chat from "./components/Chat";
@@ -10,6 +10,7 @@ import { Button } from "./components/ui";
 import { useStore } from "./store";
 import { isRoomLoading } from "./room-history";
 import { clampSide, resolveLayout, SIDE, useWindowWidth } from "./layout";
+import { hasOpenModalLayer } from "./modal-stack";
 import { Resizer } from "./components/Resizer";
 import { BRAND } from "@pi-assistant/shared";
 import { SubagentChat } from "./components/Subagents";
@@ -53,10 +54,39 @@ function TargetApp() {
 		currentConv: s.current ? s.convs[s.current]?.current : undefined,
 	})));
 	const width = useWindowWidth();
-	const L = resolveLayout(width, layout);
 	const dockShown = useSidePanelShown();
+	const L = resolveLayout(width, layout, dockShown);
 	const workspaceExpanded = useWorkspace((s) => s.expanded);
 	const workspaceCoversChat = dockShown && (!L.previewDocked || workspaceExpanded);
+	const settingsOpen = !!settings;
+	const drawerOpen = L.sideDrawer && drawer && !workspaceCoversChat;
+	const drawerInert = settingsOpen || workspaceCoversChat || (L.sideDrawer && !drawer);
+	const chatInert = settingsOpen || workspaceCoversChat || drawerOpen;
+	useEffect(() => {
+		if (!L.sideDrawer && drawer) useStore.getState().set({ drawer: false });
+	}, [L.sideDrawer, drawer]);
+	const wasDrawerOpenRef = useRef(false);
+	useEffect(() => {
+		const was = wasDrawerOpenRef.current;
+		wasDrawerOpenRef.current = drawerOpen;
+		if (was && !drawerOpen && !settingsOpen && !workspaceCoversChat) {
+			const active = document.activeElement;
+			const drawerEl = document.querySelector(".pa-drawer");
+			if (!active || active === document.body || drawerEl?.contains(active)) {
+				document.querySelector<HTMLElement>('[data-testid="side-toggle"]')?.focus();
+			}
+		}
+	}, [drawerOpen, settingsOpen, workspaceCoversChat]);
+	useEffect(() => {
+		if (!drawerOpen || settingsOpen) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || hasOpenModalLayer() || document.querySelector('.pa-modal, .pa-settings-page, [data-testid=image-viewer], [role="menu"]')) return;
+			e.preventDefault();
+			useStore.getState().set({ drawer: false });
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [drawerOpen, settingsOpen]);
 	const [fatal, setFatal] = useState<null | "unpaired" | "offline">(null);
 	/** 模型配置已存在但此刻读不出（凭据 / 目录暂时失败）：提示可恢复错误，不重走首次向导覆盖配置 */
 	const [modelWarnClosed, setModelWarnClosed] = useState(false);
@@ -190,19 +220,19 @@ function TargetApp() {
 				<i className="pa-b2" />
 				<i className="pa-b3" />
 			</div>
-			{/* 左侧：助理列表（手机上为抽屉） */}
+			{/* 左侧：助理列表（手机/临时折叠为抽屉） */}
 			{L.sideDrawer && !workspaceCoversChat && <div className={`fixed inset-0 z-40 bg-black/40 transition-opacity ${drawer ? "opacity-100" : "pointer-events-none opacity-0"}`} onClick={() => useStore.getState().set({ drawer: false })} />}
 			{(L.sideDocked || L.sideDrawer) && (
-				<div inert={workspaceCoversChat} className={`pa-drawer transition-transform ${L.sideDrawer ? (drawer ? "translate-x-0" : "-translate-x-[110%]") : ""}`}>
+				<div inert={drawerInert} className={`pa-drawer transition-transform ${L.sideDrawer ? (drawer ? "translate-x-0" : "-translate-x-[110%]") : ""}`}>
 					<Sidebar />
 					{L.sideDocked && <Resizer side="right" value={layout.sideW} onChange={(v) => useStore.getState().setLayout({ sideW: clampSide(v) })} onReset={() => useStore.getState().setLayout({ sideW: SIDE.def })} onCollapse={() => useStore.getState().setLayout({ sideCollapsed: true })} label="调整助理列表宽度" />}
 				</div>
 			)}
-			<main className="pa-chat" inert={workspaceCoversChat}>
+			<main className="pa-chat" inert={chatInert}>
 				<div className="pa-chat" style={{ display: subagent ? "none" : undefined }} data-testid="main-conversation">{room ? <RoomChat roomId={room} /> : current ? <Chat agentId={current} /> : null}</div>
 				{tabs.map((tab) => <div key={tab.id} className="pa-chat" style={{ display: subagent === tab.id ? undefined : "none" }}><SubagentChat id={tab.id} visible={subagent === tab.id} room={tab.roomId ?? undefined} /></div>)}
 			</main>
-			<SidePanelDock docked={L.previewDocked} width={L.previewW} />
+			<SidePanelDock docked={L.previewDocked} width={L.previewW} inert={settingsOpen || drawerOpen} />
 			{!!settings && <Suspense fallback={null}><Settings /></Suspense>}
 			<ThemePreviewBanner />
 			<DeviceApproval />
