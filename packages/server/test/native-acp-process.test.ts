@@ -42,6 +42,8 @@ test("native profile：独立 HOME / env、Gemini空env和边界配置在启动�
 		const info = JSON.parse(text(items));
 		assert.equal(info.env.HOME, nativeAcpHome(root, "gemini"));
 		assert.equal(info.env.GEMINI_CLI_HOME, info.env.HOME);
+		assert.equal(info.env.GIT_TERMINAL_PROMPT, "0");
+		assert.equal(info.env.GCM_INTERACTIVE, "never");
 		assert.deepEqual(info.settings.context.memoryBoundaryMarkers, []);
 		assert.equal(readFileSync(join(root, "work/.gemini/.env"), "utf8"), "");
 		assert.equal(info.cwd, realpathSync(join(root, "work")));
@@ -149,29 +151,53 @@ test("原生工具是独立补丁事件，标题含pia也不生成Pi工具调用
 	assert.deepEqual((blocks[0] as { content: unknown[] }).content, content);
 });
 
-test("原生步骤与真实HTTP桥调用混合：原生0次Pi调用，桥仅执行一次并回填", async () => {
+test("原生步骤与真实 HTTP 桥混合：仅桥调用一次 Pi，等待回填不超时，成功回填刷新计时", async () => {
+	const clock = new FakeClock();
 	const bridge = new ToolBridge();
 	const server = createServer(async (req, res) => {
 		const chunks: Buffer[] = [];
 		for await (const chunk of req) chunks.push(Buffer.from(chunk));
 		const run = bridge.authorize(req.url!.split("/").pop()!, req.headers.authorization?.replace(/^Bearer /, ""));
 		if (!run) { res.writeHead(401).end(); return; }
-		const reply = await run.handleMessage(JSON.parse(Buffer.concat(chunks).toString()));
+		const msg = JSON.parse(Buffer.concat(chunks).toString());
+		if (msg.method === "tools/call") clock.advance(50); // 桥调用晚于上一条 ACP 进展。
+		const reply = await run.handleMessage(msg);
 		res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
 	});
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 	try {
-		const r = await run("mixed", { bridge, bridgeBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, tools: [{ name: "echo", description: "echo", inputSchema: { type: "object" } }] }, async (p, items) => {
-			await waitFor(() => items.some((i) => i.type === "tools_ready"));
+		const r = await run("mixed", {
+			clock, inactivityMs: 100, toolInactivityMs: 300,
+			bridge, bridgeBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+			tools: [{ name: "echo", description: "echo", inputSchema: { type: "object" } }],
+		}, async (p, items) => {
+			await waitFor(() => items.some(i => i.type === "tools_ready") && items.some(i => i.type === "native_tool" && i.status === "pending"));
 			const calls = items.filter((i) => i.type === "tool_call");
 			assert.equal(calls.length, 1);
 			assert.equal(calls[0].name, "echo");
-			p.resolveTool(calls[0].key, { content: [{ type: "text", text: "echo-result" }] });
+			const deadlines = () => [...clock.timers.values()].map(t => t.at);
+			assert.equal(p.bridgeRun.pendingCount, 1);
+			assert.deepEqual(deadlines(), [clock.now() + 300], "收到工具调用也算进展");
+			clock.advance(301);
+			assert.equal(p.wasAborted, false, "Pi 仍在执行工具，不能取消 ACP");
+			assert.equal(p.bridgeRun.pendingCount, 1);
+			clock.advance(250); // 距上次等待复查的期限只剩 50ms。
+			const result = { content: [{ type: "text" as const, text: "echo-result" }] };
+			assert.equal(p.resolveTool(calls[0].key, result), true);
+			assert.equal(p.bridgeRun.pendingCount, 0);
+			// 同步推进，不让子进程后续通知掩盖回填是否刷新了计时。
+			clock.advance(299);
+			assert.equal(p.wasAborted, false);
+			assert.equal(p.resolveTool(calls[0].key, result), false);
+			assert.deepEqual(deadlines(), [clock.now() + 1], "重复回填不能续期");
 			await waitFor(() => items.some((i) => i.type === "result"));
 		});
 		assert.equal(r.items.filter((i) => i.type === "native_tool").length, 3);
 		assert.equal(r.items.filter((i) => i.type === "tool_call").length, 1);
 		assert.match(text(r.items), /echo-result/);
+		assert.ok(r.items.some(i => i.type === "result" && !i.isError && i.stopReason === "end_turn"));
+		assert.equal(r.log.some(x => x.method === "session/cancel"), false);
+		assert.equal(clock.timers.size, 0);
 	} finally { server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r())); }
 });
 
@@ -267,9 +293,35 @@ test("运行中的原生工具享受更长宽限，超过普通阈值后仍可�
 	assert.equal(clock.timers.size, 0);
 });
 
-test("原生工具真卡死达到工具阈值仍会取消", async () => {
+for (const status of ["cancelled", "canceled"]) {
+	test(`原生工具 ${status} 后恢复普通空闲阈值，不扩展对外状态`, async () => {
+		const clock = new FakeClock();
+		const r = await run("native-" + status, { clock, inactivityMs: 100, toolInactivityMs: 300 }, async (p, items) => {
+			await waitFor(() => items.some(i => i.type === "native_tool" && i.update === "update"));
+			const events = items.filter(i => i.type === "native_tool");
+			assert.deepEqual(events.map(i => i.status), ["in_progress", undefined]);
+			clock.advance(99);
+			assert.equal(p.wasAborted, false);
+			clock.advance(1);
+			assert.equal(p.wasAborted, true, "取消的工具不应再占用工具宽限");
+			await p.done;
+		});
+		const terminal = r.items.filter(i => i.type === "result");
+		assert.equal(terminal.length, 1);
+		assert.equal(terminal[0].stopReason, "inactivity");
+		assert.equal(terminal[0].text, "编程工具长时间没有任何动静，已停止这一轮");
+		assert.equal(r.log.filter(x => x.method === "session/cancel").length, 1);
+		assert.equal(clock.timers.size, 0);
+	});
+}
+
+test("原生工具真卡死达到工具阈值仍会取消，超时诊断只含白名单字段", async t => {
 	const clock = new FakeClock();
-	const result = await run("native-stuck-tool", { clock, inactivityMs: 100, toolInactivityMs: 300 }, async (p, items) => {
+	const lines: string[] = [];
+	t.mock.method(console, "info", (line: string) => { if (line.startsWith("[acp] ")) lines.push(line); });
+	let runId = "";
+	const result = await run("native-stuck-tool", { clock, generation: 7, inactivityMs: 100, toolInactivityMs: 300 }, async (p, items) => {
+		runId = p.bridgeRun.id;
 		await waitFor(() => items.some(i => i.type === "native_tool" && i.status === "in_progress"));
 		clock.advance(299);
 		assert.equal(items.some(i => i.type === "result"), false);
@@ -280,6 +332,14 @@ test("原生工具真卡死达到工具阈值仍会取消", async () => {
 	assert.equal(terminal.length, 1);
 	assert.equal(terminal[0].stopReason, "inactivity");
 	assert.match(terminal[0].text, /工具执行长时间没有任何新进展/);
+	const diagnostics = lines.map(line => JSON.parse(line.slice(6))).filter(e => e.event === "inactivity");
+	assert.equal(diagnostics.length, 1);
+	assert.ok(Number.isFinite(diagnostics[0].at));
+	assert.deepEqual(diagnostics[0], {
+		event: "inactivity", at: diagnostics[0].at, runId, generation: 7, transport: "http",
+		expectedToolCount: 0, returnedToolCount: 0, runningNativeTools: 1, pendingBridgeCalls: 0, timeoutMs: 300,
+	});
+	assert.match(terminal[0].text, /命令在等待交互输入或已卡住/);
 	assert.equal(result.log.some(x => x.method === "session/cancel"), true);
 	assert.equal(clock.timers.size, 0);
 });

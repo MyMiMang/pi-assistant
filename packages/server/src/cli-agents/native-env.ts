@@ -33,6 +33,8 @@ export function buildNativeAcpEnv(input: NativeEnvInput, fixed: Record<string, s
 		XDG_DATA_HOME: join(home, ".local", "share"),
 		XDG_CACHE_HOME: join(home, ".cache"),
 		XDG_STATE_HOME: join(home, ".local", "state"),
+		GIT_TERMINAL_PROMPT: "0",
+		GCM_INTERACTIVE: "never",
 		...fixed,
 		...managedRuntimeEnv({ home, command: input.command, platform: input.platform, originalPath }),
 	};

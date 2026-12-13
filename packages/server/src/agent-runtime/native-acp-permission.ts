@@ -42,7 +42,7 @@ export function createNativePermissionContext(input: {
 		context: {
 			workspace: input.workspace,
 			isPaused: hostPaused,
-			isWaitingForApproval: () => !!db.prepare("SELECT 1 FROM requests WHERE kind = 'approval' AND status = 'pending' AND conversation_id IS ? AND agent_id = ? LIMIT 1").get(input.conversationId, input.agentId),
+			isWaitingForApproval: () => !!db.prepare("SELECT 1 FROM requests WHERE kind IN ('approval', 'question') AND status = 'pending' AND conversation_id IS ? AND agent_id = ? LIMIT 1").get(input.conversationId, input.agentId),
 			cancelPending() {
 				for (const controller of pending) controller.abort();
 			},

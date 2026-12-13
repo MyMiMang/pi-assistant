@@ -1,3 +1,4 @@
+import "./setup.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -59,7 +60,7 @@ for (const id of ids) for (const platform of ["darwin", "win32", "linux"] as con
 for (const agent of NATIVE_ACP_AGENTS) test(`${agent.id}：真实profile保留npm最终边界`, t => {
  const dataDir = mkdtempSync(join(tmpdir(), "profile-runtime-")); t.after(() => rmSync(dataDir, { recursive: true, force: true }));
  if (agent.id === "amp-acp") {
-  const manifest = JSON.parse(readFileSync(resolve("../../third-party.json"), "utf8")).components as Array<NativeRelease & { name: string }>;
+  const manifest = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../third-party.json"), "utf8")).components as Array<NativeRelease & { name: string }>;
   fakeAmpRuntime(dataDir, manifest.find(release => release.name === "amp-cli-runtime")!);
  }
  check(nativeProfile(agent.id).env({ dataDir, runDir: dataDir, command: process.execPath, baseEnv: dirty, extra }), join(dataDir, "cli-agents", agent.id, "home"), process.platform);
@@ -111,6 +112,19 @@ test("私有npmrc不沿符号链接读取或覆盖用户配置", { skip: process
  assert.throws(() => buildNativeAcpEnv(input), /普通文件/);
  assert.equal(readFileSync(userRc, "utf8"), "prefix=/user/global\n");
 });
+test("原生 ACP 私有环境禁用 Git 交互，宿主和大小写别名无法覆盖", t => {
+ const dataDir = mkdtempSync(join(tmpdir(), "managed-git-"));
+ t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+ const baseEnv = { GIT_TERMINAL_PROMPT: "1", GCM_INTERACTIVE: "always" };
+ const extra = { git_terminal_prompt: "1", Gcm_Interactive: "always" };
+ const env = buildNativeAcpEnv({ dataDir, id: "gemini", realHome: null, baseEnv, extra });
+ assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+ assert.equal(env.GCM_INTERACTIVE, "never");
+ assert.equal(env.git_terminal_prompt, undefined);
+ assert.equal(env.Gcm_Interactive, undefined);
+ assert.deepEqual(baseEnv, { GIT_TERMINAL_PROMPT: "1", GCM_INTERACTIVE: "always" });
+});
+
 test("普通非受管CLI仍保留原PATH和额外变量语义", () => {
  const env = buildCliEnv({ baseEnv: dirty, realHome: "/user", platform: "darwin", extra: { npm_config_prefix: "/explicit" } }, [], {});
  assert.ok(env.PATH!.startsWith(dirty.PATH)); assert.ok(env.PATH!.includes("/opt/homebrew/bin"));

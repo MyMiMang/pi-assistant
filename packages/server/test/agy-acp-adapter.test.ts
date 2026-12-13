@@ -1,3 +1,4 @@
+import "./setup.ts";
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,11 +96,15 @@ describe("反重力 ACP 子进程环境", () => {
 	it("宿主凭证类变量一个都不继承，代理变量只从门禁给定的一份取", () => {
 		const profile = prepareAgyAcpProfile(tmp(), "account-a");
 		const baseEnv: Record<string, string> = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", HTTPS_PROXY: "http://host-proxy:1", HTTP_PROXY: "http://host-proxy:1" };
+		baseEnv.GIT_TERMINAL_PROMPT = "1";
+		baseEnv.GCM_INTERACTIVE = "always";
 		for (const key of AGY_CREDENTIAL_ENV) baseEnv[key] = `leak-${key}`;
 		const env = agyAcpEnv({ profile, baseEnv, egressEnv: proxyOk.env });
 		for (const key of AGY_CREDENTIAL_ENV) assert.equal(env[key], undefined, `${key} 不应继承`);
 		assert.equal(env.HOME, profile.home);
 		assert.equal(env.TMPDIR, profile.tmpDir);
+		assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+		assert.equal(env.GCM_INTERACTIVE, "never");
 		assert.ok(env.XDG_DATA_HOME?.startsWith(profile.home));
 		assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7890", "代理只从门禁给的那份取，不用宿主环境");
 		assert.equal(env.PIA_AGY_PROFILE_ID, profile.profileId);

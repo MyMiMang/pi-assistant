@@ -120,6 +120,9 @@ export function agyAcpEnv(input: AgyEnvInput): Record<string, string> {
 	env.PIA_AGY_PROFILE_ID = input.profile.profileId;
 	// 禁自更新：隔离 HOME 下升级会动官方自己的二进制；升级应走 Pi 的安装入口。
 	env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+	// 私有 HOME 缺少凭据时让 Git 直接报错，不在无人值守的终端等待输入。
+	env.GIT_TERMINAL_PROMPT = "0";
+	env.GCM_INTERACTIVE = "never";
 	// macOS：agy 1.5.x 在无钥匙串链接 + SSH 环境下直接读写 $HOME/.gemini/…/antigravity-oauth-token，不碰系统钥匙串（与 agy-launch 的既有实证一致）。
 	if ((input.platform ?? process.platform) === "darwin") env.SSH_CONNECTION = "127.0.0.1 1 127.0.0.1 22";
 	// 明确不继承会话总线（Linux 桌面会话才需要它，隔离环境里接了会串到宿主服务）

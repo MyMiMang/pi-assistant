@@ -37,8 +37,8 @@ const card = (id: string) => {
 };
 const rowOf = (id: string) => rows().find((row) => row.id === id)!;
 const approve = (id: string, approved = true, scope?: "task") => assert.equal(requests.resolve(id, { approved, ...(scope ? { scope } : {}) }, "test").ok, true);
-const contextFor = (t: TestContext) => {
-	const native = createNativePermissionContext({ agentId, conversationId, taskId: null, workspace });
+const contextFor = (t: TestContext, conversation = conversationId) => {
+	const native = createNativePermissionContext({ agentId, conversationId: conversation, taskId: null, workspace });
 	t.after(() => native.dispose());
 	return native;
 };
@@ -197,6 +197,22 @@ test("native 批准后立刻暂停：已批准卡片也不能让等待中的操�
 	await hc.setHostPaused(true);
 	assert.equal(await pending, "deny-this-call");
 	assert.equal(rowOf(id).status, "approved", "保留用户当时的决定，执行返回仍拒绝");
+});
+
+test("native 提问待答时只暂停所属对话的超时保护，回答后恢复", { timeout: 3000 }, async t => {
+	const { context } = contextFor(t);
+	const other = contextFor(t, "other-conversation");
+	assert.equal(context.isWaitingForApproval?.(), false);
+	const answer = requests.question(agentId, null, "继续吗？", ["继续"], false, conversationId);
+	const q = rows().at(-1)!;
+	t.after(() => requests.resolve(q.id, { answer: "清理" }, "system"));
+	assert.equal(q.kind, "question");
+	assert.equal(q.status, "pending");
+	assert.equal(context.isWaitingForApproval?.(), true);
+	assert.equal(other.context.isWaitingForApproval?.(), false);
+	assert.equal(requests.resolve(q.id, { answer: "继续" }, "test").ok, true);
+	assert.equal((await answer).answer, "继续");
+	assert.equal(context.isWaitingForApproval?.(), false);
 });
 
 test("native cancelPending：只取消所属运行，同助理同对话的另一个运行和提问保持等待", { timeout: 3000 }, async (t) => {

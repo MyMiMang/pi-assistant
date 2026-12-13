@@ -3,7 +3,9 @@ export class AcpMcpNotReadyError extends Error {
 	readonly name = "AcpMcpNotReadyError";
 }
 
-/** Whitelisted MCP readiness diagnostics: never include paths, tokens, session IDs or tool input. */
+type InactivityInfo = { runningNativeTools: number; pendingBridgeCalls: number; timeoutMs: number };
+
+/** Whitelisted MCP readiness and inactivity diagnostics: never include paths, tokens, session IDs or tool input. */
 export class AcpDiagnostics {
 	private runId = "";
 	private transport: "http" | "stdio" = "http";
@@ -43,11 +45,11 @@ export class AcpDiagnostics {
 		for (const finish of this.waiters) finish(false);
 	}
 
-	private event(event: string, retry?: { attempt: number; maxAttempts: number } | { attempts: number }) {
+	private event(event: string, fields?: { attempt: number; maxAttempts: number } | { attempts: number } | InactivityInfo) {
 		this.log(`[acp] ${JSON.stringify({
 			event, at: Date.now(), runId: this.runId, generation: this.generation, transport: this.transport,
 			expectedToolCount: this.expectedToolCount, initializedAt: this.initializedAt,
-			toolsListedAt: this.toolsListedAt, returnedToolCount: this.returnedToolCount, ...retry,
+			toolsListedAt: this.toolsListedAt, returnedToolCount: this.returnedToolCount, ...fields,
 		})}`);
 	}
 	start(runId: string, transport: "http" | "stdio") {
@@ -67,6 +69,9 @@ export class AcpDiagnostics {
 	sessionReady(method = "session/new") { this.event(`${method}-ready`); }
 	mcpRetry(attempt: number, maxAttempts: number) { this.event("mcp-ready-retry", { attempt, maxAttempts }); }
 	mcpFailed(attempts: number) { this.event("mcp-ready-failed", { attempts }); }
+	inactivity({ runningNativeTools, pendingBridgeCalls, timeoutMs }: InactivityInfo) {
+		this.event("inactivity", { runningNativeTools, pendingBridgeCalls, timeoutMs });
+	}
 	prompt() {
 		if (this.prompted) return;
 		this.prompted = true;

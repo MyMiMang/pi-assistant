@@ -62,8 +62,12 @@ async function handle(m) {
 		case "session/prompt": {
 			promptId = m.id;
 			sequence++;
-			if (scenario === "native-long-tool" || scenario === "native-stuck-tool") {
+			if (["native-long-tool", "native-stuck-tool", "native-cancelled", "native-canceled"].includes(scenario)) {
 				update(sessionId, { sessionUpdate: "tool_call", toolCallId: "long", title: "run_command", status: "in_progress" });
+				if (scenario.startsWith("native-cancel")) {
+					update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "long", status: scenario.slice("native-".length) });
+					return; // 只取消这一步，整轮停在等待下一条事件的状态。
+				}
 				if (scenario === "native-long-tool") {
 					const poll = setInterval(() => {
 						if (!existsSync("tool-done")) return;

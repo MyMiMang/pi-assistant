@@ -129,7 +129,7 @@ export interface AcpProcessOptions {
 	/** native：宿主异步审批，返回原样 optionId；只接受 allow_once / reject_once。 */
 	requestPermission?: (params: unknown, signal: AbortSignal) => Promise<string | undefined>;
 	isPaused?: () => boolean;
-	/** 等待 MCP 宿主审批时也暂停无事件保护。 */
+	/** 等待宿主审批或用户回答时也暂停无事件保护。 */
 	isWaitingForApproval?: () => boolean;
 	inactivityMs?: number;
 	toolInactivityMs?: number;
@@ -203,8 +203,15 @@ export class AcpProcess {
 	constructor(private readonly opts: AcpProcessOptions) {
 		this.sessionId = opts.sessionId;
 		this.diagnostics = new AcpDiagnostics(opts.generation, opts.tools.length);
-		this.inactivity = new AcpInactivity(() => this.runningNativeTools.size ? (opts.toolInactivityMs ?? opts.inactivityMs ?? ACP_TOOL_IDLE_MS) : (opts.inactivityMs ?? ACP_IDLE_MS), () => this.permissions.size > 0 || !!opts.isWaitingForApproval?.(), () => {
-			const message = this.runningNativeTools.size ? "工具执行长时间没有任何新进展，已停止这一轮" : "编程工具长时间没有任何动静，已停止这一轮";
+		const toolMs = opts.toolInactivityMs ?? opts.inactivityMs ?? ACP_TOOL_IDLE_MS;
+		const timeoutMs = () => this.runningNativeTools.size ? toolMs : opts.inactivityMs ?? ACP_IDLE_MS;
+		const waiting = () => this.permissions.size > 0 || this.bridgeRun.pendingCount > 0 || !!opts.isWaitingForApproval?.();
+		this.inactivity = new AcpInactivity(timeoutMs, waiting, () => {
+			const runningNativeTools = this.runningNativeTools.size;
+			this.diagnostics.inactivity({ runningNativeTools, pendingBridgeCalls: this.bridgeRun.pendingCount, timeoutMs: timeoutMs() });
+			const message = runningNativeTools
+				? "工具执行长时间没有任何新进展，已停止这一轮（常见原因是命令在等待交互输入或已卡住）"
+				: "编程工具长时间没有任何动静，已停止这一轮";
 			this.abort();
 			this.deliverResult(true, message, "inactivity");
 		}, opts.clock);
@@ -408,10 +415,10 @@ export class AcpProcess {
 		return true;
 	}
 	private onNotification(method: string, params: unknown): void {
+		const update = isObj(params) && isObj(params.update) ? params.update : undefined;
 		if (this.opts.profile.mode === "native") {
 			if (isObj(params) && params.sessionId !== undefined && params.sessionId !== this.sessionId) return;
 			this.inactivity.activity();
-			const update = isObj(params) && isObj(params.update) ? params.update : undefined;
 			if (!this.acceptingUpdates && update && typeof update.toolCallId === "string") this.replayTools.add(update.toolCallId);
 			if (!this.acceptingUpdates || this.aborted || (update && typeof update.toolCallId === "string" && this.replayTools.has(update.toolCallId))) return;
 		}
@@ -424,7 +431,7 @@ export class AcpProcess {
 					this.recheckCollect();
 				}
 			} else if (ev.type === "native_tool") {
-				if (ev.status === "completed" || ev.status === "failed") this.runningNativeTools.delete(ev.id);
+				if (ev.status === "completed" || ev.status === "failed" || update?.status === "cancelled" || update?.status === "canceled") this.runningNativeTools.delete(ev.id);
 				else if (ev.update === "start" || ev.status === "pending" || ev.status === "in_progress") this.runningNativeTools.add(ev.id);
 				this.inactivity.activity();
 				this.deliver({ ...ev, runId: this.bridgeRun.id, sessionId: this.sessionId ?? "" });
@@ -480,6 +487,7 @@ export class AcpProcess {
 
 	/** 工具桥收到 `tools/call`：交给上层，并开始（或沿用）收齐窗口 */
 	private onBridgeCall(c: BridgeCall): void {
+		if (this.opts.profile.mode === "native") this.inactivity.activity();
 		this.turn.bridge++;
 		this.toolTurns.set(c.toolUseId, this.bridgeTurn);
 		this.deliver({ type: "tool_call", id: `acp-${this.bridgeRun.id.slice(0, 6)}-${c.toolUseId}`, key: c.toolUseId, name: c.name, args: c.args });
@@ -540,8 +548,9 @@ export class AcpProcess {
 	resolveTool(key: string, result: CallToolResult): boolean {
 		// 只认本轮真正交给过宿主的调用：没交付过的 key、或属于上一轮的 key 一律拒绝
 		const turn = this.toolTurns.get(key);
-		if (turn === undefined) return false;
-		return this.bridgeRun.resolveTool(key, result, turn);
+		if (turn === undefined || !this.bridgeRun.resolveTool(key, result, turn)) return false;
+		if (this.opts.profile.mode === "native") this.inactivity.activity();
+		return true;
 	}
 
 	/** 正常收摊：关 stdin 让命令行做完手上的就退出（`RpcClient.close` 3 秒不退就强杀）。 */
@@ -584,11 +593,7 @@ export class AcpProcess {
 		this.lastExit = full;
 		const sink = this.sink;
 		this.sink = undefined;
-		try {
-			sink?.onExit(full);
-		} catch {
-			// 回调出错不能卡住收尾
-		}
+		try { sink?.onExit(full); } catch { /* 回调出错不能卡住收尾 */ }
 		this.resolveDone(full);
 	}
 }
