@@ -15,6 +15,7 @@ export interface SettingsNavItem {
 	label: string;
 	icon: LucideIcon;
 	subtitle: string;
+	layout: "wide" | "standard";
 }
 
 export interface SettingsNavGroup {
@@ -27,44 +28,44 @@ export const SETTINGS_GROUPS: readonly SettingsNavGroup[] = [
 	{
 		title: "模型与语音",
 		items: [
-			{ key: "models", label: "模型与渠道", icon: Monitor, subtitle: "管理默认模型、在线服务与本机命令行模型" },
-			{ key: "voice", label: "语音配置", icon: Mic, subtitle: "选择语音识别来源，并按需管理本机离线语音" },
+			{ key: "models", label: "模型与渠道", icon: Monitor, subtitle: "管理默认模型、在线服务与本机命令行模型", layout: "wide" },
+			{ key: "voice", label: "语音配置", icon: Mic, subtitle: "选择语音识别来源，并按需管理本机离线语音", layout: "standard" },
 		],
 	},
 	{
 		title: "电脑",
 		items: [
-			{ key: "computer", label: "助理电脑", icon: MonitorPlay, subtitle: "为助理准备隔离桌面环境、运行方式与空闲休眠" },
-			{ key: "host", label: "操作这台电脑", icon: Hand, subtitle: "控制助理操作本机屏幕与应用的权限档位" },
+			{ key: "computer", label: "助理电脑", icon: MonitorPlay, subtitle: "为助理准备隔离桌面环境、运行方式与空闲休眠", layout: "standard" },
+			{ key: "host", label: "操作这台电脑", icon: Hand, subtitle: "控制助理操作本机屏幕与应用的权限档位", layout: "standard" },
 		],
 	},
 	{
 		title: "助理能力",
 		items: [
-			{ key: "memory", label: "记忆", icon: Brain, subtitle: "管理助理的长期记忆引擎、同步状态与诊断" },
-			{ key: "skills", label: "技能库", icon: Puzzle, subtitle: "查看、导入与管理可供助理启用的工作技能" },
-			{ key: "extensions", label: "扩展（MCP）", icon: Plug, subtitle: "连接外部工具服务与扩展包，拓展助理能力" },
+			{ key: "memory", label: "记忆", icon: Brain, subtitle: "管理助理的长期记忆引擎、同步状态与诊断", layout: "standard" },
+			{ key: "skills", label: "技能库", icon: Puzzle, subtitle: "查看、导入与管理可供助理启用的工作技能", layout: "wide" },
+			{ key: "extensions", label: "扩展（MCP）", icon: Plug, subtitle: "连接外部工具服务与扩展包，拓展助理能力", layout: "wide" },
 		],
 	},
 	{
 		title: "连接",
 		items: [
-			{ key: "egress", label: "固定代理", icon: Shield, subtitle: "管理多条专属固定代理 IP、防泄露体检与出口锁定，供 Claude 与反重力选用" },
-			{ key: "channels", label: "渠道", icon: MessagesSquare, subtitle: "接入飞书、钉钉、企业微信等外部聊天入口" },
-			{ key: "email", label: "邮箱", icon: Mail, subtitle: "连接收发邮件账号，让助理协助处理往来邮件" },
-			{ key: "remote", label: "远程访问与设备", icon: Wifi, subtitle: "通过加密隧道在手机访问，管理已配对设备与推送" },
-			{ key: "entry", label: "固定地址 / 入口", icon: Globe, subtitle: "绑定自有域名获得固定网址，告别临时隧道变动" },
+			{ key: "egress", label: "固定代理", icon: Shield, subtitle: "管理多条专属固定代理 IP、防泄露体检与出口锁定，供 Claude 与反重力选用", layout: "wide" },
+			{ key: "channels", label: "渠道", icon: MessagesSquare, subtitle: "接入飞书、钉钉、企业微信等外部聊天入口", layout: "wide" },
+			{ key: "email", label: "邮箱", icon: Mail, subtitle: "连接收发邮件账号，让助理协助处理往来邮件", layout: "standard" },
+			{ key: "remote", label: "远程访问与设备", icon: Wifi, subtitle: "通过加密隧道在手机访问，管理已配对设备与推送", layout: "standard" },
+			{ key: "entry", label: "固定地址 / 入口", icon: Globe, subtitle: "绑定自有域名获得固定网址，告别临时隧道变动", layout: "standard" },
 		],
 	},
 	{
 		title: "偏好与系统",
 		items: [
-			{ key: "chat", label: "聊天与输入", icon: MessagesSquare, subtitle: "自定义消息发送快捷键与本机输入习惯" },
-			{ key: "appearance", label: "外观", icon: Palette, subtitle: "选择界面主题、日夜模式、强调色与显示语言" },
-			{ key: "pet", label: "桌宠", icon: Cat, subtitle: "开启桌面宠物、选择形象并调整显示比例" },
-			{ key: "usage", label: "用量", icon: BarChart3, subtitle: "查看各模型与助理的调用次数和费用明细" },
-			{ key: "downloads", label: "下载与组件", icon: Download, subtitle: "管理本地运行所需的组件、模型权重与安装包" },
-			{ key: "about", label: "关于与更新", icon: Info, subtitle: "查看版本与系统信息、检查更新和沙箱方式" },
+			{ key: "chat", label: "聊天与输入", icon: MessagesSquare, subtitle: "自定义消息发送快捷键与本机输入习惯", layout: "standard" },
+			{ key: "appearance", label: "外观", icon: Palette, subtitle: "选择界面主题、日夜模式、强调色与显示语言", layout: "wide" },
+			{ key: "pet", label: "桌宠", icon: Cat, subtitle: "开启桌面宠物、选择形象并调整显示比例", layout: "standard" },
+			{ key: "usage", label: "用量", icon: BarChart3, subtitle: "查看各模型与助理的调用次数和费用明细", layout: "wide" },
+			{ key: "downloads", label: "下载与组件", icon: Download, subtitle: "管理本地运行所需的组件、模型权重与安装包", layout: "wide" },
+			{ key: "about", label: "关于与更新", icon: Info, subtitle: "查看版本与系统信息、检查更新和沙箱方式", layout: "standard" },
 		],
 	},
 ];
@@ -133,7 +134,7 @@ export function SettingsShell({
 	}, [activeKey, confirmLeave, onSelect]);
 
 	const layerId = useModalLayer(!!activeKey, requestEscClose);
-	useModalFocus(!!activeKey, layerId, panelRef);
+	useModalFocus(!!activeKey, layerId, panelRef, { initialFocus: "panel" });
 
 	useEffect(() => {
 		if (!activeKey) setQuery("");
@@ -258,9 +259,14 @@ export function SettingsShell({
 					data-testid="settings-content"
 					className="pa-settings-main scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-bg [scrollbar-gutter:stable]"
 				>
-					<div className="safe-bottom mx-auto w-full max-w-[1160px] px-4 py-5 sm:px-8 lg:px-10 sm:py-8">
+					<div
+						className={cx(
+							"safe-bottom w-full px-4 py-5 sm:px-7 lg:px-9 sm:py-6",
+							currentItem?.layout === "wide" ? "max-w-[1680px]" : "max-w-[1280px]",
+						)}
+					>
 						{currentItem && (
-							<header className="mb-6 border-b border-line pb-4">
+							<header className="mb-5 border-b border-line pb-3.5">
 								<h1 className="pa-settings-h1 text-[22px] font-semibold tracking-tight text-fg">{t(currentItem.label)}</h1>
 								<p className="mt-1 text-xs leading-relaxed text-mut">{currentItem.subtitle}</p>
 							</header>

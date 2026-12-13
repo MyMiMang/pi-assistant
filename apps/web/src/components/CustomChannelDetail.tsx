@@ -230,9 +230,9 @@ export function CustomChannelDetail({
 					)}
 
 					{/* 清爽模型列表 */}
-					<div className="divide-y divide-line rounded-xl border border-line" data-testid={`service-models-${meta.id}`}>
+					<div className="divide-y divide-line border-t border-line" data-testid={`service-models-${meta.id}`}>
 						{filtered.length > 1 && (
-							<div className="flex items-center gap-2 bg-hover/40 px-3 py-1.5 text-[11px] text-mut">
+							<div className="flex items-center gap-2 bg-side/45 px-2.5 py-1.5 text-[11px] text-mut">
 								<input
 									type="checkbox"
 									checked={allFilteredChecked}
@@ -254,8 +254,8 @@ export function CustomChannelDetail({
 							const showThinking = openPanel?.id === m.id && openPanel.kind === "thinking";
 							const showLimits = openPanel?.id === m.id && openPanel.kind === "limits";
 							return (
-								<div key={m.id} className="px-3 py-2.5" data-testid="service-model" data-model={m.id}>
-									<div className="flex flex-wrap items-center gap-2">
+								<div key={m.id} className="px-2 py-2.5 hover:bg-hover/30" data-testid="service-model" data-model={m.id}>
+									<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
 										<input
 											type="checkbox"
 											checked={selected.includes(m.id)}

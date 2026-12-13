@@ -259,7 +259,7 @@ export function SkillsTab() {
 					<details key={title} open={title === "我的技能" || undefined} data-testid={`skills-group-${title === "内置技能" ? "builtin" : "mine"}`}>
 						<summary className="pa-sec-label mb-1.5 cursor-pointer">{title} <span className="font-normal">· {items.length} 个</span></summary>
 						{items.length === 0 && <div className="text-sm text-mut">还没有技能。 <Help>可以新建，或在聊天里让助理“把刚才的流程存成技能”。</Help></div>}
-						<ul className="grid max-h-[28rem] gap-2 overflow-y-auto sm:grid-cols-2">
+						<ul className="grid max-h-[28rem] grid-cols-1 gap-2.5 overflow-y-auto lg:grid-cols-2">
 							{items.map((s) => (
 								<li key={s.id}>
 									<div className="pa-card flex h-full w-full items-start gap-2 !p-3 hover:border-accent">
@@ -353,7 +353,7 @@ function ImportSkillModal({ agents, onClose, onChanged }: { agents: { id: string
 							<Button size="sm" variant="outline" disabled={busy} onClick={() => void doImport("update")} data-testid="skill-import-update">
 								覆盖同名（更新）
 							</Button>
-							<Input className="w-40" placeholder="新名称" value={newName} onChange={(e) => setNewName(e.target.value)} />
+							<Input className="!w-40" placeholder="新名称" value={newName} onChange={(e) => setNewName(e.target.value)} />
 							<Button size="sm" variant="primary" disabled={busy || !newName.trim()} onClick={() => void doImport("rename", newName.trim())} data-testid="skill-import-rename">
 								换名另存
 							</Button>
@@ -456,7 +456,7 @@ export function MemorySettings() {
 				{saving && <span className="text-xs text-mut">保存中…</span>}
 			</div>
 			{err && <p className="text-xs text-red-600" data-testid="memory-global-provider-error">{err}</p>}
-			<ul className="space-y-2">
+			<ul className="grid grid-cols-1 gap-3 lg:grid-cols-2">
 				{data?.providers.map((p) => (
 					<li key={p.id} className="pa-card !p-3">
 						<span className="flex items-center gap-2 text-sm font-medium">

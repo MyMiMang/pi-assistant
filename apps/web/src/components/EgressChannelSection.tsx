@@ -352,7 +352,7 @@ export function EgressChannelSection<T extends string>(props: EgressChannelSecti
 	const lockedBanner = props.renderLockedNotice?.(proxyReady);
 
 	return (
-		<div className="border-t border-line pt-2.5 text-xs" data-testid={`${props.testIdPrefix}-section`}>
+		<div className="border-t border-line pt-4 text-xs" data-testid={`${props.testIdPrefix}-section`}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 flex-wrap items-center gap-1.5">
 					<Shield size={14} className="shrink-0 text-mut" aria-hidden="true" />

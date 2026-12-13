@@ -88,7 +88,7 @@ export function ImageAdapterSection({ provider, images, onReload }: { provider: 
 	};
 	if (editing && images) return <ImageProviderForm data={images} initial={bound} onDone={() => (setEditing(false), onReload())} onCancel={() => setEditing(false)} />;
 	return (
-		<div className="space-y-1.5 rounded-xl border border-line p-3" data-testid={`image-adapter-section-${provider.id}`} data-bound={String(!!bound)}>
+		<div className="space-y-2 border-t border-line pt-4" data-testid={`image-adapter-section-${provider.id}`} data-bound={String(!!bound)}>
 			<div className="flex flex-wrap items-center gap-2 text-xs">
 				<span className="font-medium">生图适配</span>
 				{bound ? (
@@ -165,7 +165,7 @@ export function AsrAdapterSection({ provider, onReload }: { provider: RegistryPr
 		}
 	};
 	return (
-		<div className="space-y-2 rounded-xl border border-line p-3" data-testid={`asr-adapter-section-${provider.id}`} data-bound={String(mine.length > 0)}>
+		<div className="space-y-2 border-t border-line pt-4" data-testid={`asr-adapter-section-${provider.id}`} data-bound={String(mine.length > 0)}>
 			<div className="flex items-center gap-1.5 text-xs font-medium text-fg">
 				语音识别（ASR）声明
 				<Help>只声明能力，真正启用在「设置 › 语音」里选。复用本渠道的地址与 Key，不新建第二套 Key。</Help>
@@ -246,7 +246,7 @@ export function OfficialChannelDetail({
 	const labels = strengths.data?.labels ?? [];
 
 	return (
-		<div className="space-y-4" data-testid={`official-detail-${provider.id}`}>
+		<div className="space-y-5" data-testid={`official-detail-${provider.id}`}>
 			{/* 头部 */}
 			<div className="flex flex-wrap items-center gap-3 border-b border-line pb-3">
 				<ServiceIcon provider={provider} />
@@ -275,16 +275,16 @@ export function OfficialChannelDetail({
 			)}
 
 			{provider.kind === "builtin" && official && (
-				<div className="rounded-xl border border-line p-3.5" data-testid={`official-setup-${provider.id}`}>
+				<div className="space-y-2" data-testid={`official-setup-${provider.id}`}>
 					{provider.id !== "openai-codex" && (
-						<div className="mb-2 text-xs font-semibold text-fg">{official.configured ? "账号与凭据" : "接入官方服务"}</div>
+						<div className="text-xs font-semibold text-fg">{official.configured ? "账号与凭据" : "接入官方服务"}</div>
 					)}
 					<ProviderSetup provider={official} onConfigured={onReload} />
 				</div>
 			)}
 
 			{provider.kind === "imagegen" && images && (
-				<div className="rounded-xl border border-line p-3.5">
+				<div className="pt-1">
 					{editImage ? (
 						<ImageProviderForm data={images} initial={images.providers.find((p) => p.id === provider.id)} onDone={() => (setEditImage(false), onReload())} onCancel={() => setEditImage(false)} />
 					) : (
@@ -296,7 +296,7 @@ export function OfficialChannelDetail({
 			)}
 
 			{/* 模型列表 */}
-			<div className="space-y-2">
+			<div className="space-y-2.5 border-t border-line pt-4">
 				<div className="flex flex-wrap items-center gap-2">
 					<span className="text-xs font-semibold text-fg">模型列表（{provider.models.length}）</span>
 					{provider.models.length > 6 && (
@@ -306,16 +306,16 @@ export function OfficialChannelDetail({
 						</div>
 					)}
 				</div>
-				<div className="scrollbar-thin max-h-80 divide-y divide-line overflow-y-auto rounded-xl border border-line" data-testid={`service-models-${provider.id}`}>
-					{!filtered.length && <div className="p-3 text-xs text-mut">{provider.models.length ? "没有匹配的模型" : "尚未载入模型"}</div>}
+				<div className="scrollbar-thin max-h-96 divide-y divide-line overflow-y-auto border-t border-line" data-testid={`service-models-${provider.id}`}>
+					{!filtered.length && <div className="py-3 text-xs text-mut">{provider.models.length ? "没有匹配的模型" : "尚未载入模型"}</div>}
 					{filtered.map((m: RegistryModel) => {
 						const st = strengths.byModel.get(`${m.provider}/${m.id}`);
 						const showTags = openStrength === m.id;
 						return (
-							<div key={`${m.type}:${m.id}`} className="px-3 py-2 text-xs" data-testid="service-model" data-model={m.id}>
-								<div className="flex flex-wrap items-center gap-2">
+							<div key={`${m.type}:${m.id}`} className="px-1.5 py-2.5 text-xs hover:bg-hover/35" data-testid="service-model" data-model={m.id}>
+								<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
 									<span className="min-w-0 flex-1 truncate font-mono text-fg" title={m.id}>{m.id}</span>
-									<div className="flex flex-wrap items-center gap-1">
+									<div className="flex flex-wrap items-center gap-1.5">
 										{m.capabilities.map((c) => <Badge key={c} tone="zinc">{CAP_LABEL[c]}</Badge>)}
 										{st && labels.length > 0 && (
 											<button type="button" onClick={() => setOpenStrength(showTags ? null : m.id)} className="rounded px-1.5 py-0.5 text-[11px] text-mut hover:bg-hover hover:text-fg">

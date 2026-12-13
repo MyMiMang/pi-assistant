@@ -157,9 +157,13 @@ export function ChannelsSettings() {
 				在企业微信、飞书、钉钉里和助理聊天。
 				<Help className="ml-1">消息会进到助理的对话里；回复、需要你批准的操作、提问会以带按钮的卡片发回来（点按钮，或回复「批准」/「拒绝」/选项序号）。只有发送过绑定码的人才能使用。</Help>
 			</p>
-			{d.items.filter((c) => c.kind !== "wechat_clawbot").map((c) => (
-				<ChannelCard key={c.id} c={c} publicUrl={d.publicUrl} agents={agents} onChange={load} />
-			))}
+			{d.items.some((c) => c.kind !== "wechat_clawbot") && (
+				<div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+					{d.items.filter((c) => c.kind !== "wechat_clawbot").map((c) => (
+						<ChannelCard key={c.id} c={c} publicUrl={d.publicUrl} agents={agents} onChange={load} />
+					))}
+				</div>
+			)}
 			{adding ? (
 				<ChannelForm kind={adding} agents={agents} publicUrl={d.publicUrl} onDone={() => (setAdding(null), void load())} />
 			) : (
@@ -520,7 +524,7 @@ function ChannelCard({ c, publicUrl, agents, onChange }: { c: Channel; publicUrl
 			setDeleting(false);
 		}
 	};
-	if (edit) return <ChannelForm kind={c.kind as Kind} agents={agents} publicUrl={publicUrl} existing={c} onDone={() => (setEdit(false), onChange())} />;
+	if (edit) return <div className="lg:col-span-2"><ChannelForm kind={c.kind as Kind} agents={agents} publicUrl={publicUrl} existing={c} onDone={() => (setEdit(false), onChange())} /></div>;
 	return (
 		<div className="space-y-3 rounded-xl border border-line p-4" data-testid={`channel-${c.kind}`}>
 			{confirmDlg}

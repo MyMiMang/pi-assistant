@@ -111,7 +111,7 @@ export function PetSettings() {
 		<div className="space-y-6" data-testid="pet-settings">
 			{dlg}
 			<section>
-				<H desc="桌面上的小宠物，跟着助理的状态动：思考、干活、等你批准、做完、出错。单击和它说话，双击打开主窗口，按住拖动，右键有菜单。只在电脑版里显示。">桌宠</H>
+				<H desc="桌面上的小宠物，跟着助理的状态动：思考、干活、等你批准、做完、出错。单击和它说话，双击打开主窗口，按住拖动，右键有菜单。只在电脑版里显示。">显示与跟随</H>
 				<label className="flex items-center gap-3 text-sm">
 					<input type="checkbox" checked={s.enabled} onChange={(e) => save({ enabled: e.target.checked })} data-testid="pet-enabled" />
 					在桌面上显示

@@ -105,46 +105,48 @@ export function AppearanceTab() {
 	return (
 		<div className="space-y-6">
 			{confirmNode}
-			<section>
-				<H>明暗</H>
-				<div className="flex flex-wrap gap-2">
-					{(
-						[
-							["light", "浅色（纯白）", Sun],
-							["dark", "深色（纯黑）", Moon],
-							["system", "跟随系统", Monitor],
-						] as const
-					).map(([k, label, Icon]) => (
-						<Button key={k} variant={theme === k ? "primary" : "outline"} onClick={() => setAppearance({ theme: k })} data-testid={`appearance-mode-${k}`}>
-							<Icon size={15} /> {label}
-						</Button>
-					))}
-				</div>
-			</section>
+			<div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+				<section>
+					<H>明暗</H>
+					<div className="flex flex-wrap gap-2">
+						{(
+							[
+								["light", "浅色（纯白）", Sun],
+								["dark", "深色（纯黑）", Moon],
+								["system", "跟随系统", Monitor],
+							] as const
+						).map(([k, label, Icon]) => (
+							<Button key={k} variant={theme === k ? "primary" : "outline"} onClick={() => setAppearance({ theme: k })} data-testid={`appearance-mode-${k}`}>
+								<Icon size={15} /> {label}
+							</Button>
+						))}
+					</div>
+				</section>
 
-			<section>
-				<H>强调色</H>
-				<div className="flex flex-wrap items-center gap-2">
-					<button
-						onClick={() => setAppearance({ accent: "" })}
-						className={cx("h-8 rounded-full border px-3 text-xs transition", !accent ? "border-accent font-medium text-fg" : "border-line text-mut hover:border-zinc-400")}
-						aria-label="主题默认"
-					>
-						<span className="mr-1.5 inline-block h-3 w-3 rounded-full border border-line-strong align-[-2px]" style={{ background: def.accent[mode] }} />
-						主题默认
-					</button>
-					{def.accents.map((c) => (
+				<section>
+					<H>强调色</H>
+					<div className="flex flex-wrap items-center gap-2">
 						<button
-							key={c}
-							onClick={() => setAppearance({ accent: c })}
-							className={cx("h-8 w-8 rounded-full border-[1.5px] border-black/25 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08)] ring-offset-2 ring-offset-[var(--bg)] dark:border-white/35 dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]", c === accent && "ring-2 ring-fg")}
-							style={{ background: c }}
-							aria-label={c}
-						/>
-					))}
-				</div>
-				<p className="mt-2 text-xs text-mut2">明暗与强调色按设备独立保存；自定义主题会自动同步到本机主题库。</p>
-			</section>
+							onClick={() => setAppearance({ accent: "" })}
+							className={cx("h-8 rounded-full border px-3 text-xs transition", !accent ? "border-accent font-medium text-fg" : "border-line text-mut hover:border-zinc-400")}
+							aria-label="主题默认"
+						>
+							<span className="mr-1.5 inline-block h-3 w-3 rounded-full border border-line-strong align-[-2px]" style={{ background: def.accent[mode] }} />
+							主题默认
+						</button>
+						{def.accents.map((c) => (
+							<button
+								key={c}
+								onClick={() => setAppearance({ accent: c })}
+								className={cx("h-8 w-8 rounded-full border-[1.5px] border-black/25 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08)] ring-offset-2 ring-offset-[var(--bg)] dark:border-white/35 dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]", c === accent && "ring-2 ring-fg")}
+								style={{ background: c }}
+								aria-label={c}
+							/>
+						))}
+					</div>
+					<p className="mt-2 text-xs text-mut2">明暗与强调色按设备独立保存；自定义主题会自动同步到本机主题库。</p>
+				</section>
+			</div>
 
 			<section>
 				<div className="mb-3 flex flex-wrap items-center gap-2">
@@ -162,7 +164,7 @@ export function AppearanceTab() {
 					</div>
 				</div>
 				{err && <p className="mb-2 text-xs text-red-500">{err}</p>}
-				<div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="主题">
+				<div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="主题">
 					{THEMES.map((th) => (
 						<div key={th.id} className="min-w-0">
 							<button role="radio" aria-checked={th.id === skin} aria-label={th.name} data-theme-id={th.id} onClick={() => setAppearance({ skin: th.id })} className={cardCls(th.id === skin)}>

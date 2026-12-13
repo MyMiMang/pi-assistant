@@ -70,10 +70,13 @@ export default function Settings() {
 			{settings === "appearance" && <AppearanceTab />}
 			{settings === "pet" && <PetSettings />}
 			{settings === "downloads" && (
-				<>
-					<H desc="App 用到的组件、模型和安装包。大多数在用到时自动下载，校验后保存在本机数据目录。">下载与组件</H>
+				<div className="space-y-4">
+					<div className="flex items-center gap-1.5 text-sm text-mut">
+						<span>App 用到的组件、模型和安装包，大多数在用到时自动下载并校验。</span>
+						<Help>App 用到的组件、模型和安装包。大多数在用到时自动下载，校验后保存在本机数据目录。</Help>
+					</div>
 					<Downloads empty="暂无需要下载的组件" />
-				</>
+				</div>
 			)}
 			{settings === "about" && <AboutTab />}
 		</SettingsShell>
@@ -134,95 +137,106 @@ function RemoteTab() {
 	return (
 		<div className="space-y-6">
 			{confirmDlg}
-			<section>
-				<H desc="开启后，手机在任何网络（4G/5G、外面的 Wi-Fi）下都能连回这台电脑。使用内置加密隧道，无需任何网络设置。">远程访问</H>
-				<div className="flex items-center gap-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
-					<div className="min-w-0 flex-1 text-sm">
-						<div className="flex items-center gap-2">
-							状态：
-							<Badge tone={tun.state === "online" ? "green" : tun.state === "off" ? "zinc" : tun.state === "starting" || tun.state === "downloading" ? "accent" : tun.state === "cooldown" ? "amber" : "red"}>
-								{{ off: "已关闭", downloading: "正在准备隧道组件…", starting: "正在建立隧道…", online: "在线", error: "异常", cooldown: "限流冷却中", missing: "缺少隧道组件" }[tun.state] ?? tun.state}
-							</Badge>
-							{tun.enabled && <Badge tone={tun.mode === "named" ? "green" : "zinc"}>{tun.mode === "named" ? "固定地址" : "临时地址"}</Badge>}
-							{tun.state === "online" && tun.mode === "quick" && <Badge tone={tun.rendezvous.state === "ok" ? "green" : "amber"}>{tun.rendezvous.state === "ok" ? "入口已同步" : "入口未同步"}</Badge>}
+			<div className="grid grid-cols-1 gap-5 lg:grid-cols-2 lg:items-start">
+				<div className="space-y-5">
+					<section>
+						<H desc="开启后，手机在任何网络（4G/5G、外面的 Wi-Fi）下都能连回这台电脑。使用内置加密隧道，无需任何网络设置。">远程访问</H>
+						<div className="flex items-center gap-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+							<div className="min-w-0 flex-1 text-sm">
+								<div className="flex flex-wrap items-center gap-2">
+									状态：
+									<Badge tone={tun.state === "online" ? "green" : tun.state === "off" ? "zinc" : tun.state === "starting" || tun.state === "downloading" ? "accent" : tun.state === "cooldown" ? "amber" : "red"}>
+										{{ off: "已关闭", downloading: "正在准备隧道组件…", starting: "正在建立隧道…", online: "在线", error: "异常", cooldown: "限流冷却中", missing: "缺少隧道组件" }[tun.state] ?? tun.state}
+									</Badge>
+									{tun.enabled && <Badge tone={tun.mode === "named" ? "green" : "zinc"}>{tun.mode === "named" ? "固定地址" : "临时地址"}</Badge>}
+									{tun.state === "online" && tun.mode === "quick" && <Badge tone={tun.rendezvous.state === "ok" ? "green" : "amber"}>{tun.rendezvous.state === "ok" ? "入口已同步" : "入口未同步"}</Badge>}
+								</div>
+								{tun.url && <div className="mt-1 truncate text-xs text-zinc-500">{tun.url}</div>}
+								{tun.error && <div className={cx("mt-1 text-xs", tun.state === "cooldown" || tun.state === "downloading" ? "text-amber-600" : "text-red-500")}>{tun.error}</div>}
+								{tun.enabled && tun.mode === "quick" && tun.named.check && !tun.named.check.ok && (
+									<div className="mt-1 text-xs text-zinc-500">
+										当前用的是临时地址（会变）。想要固定地址：{tun.named.check.hint}{" "}
+										<button className="text-accent underline" onClick={() => useStore.getState().set({ settings: "entry" })}>去设置</button>
+									</div>
+								)}
+								{tun.rendezvous.state === "error" && <div className="mt-1 text-xs text-amber-600">入口域名同步失败（{tun.rendezvous.error}），二维码将使用直连地址。</div>}
+							</div>
+							{system.local && tun.enabled && (tun.state === "error" || tun.state === "cooldown" || tun.state === "missing") && (
+								<Button
+									variant="outline"
+									onClick={async () => {
+										if (tun.state === "cooldown" && !(await askConfirm({ title: "现在正处于 Cloudflare 限流冷却期", body: "立即重试很可能再次被限流、冷却时间会更长。仍然重试？", ok: "仍然重试", danger: true }))) return;
+										void api("/api/remote/tunnel/retry", { method: "POST" });
+									}}
+								>
+									重新连接
+								</Button>
+							)}
+							{system.local && (
+								<Button variant={tun.enabled ? "outline" : "primary"} onClick={() => toggle(!tun.enabled)}>
+									{tun.enabled ? "关闭" : "开启"}
+								</Button>
+							)}
 						</div>
-						{tun.url && <div className="mt-1 truncate text-xs text-zinc-500">{tun.url}</div>}
-						{tun.error && <div className={cx("mt-1 text-xs", tun.state === "cooldown" || tun.state === "downloading" ? "text-amber-600" : "text-red-500")}>{tun.error}</div>}
-						{tun.enabled && tun.mode === "quick" && tun.named.check && !tun.named.check.ok && (
-							<div className="mt-1 text-xs text-zinc-500">
-								当前用的是临时地址（会变）。想要固定地址：{tun.named.check.hint}{" "}
-								<button className="text-accent underline" onClick={() => useStore.getState().set({ settings: "entry" })}>去设置</button>
+					</section>
+					<section>
+						<H desc="审批请求、后台任务完成时通知这台设备。iPhone 需先“添加到主屏幕”。">通知</H>
+						<Button variant="outline" onClick={enablePush} disabled={pushState === "subscribed" || pushState === "unsupported"}>
+							<Bell size={15} /> {pushState === "subscribed" ? "已开启通知" : pushState === "unsupported" ? "此浏览器不支持" : "在这台设备上开启通知"}
+						</Button>
+						{pushState.startsWith("失败") && <div className="mt-1 text-xs text-red-500">{pushState}</div>}
+					</section>
+				</div>
+				{system.local && (
+					<section className="rounded-xl border border-line bg-card p-4">
+						<H desc="手机扫码，或在另一台电脑复制链接粘贴连接，再在这里批准。配对链接 5 分钟内有效、只能用一次。">配对新设备</H>
+						{pair && left > 0 ? (
+							<div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+								<img src={pair.qr} alt="配对二维码" className="h-44 w-44 shrink-0 rounded-lg bg-white p-2" />
+								<div className="min-w-0 flex-1 space-y-2 text-sm">
+									<div>
+										{left} 秒后失效 · {pair.viaEntry ? "通过入口域名" : pair.remote ? "隧道直连" : "仅本机网络（未开启远程访问）"}
+										{pair.preApproved && <span className="ml-1 text-amber-600">· 扫码即通过，无需确认</span>}
+									</div>
+									<div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-800/50" data-testid="pair-short-code-box">
+										<div className="text-xs text-zinc-500">配对码（手机主屏 App 里输入，和二维码同时有效、只能用一次）</div>
+										<div className="mt-1 flex items-center gap-2">
+											<span className="select-all font-mono text-2xl font-semibold tracking-[0.2em]" data-testid="pair-short-code">{pair.shortCode}</span>
+											<Button variant="ghost" size="icon" onClick={() => void copyText(pair.shortCode)} aria-label="复制配对码">
+												<Copy size={15} />
+											</Button>
+										</div>
+										<div className="mt-1 text-xs text-zinc-500">iPhone「添加到主屏幕」后，主屏 App 和 Safari 不共享登录，打开 App 时输入这个码即可。</div>
+									</div>
+									<div className="flex gap-2">
+										<Input readOnly value={pair.url} />
+										<Button variant="outline" onClick={() => void copyText(pair.url)}><Copy size={15} />复制配对链接</Button>
+									</div>
+									{!pair.remote && <div className="text-xs text-amber-600">提示：先开启远程访问，手机才能在外网扫码连接。</div>}
+								</div>
+							</div>
+						) : (
+							<div className="space-y-3">
+								<label className="flex items-start gap-2 text-sm">
+									<input type="checkbox" className="mt-0.5 accent-[var(--acc)]" checked={preApproved} onChange={(e) => { setPreApproved(e.target.checked); if (!e.target.checked) setPairOwner(false); }} data-testid="pre-approved" />
+									<span>
+										扫码后无需在电脑上确认
+										<span className="block text-xs text-mut2">二维码是一次性钥匙，请勿发给别人。 <Help>适合人不在电脑旁时（比如把二维码截图发给自己的手机）。5 分钟内有效、只能用一次。</Help></span>
+									</span>
+								</label>
+								{preApproved && <label className="ml-6 flex items-start gap-2 text-sm"><input type="checkbox" checked={pairOwner} onChange={e => setPairOwner(e.target.checked)} data-testid="pre-approved-owner" /><span>同时授予完全控制（等同本机）<span className="block text-xs text-mut">可改全部设置，仅为你信任的设备开启。</span></span></label>}
+								<Button variant="primary" onClick={async () => { setOwnerErr(""); try { const p = await startDevicePair(preApproved, pairOwner); setPair(p); setLeft(Math.max(0, Math.round((p.expiresAt - Date.now()) / 1000))); } catch (e) { setOwnerErr(String(e)); } }}>
+									<QrCode size={16} /> 生成配对二维码
+								</Button>
 							</div>
 						)}
-						{tun.rendezvous.state === "error" && <div className="mt-1 text-xs text-amber-600">入口域名同步失败（{tun.rendezvous.error}），二维码将使用直连地址。</div>}
-					</div>
-					{system.local && tun.enabled && (tun.state === "error" || tun.state === "cooldown" || tun.state === "missing") && (
-						<Button
-							variant="outline"
-							onClick={async () => {
-								if (tun.state === "cooldown" && !(await askConfirm({ title: "现在正处于 Cloudflare 限流冷却期", body: "立即重试很可能再次被限流、冷却时间会更长。仍然重试？", ok: "仍然重试", danger: true }))) return;
-								void api("/api/remote/tunnel/retry", { method: "POST" });
-							}}
-						>
-							重新连接
-						</Button>
-					)}
-					{system.local && (
-						<Button variant={tun.enabled ? "outline" : "primary"} onClick={() => toggle(!tun.enabled)}>
-							{tun.enabled ? "关闭" : "开启"}
-						</Button>
-					)}
-				</div>
-			</section>
-			{system.local && (
-				<section>
-					<H desc="手机扫码，或在另一台电脑复制链接粘贴连接，再在这里批准。配对链接 5 分钟内有效、只能用一次。">配对新设备</H>
-					{pair && left > 0 ? (
-						<div className="flex flex-col items-center gap-3 rounded-xl border border-zinc-200 p-4 sm:flex-row sm:items-start dark:border-zinc-800">
-							<img src={pair.qr} alt="配对二维码" className="h-48 w-48 rounded-lg bg-white p-2" />
-							<div className="min-w-0 flex-1 space-y-2 text-sm">
-								<div>
-									{left} 秒后失效 · {pair.viaEntry ? "通过入口域名" : pair.remote ? "隧道直连" : "仅本机网络（未开启远程访问）"}
-									{pair.preApproved && <span className="ml-1 text-amber-600">· 扫码即通过，无需确认</span>}
-								</div>
-								<div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-800/50" data-testid="pair-short-code-box">
-									<div className="text-xs text-zinc-500">配对码（手机主屏 App 里输入，和二维码同时有效、只能用一次）</div>
-									<div className="mt-1 flex items-center gap-2">
-										<span className="select-all font-mono text-2xl font-semibold tracking-[0.2em]" data-testid="pair-short-code">{pair.shortCode}</span>
-										<Button variant="ghost" size="icon" onClick={() => void copyText(pair.shortCode)} aria-label="复制配对码">
-											<Copy size={15} />
-										</Button>
-									</div>
-									<div className="mt-1 text-xs text-zinc-500">iPhone「添加到主屏幕」后，主屏 App 和 Safari 不共享登录，打开 App 时输入这个码即可。</div>
-								</div>
-								<div className="flex gap-2">
-									<Input readOnly value={pair.url} />
-									<Button variant="outline" onClick={() => void copyText(pair.url)}><Copy size={15} />复制配对链接</Button>
-								</div>
-								{!pair.remote && <div className="text-xs text-amber-600">提示：先开启远程访问，手机才能在外网扫码连接。</div>}
-							</div>
-						</div>
-					) : (
-						<div className="space-y-3">
-							<label className="flex items-start gap-2 text-sm">
-								<input type="checkbox" className="mt-0.5 accent-[var(--acc)]" checked={preApproved} onChange={(e) => { setPreApproved(e.target.checked); if (!e.target.checked) setPairOwner(false); }} data-testid="pre-approved" />
-								<span>
-									扫码后无需在电脑上确认
-									<span className="block text-xs text-mut2">二维码是一次性钥匙，请勿发给别人。 <Help>适合人不在电脑旁时（比如把二维码截图发给自己的手机）。5 分钟内有效、只能用一次。</Help></span>
-								</span>
-							</label>
-							{preApproved && <label className="ml-6 flex items-start gap-2 text-sm"><input type="checkbox" checked={pairOwner} onChange={e => setPairOwner(e.target.checked)} data-testid="pre-approved-owner" /><span>同时授予完全控制（等同本机）<span className="block text-xs text-mut">可改全部设置，仅为你信任的设备开启。</span></span></label>}
-							<Button variant="primary" onClick={async () => { setOwnerErr(""); try { const p = await startDevicePair(preApproved, pairOwner); setPair(p); setLeft(Math.max(0, Math.round((p.expiresAt - Date.now()) / 1000))); } catch (e) { setOwnerErr(String(e)); } }}>
-								<QrCode size={16} /> 生成配对二维码
-							</Button>
-						</div>
-					)}
-				</section>
-			)}
+					</section>
+				)}
+			</div>
 			<section>
 				<H desc="已配对的设备可以随时访问助理。丢失设备时请立即移除。">已配对设备</H>
-				<div className="max-h-80 space-y-1.5 overflow-y-auto">
-					{devices.length === 0 && <div className="text-sm text-zinc-500">还没有配对的设备</div>}
+				<div className="grid max-h-80 grid-cols-1 gap-2 overflow-y-auto lg:grid-cols-2">
+					{devices.length === 0 && <div className="text-sm text-zinc-500 lg:col-span-2">还没有配对的设备</div>}
 					{devices.map((d) => (
 						<div key={d.id} className="flex flex-wrap items-center gap-3 rounded-lg bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800/50">
 							<Smartphone size={16} className="text-zinc-400" />
@@ -279,13 +293,6 @@ function RemoteTab() {
 					))}
 				</div>
 				{ownerErr && <div className="mt-1 text-xs text-red-500" data-testid="device-owner-error">{ownerErr}</div>}
-			</section>
-			<section>
-				<H desc="审批请求、后台任务完成时通知这台设备。iPhone 需先“添加到主屏幕”。">通知</H>
-				<Button variant="outline" onClick={enablePush} disabled={pushState === "subscribed" || pushState === "unsupported"}>
-					<Bell size={15} /> {pushState === "subscribed" ? "已开启通知" : pushState === "unsupported" ? "此浏览器不支持" : "在这台设备上开启通知"}
-				</Button>
-				{pushState.startsWith("失败") && <div className="mt-1 text-xs text-red-500">{pushState}</div>}
 			</section>
 		</div>
 	);

@@ -178,116 +178,122 @@ export function DesktopSettings() {
 		<div className="space-y-6" data-testid="desktop-settings">
 			{confirmDlg}
 			{loadErr && <div className="text-xs text-amber-600" data-testid="desktop-refresh-error">{t("刷新失败：{e}（下面显示的是上次的数据）", { e: loadErr })}</div>}
-			<section className="space-y-2">
-				<div className="mb-3">
-					<div className="font-semibold">{t("给助理安装电脑")}</div>
-					<div className="mt-0.5 text-sm text-zinc-500">{t("每个助理一台自己的桌面电脑。")} <Help>{t("每个助理一台自己的 Linux 桌面电脑（浏览器、微信等应用），登录状态长期保留，你可以在「电脑」标签里随时看它的屏幕、接管操作。不开启时助理照常聊天，浏览器自动化在本机独立的浏览器里进行。")}</Help></div>
-				</div>
-				<label className="flex items-start gap-3 rounded-xl border border-line p-3">
-					<input type="checkbox" className="mt-1 accent-[var(--acc)]" checked={s.enabled} onChange={(e) => void toggle(e.target.checked)} data-testid="desktop-enabled" />
-					<span className="space-y-1">
-						<span className="flex items-center gap-2 font-medium">
-							{t("给助理安装电脑")}
-							{s.enabled ? g.installed ? <Badge tone="green">{t("已安装")}</Badge> : ins.phase === "downloading" ? <Badge tone="accent">{t("下载中")}</Badge> : <Badge tone="amber">{t("未下载")}</Badge> : <Badge>{t("未安装")}</Badge>}
-						</span>
-						<DesktopCost image={g.image} />
-					</span>
-				</label>
-				{s.enabled && ins.phase === "downloading" && (
-					<div className="space-y-1" data-testid="desktop-download">
-						<div className="h-2 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-							<div className="h-full bg-accent transition-all" style={{ width: `${Math.round(ins.progress * 100)}%` }} />
+			<div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
+				<div className="space-y-5 rounded-xl border border-line bg-card p-4">
+					<section className="space-y-2">
+						<div className="mb-3">
+							<div className="font-semibold">{t("给助理安装电脑")}</div>
+							<div className="mt-0.5 text-sm text-zinc-500">{t("每个助理一台自己的桌面电脑。")} <Help>{t("每个助理一台自己的 Linux 桌面电脑（浏览器、微信等应用），登录状态长期保留，你可以在「电脑」标签里随时看它的屏幕、接管操作。不开启时助理照常聊天，浏览器自动化在本机独立的浏览器里进行。")}</Help></div>
 						</div>
-						<div className="text-xs text-zinc-500">
-							{ins.detail ? t(ins.detail) : t("正在下载助理电脑")} {Math.round(ins.progress * 100)}%{!ins.detail?.includes("虚拟机") && ins.layersTotal ? ` · ${ins.layersDone}/${ins.layersTotal}` : ""}　{t("断了会自动续传，已下载的部分不会重下。")}
-						</div>
-					</div>
-				)}
-				{s.enabled && g.backend.ok === false && (
-					<div className="space-y-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200" data-testid="desktop-backend-problem">
-						<div>{g.backend.reason}</div>
-						{g.backend.fix === "install-wsl" && (
-							<div className="flex flex-wrap items-center gap-2">
-								<Button size="sm" disabled={!!busy || g.wslInstalling} onClick={() => void installWsl()} data-testid="desktop-install-wsl">
-									{busy === "wsl" || g.wslInstalling ? <Loader2 size={14} className="animate-spin" /> : null} {t("安装 WSL")}
-								</Button>
-								<span>{t("会弹出一次管理员确认；装完可能需要重启电脑。")}</span>
+						<label className="flex items-start gap-3 rounded-xl border border-line p-3">
+							<input type="checkbox" className="mt-1 accent-[var(--acc)]" checked={s.enabled} onChange={(e) => void toggle(e.target.checked)} data-testid="desktop-enabled" />
+							<span className="space-y-1">
+								<span className="flex items-center gap-2 font-medium">
+									{t("给助理安装电脑")}
+									{s.enabled ? g.installed ? <Badge tone="green">{t("已安装")}</Badge> : ins.phase === "downloading" ? <Badge tone="accent">{t("下载中")}</Badge> : <Badge tone="amber">{t("未下载")}</Badge> : <Badge>{t("未安装")}</Badge>}
+								</span>
+								<DesktopCost image={g.image} />
+							</span>
+						</label>
+						{s.enabled && ins.phase === "downloading" && (
+							<div className="space-y-1" data-testid="desktop-download">
+								<div className="h-2 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+									<div className="h-full bg-accent transition-all" style={{ width: `${Math.round(ins.progress * 100)}%` }} />
+								</div>
+								<div className="text-xs text-zinc-500">
+									{ins.detail ? t(ins.detail) : t("正在下载助理电脑")} {Math.round(ins.progress * 100)}%{!ins.detail?.includes("虚拟机") && ins.layersTotal ? ` · ${ins.layersDone}/${ins.layersTotal}` : ""}　{t("断了会自动续传，已下载的部分不会重下。")}
+								</div>
 							</div>
 						)}
-						{g.backend.fix === "reboot" && <div className="font-medium">{t("请保存好手头的工作后重启电脑，重启后回到这里继续。")}</div>}
-					</div>
-				)}
-				{wslMsg && <div className="rounded-lg bg-zinc-100 p-2 text-xs dark:bg-zinc-800" data-testid="desktop-wsl-msg">{wslMsg}</div>}
-				{s.enabled && ins.phase === "error" && (
-					<div className="flex items-center gap-2 rounded-lg bg-red-50 p-2 text-xs text-red-700 dark:bg-red-950 dark:text-red-300">
-						<span className="min-w-0 flex-1 break-words">{t("下载失败：")}{ins.error}</span>
-						<Button size="sm" variant="outline" onClick={() => void post("install", "install")}>{t("重试")}</Button>
-					</div>
-				)}
-				{!s.enabled && offered && (
-					<div className="space-y-2 rounded-xl border border-line p-3" data-testid="desktop-off-actions">
-						<div className="text-sm">{t("助理电脑已关闭。还要做什么？")}</div>
-						<div className="flex flex-wrap gap-2">
-							<Button size="sm" variant="outline" disabled={!!busy} onClick={() => void post("shutdown", "shutdown")}>
-								{busy === "shutdown" ? <Loader2 size={14} className="animate-spin" /> : <Power size={14} />} {t("关机")}
-							</Button>
-							<Button size="sm" variant="danger" disabled={!!busy} onClick={() => void purge()} data-testid="desktop-purge">
-								{busy === "purge" ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} {t("删除虚拟机和镜像（登录状态会清掉）")}
-							</Button>
-						</div>
-					</div>
-				)}
-			</section>
+						{s.enabled && g.backend.ok === false && (
+							<div className="space-y-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200" data-testid="desktop-backend-problem">
+								<div>{g.backend.reason}</div>
+								{g.backend.fix === "install-wsl" && (
+									<div className="flex flex-wrap items-center gap-2">
+										<Button size="sm" disabled={!!busy || g.wslInstalling} onClick={() => void installWsl()} data-testid="desktop-install-wsl">
+											{busy === "wsl" || g.wslInstalling ? <Loader2 size={14} className="animate-spin" /> : null} {t("安装 WSL")}
+										</Button>
+										<span>{t("会弹出一次管理员确认；装完可能需要重启电脑。")}</span>
+									</div>
+								)}
+								{g.backend.fix === "reboot" && <div className="font-medium">{t("请保存好手头的工作后重启电脑，重启后回到这里继续。")}</div>}
+							</div>
+						)}
+						{wslMsg && <div className="rounded-lg bg-zinc-100 p-2 text-xs dark:bg-zinc-800" data-testid="desktop-wsl-msg">{wslMsg}</div>}
+						{s.enabled && ins.phase === "error" && (
+							<div className="flex items-center gap-2 rounded-lg bg-red-50 p-2 text-xs text-red-700 dark:bg-red-950 dark:text-red-300">
+								<span className="min-w-0 flex-1 break-words">{t("下载失败：")}{ins.error}</span>
+								<Button size="sm" variant="outline" onClick={() => void post("install", "install")}>{t("重试")}</Button>
+							</div>
+						)}
+						{!s.enabled && offered && (
+							<div className="space-y-2 rounded-xl border border-line p-3" data-testid="desktop-off-actions">
+								<div className="text-sm">{t("助理电脑已关闭。还要做什么？")}</div>
+								<div className="flex flex-wrap gap-2">
+									<Button size="sm" variant="outline" disabled={!!busy} onClick={() => void post("shutdown", "shutdown")}>
+										{busy === "shutdown" ? <Loader2 size={14} className="animate-spin" /> : <Power size={14} />} {t("关机")}
+									</Button>
+									<Button size="sm" variant="danger" disabled={!!busy} onClick={() => void purge()} data-testid="desktop-purge">
+										{busy === "purge" ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} {t("删除虚拟机和镜像（登录状态会清掉）")}
+									</Button>
+								</div>
+							</div>
+						)}
+					</section>
 
-			{s.enabled && <SharedComputerSection separate={s.separate?.length ?? 0} />}
-
-			<SandboxComputerSettings />
-
-			<section className="space-y-2">
-				<div className="font-semibold">{t("空闲自动关机")}</div>
-				<div className="text-sm text-zinc-500">{t("闲置多久后关机，登录状态不丢。")} <Help>{t("没有工具调用、没人在看画面、没有任务占用超过这个时间，就自动关机释放内存；登录状态不会丢，下次用到时自动开机。")}</Help></div>
-				<div className="flex flex-wrap items-center gap-2">
-					<Select
-						value={idleCustom ? "custom" : s.idleMinutes}
-						ariaLabel={t("空闲自动关机")}
-						testId="desktop-idle"
-						className="w-36"
-						onChange={(v) => {
-							setIdleCustom(v === "custom");
-							if (v === "custom") setIdleDraft(String(s.idleMinutes || 60));
-							else void put({ idleMinutes: Number(v) });
-						}}
-						options={[
-							...idleOptions.map((m) => ({ value: m, label: idleLabel(m) })),
-							{ value: 0, label: idleLabel(0) },
-							{ value: "custom", label: t("自定义…") },
-						]}
-					/>
-					{idleCustom && (
-						<label className="flex items-center gap-2 whitespace-nowrap text-sm">
-							<Input
-								type="number"
-								min={1}
-								max={1440}
-								step={1}
-								className="w-24"
-								aria-invalid={!idleDraftOk}
-								aria-label={t("自定义空闲关机时间（分钟）")}
-								data-testid="desktop-idle-custom"
-								value={idleDraft}
-								onChange={(e) => setIdleDraft(e.target.value)}
-								onBlur={saveIdle}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") e.currentTarget.blur();
-								}}
-							/>
-							{t("分钟（1–1440）")}
-						</label>
-					)}
+					{s.enabled && <SharedComputerSection separate={s.separate?.length ?? 0} />}
 				</div>
-			</section>
 
-			<details className="rounded-xl border border-line" open={advOpen} onToggle={(e) => setAdvOpen(e.currentTarget.open)} data-testid="desktop-advanced">
+				<div className="space-y-4">
+					<SandboxComputerSettings />
+
+					<section className="space-y-2 rounded-xl border border-line bg-card p-4">
+						<div className="font-semibold">{t("空闲自动关机")}</div>
+						<div className="text-sm text-zinc-500">{t("闲置多久后关机，登录状态不丢。")} <Help>{t("没有工具调用、没人在看画面、没有任务占用超过这个时间，就自动关机释放内存；登录状态不会丢，下次用到时自动开机。")}</Help></div>
+						<div className="flex flex-wrap items-center gap-2">
+							<Select
+								value={idleCustom ? "custom" : s.idleMinutes}
+								ariaLabel={t("空闲自动关机")}
+								testId="desktop-idle"
+								className="w-36"
+								onChange={(v) => {
+									setIdleCustom(v === "custom");
+									if (v === "custom") setIdleDraft(String(s.idleMinutes || 60));
+									else void put({ idleMinutes: Number(v) });
+								}}
+								options={[
+									...idleOptions.map((m) => ({ value: m, label: idleLabel(m) })),
+									{ value: 0, label: idleLabel(0) },
+									{ value: "custom", label: t("自定义…") },
+								]}
+							/>
+							{idleCustom && (
+								<label className="flex items-center gap-2 whitespace-nowrap text-sm">
+									<Input
+										type="number"
+										min={1}
+										max={1440}
+										step={1}
+										className="!w-24"
+										aria-invalid={!idleDraftOk}
+										aria-label={t("自定义空闲关机时间（分钟）")}
+										data-testid="desktop-idle-custom"
+										value={idleDraft}
+										onChange={(e) => setIdleDraft(e.target.value)}
+										onBlur={saveIdle}
+										onKeyDown={(e) => {
+											if (e.key === "Enter") e.currentTarget.blur();
+										}}
+									/>
+									{t("分钟（1–1440）")}
+								</label>
+							)}
+						</div>
+					</section>
+				</div>
+			</div>
+
+			<details className="rounded-xl border border-line bg-card" open={advOpen} onToggle={(e) => setAdvOpen(e.currentTarget.open)} data-testid="desktop-advanced">
 				<summary className="cursor-pointer px-3 py-2 text-sm font-semibold">
 					{t("高级")} <span className="ml-1 text-xs font-normal text-zinc-500">{t("运行方式、资源、下载来源，一般不用改")}</span>
 				</summary>
@@ -413,7 +419,7 @@ function SharedComputerSection({ separate }: { separate: number }) {
 	const agents = useStore((st) => st.agents);
 	const [open, setOpen] = useState(false);
 	return (
-		<section className="space-y-2" data-testid="desktop-shared">
+		<section className="space-y-2 border-t border-line pt-4" data-testid="desktop-shared">
 			<div className="font-semibold">{t("共用电脑")}</div>
 			<div className="text-sm text-zinc-500">
 				{t("助理们默认共用一台电脑，登录一次大家都能用。")}{" "}
@@ -448,7 +454,7 @@ function SandboxComputerSettings() {
 	if (!a) return null;
 	const set = (approvals: "all" | "sensitive" | "none") => api("/api/sandbox-computer", { method: "PUT", json: { approvals } }).then((r) => setA(r.approvals));
 	return (
-		<section className="space-y-2 rounded-xl bg-hover p-4 text-sm" data-testid="sandbox-approvals">
+		<section className="space-y-2 rounded-xl border border-line bg-card p-4 text-sm" data-testid="sandbox-approvals">
 			<div className="font-semibold">助理自己的电脑</div>
 			<p className="text-mut">助理自己的隔离电脑，默认完全权限。 <Help>如果它登录了你在意的账号（比如它的微信、邮箱），可以要求它在关键动作前先问你。一键暂停始终有效（在助理的「电脑」页）。</Help></p>
 			<label className="flex items-center gap-2">

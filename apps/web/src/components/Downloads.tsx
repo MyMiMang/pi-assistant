@@ -163,25 +163,27 @@ export function Downloads({ group, empty }: { group?: string; empty?: string }) 
 	return (
 		<div className="space-y-3" data-testid="downloads">
 			{banner}
-			{groups.map((g) => (
-				<section key={g}>
-					{!group && <div className="mb-1 text-xs font-medium text-mut">{g}</div>}
-					<div className="divide-y divide-line rounded-xl border border-line px-3">
-						{list
-							.filter((i) => i.group === g)
-							.map((d) => (
-								<DownloadRow
-									key={d.id}
-									d={d}
-									pending={!!pending[d.id]}
-									error={errors[d.id] ?? null}
-									onStart={() => void act(d.id, "start")}
-									onCancel={() => void act(d.id, "cancel")}
-								/>
-							))}
-					</div>
-				</section>
-			))}
+			<div className={cx("grid grid-cols-1 gap-4", !group && groups.length > 1 && "xl:grid-cols-2 xl:items-start")}>
+				{groups.map((g) => (
+					<section key={g}>
+						{!group && <div className="mb-1.5 text-xs font-medium text-mut">{g}</div>}
+						<div className="divide-y divide-line rounded-xl border border-line px-3">
+							{list
+								.filter((i) => i.group === g)
+								.map((d) => (
+									<DownloadRow
+										key={d.id}
+										d={d}
+										pending={!!pending[d.id]}
+										error={errors[d.id] ?? null}
+										onStart={() => void act(d.id, "start")}
+										onCancel={() => void act(d.id, "cancel")}
+									/>
+								))}
+						</div>
+					</section>
+				))}
+			</div>
 		</div>
 	);
 }

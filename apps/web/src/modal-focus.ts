@@ -58,9 +58,10 @@ export function safeFocus(el: HTMLElement | null | undefined): void {
 	}
 }
 
-export function focusInitialModalElement(panel: HTMLElement): void {
+export function focusInitialModalElement(panel: HTMLElement, opts?: { initialFocus?: "first" | "panel" }): void {
 	const active = typeof document !== "undefined" ? document.activeElement : null;
 	if (active && panel.contains(active) && active !== panel) return;
+	if (opts?.initialFocus === "panel") return safeFocus(panel);
 	const auto = Array.from(panel.querySelectorAll<HTMLElement>("[autofocus]")).find(
 		(el) => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && isElementVisible(el),
 	);
@@ -103,7 +104,13 @@ export function restoreModalFocus(target: HTMLElement | null, panel: HTMLElement
 }
 
 /** 弹窗打开时捕获触发焦点并接管初始聚焦、栈顶 Tab 锁及关闭还焦。 */
-export function useModalFocus(open: boolean, layerId: symbol, panelRef: RefObject<HTMLDivElement | null>): void {
+export function useModalFocus(
+	open: boolean,
+	layerId: symbol,
+	panelRef: RefObject<HTMLDivElement | null>,
+	opts?: { initialFocus?: "first" | "panel" },
+): void {
+	const initialFocus = opts?.initialFocus ?? "first";
 	const prevFocusRef = useRef<HTMLElement | null>(null);
 	const wasOpenRef = useRef(false);
 	const capturedOpenRef = useRef(false);
@@ -124,7 +131,7 @@ export function useModalFocus(open: boolean, layerId: symbol, panelRef: RefObjec
 		wasOpenRef.current = true;
 		const panel = panelRef.current;
 		const restoreTo = prevFocusRef.current;
-		if (panel && isModalTop(layerId)) focusInitialModalElement(panel);
+		if (panel && isModalTop(layerId)) focusInitialModalElement(panel, { initialFocus });
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key === "Tab" && isModalTop(layerId) && panelRef.current) {
 				trapModalTabKey(e, panelRef.current);
@@ -135,7 +142,7 @@ export function useModalFocus(open: boolean, layerId: symbol, panelRef: RefObjec
 			document.removeEventListener("keydown", onKey);
 			restoreModalFocus(restoreTo, panelRef.current);
 		};
-	}, [open, layerId, panelRef]);
+	}, [open, layerId, panelRef, initialFocus]);
 }
 
 /** 遮罩防拖拽误关：仅当 pointerdown 与 click 均落在遮罩自身上才触发 onClose。 */

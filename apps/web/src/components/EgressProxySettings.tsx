@@ -257,7 +257,7 @@ export function EgressProxySettings() {
 					)}
 				</div>
 			) : (
-				<div className="space-y-3" data-testid="egress-proxy-list">
+				<div className="grid grid-cols-1 gap-3 xl:grid-cols-2" data-testid="egress-proxy-list">
 					{proxies.map((node) => (
 						<EgressProxyNodeCard
 							key={node.id}

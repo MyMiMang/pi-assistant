@@ -412,7 +412,7 @@ export function AgyAccountsSection({ disabled, loggedIn, quota, onChanged, cliIn
 					<>
 						{!canAdd && <p className="text-xs text-mut">{status.addReason === "cli_not_installed" ? "请先安装 Antigravity，再添加或切换账号。" : status.addReason === "protected_storage_unavailable" ? "安全存储不可用，暂不能添加账号。" : "当前环境暂不支持新增多账号。"}</p>}
 						{status.accounts.length > 0 ? (
-							<ul className="space-y-3" aria-label="官方档案与账号列表">
+							<ul className="grid grid-cols-1 gap-3 @[1080px]:grid-cols-2" aria-label="官方档案与账号列表">
 								{status.accounts.map((account) => {
 									const accId = account.profileId ?? account.subject;
 									const current = currentSub === accId || currentSub === account.subject;

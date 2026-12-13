@@ -254,8 +254,8 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 	const acpReasonText = isAgy ? sanitizeAntigravityText(info?.reasonMessage) : (info?.reasonMessage ?? "").trim();
 	const acpErrorText = isAgy ? sanitizeAntigravityText(info?.error) : (info?.error ?? "").trim();
 	return (
-		<div className="space-y-2 rounded-xl border border-line p-3" data-testid={`${kind}-card`} data-installed={String(!!info?.installed)} data-logged-in={String(!!info?.loggedIn)} data-registered={String(!!info?.registered)} data-platform-supported={String(supported)}>
-			<div className="flex flex-wrap items-center gap-2.5">
+		<div className="space-y-4" data-testid={`${kind}-card`} data-installed={String(!!info?.installed)} data-logged-in={String(!!info?.loggedIn)} data-registered={String(!!info?.registered)} data-platform-supported={String(supported)}>
+			<div className="flex flex-wrap items-center gap-2.5 border-b border-line pb-3">
 				<span aria-hidden className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${k.tone}`}>
 					<Terminal size={18} />
 				</span>
@@ -474,7 +474,7 @@ function ClaudeCustomModels({ onChanged }: { onChanged?: () => void }) {
 		}
 	};
 	return (
-		<div className="border-t border-line pt-2 text-xs" data-testid="claude-custom-models">
+		<div className="border-t border-line pt-4 text-xs" data-testid="claude-custom-models">
 			{/* 专业设置：默认收起（界面标准），标题旁显示已加几个 */}
 			<Fold title="自定义模型" count={list.length} hint="选不到的版本可以加在这里" open={open} onToggle={() => setOpen(!open)} testId="claude-custom-fold">
 				<div className="mt-1.5 space-y-1.5">

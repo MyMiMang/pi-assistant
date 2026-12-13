@@ -144,7 +144,7 @@ export function ConnectionAndAdvancedTab({
 				<Input type="password" autoComplete="off" disabled={noKey} value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={meta.noKey ? "sk-…" : "已加密保存，留空不修改"} />
 			</div>
 
-			<div className="rounded-xl border border-line p-3">
+			<div className="border-t border-line pt-4">
 				<Fold title="高级设置" hint="请求头 · 协议地址 · 生图 / 语音 / 分类器" open={advOpen} onToggle={() => setAdvOpen((v) => !v)} testId="relay-advanced-fold">
 					<div className="space-y-4">
 						<div className="space-y-2">
@@ -187,7 +187,7 @@ export function ConnectionAndAdvancedTab({
 						/>
 
 						{classifierProtocols.length > 0 && (
-							<div className="space-y-2 rounded-xl border border-line p-3">
+							<div className="space-y-2 border-t border-line pt-4">
 								<div className="flex items-center justify-between text-xs font-medium">
 									<span>分类器声明（可选）</span>
 									<Button size="sm" variant="ghost" onClick={() => setClassifiers((l) => [...l, { protocol: classifierProtocols[0], modelId: "" }])}><Plus size={12} /> 添加</Button>

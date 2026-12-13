@@ -102,7 +102,7 @@ export function VoiceSettings() {
 		<div className="space-y-6">
 			<section className="space-y-3">
 				<div className="flex items-center gap-1.5 font-semibold">
-					语音配置
+					语音识别来源
 					<Help>
 						把麦克风录音转成文字草稿。<b>没选择就是未配置</b>：麦克风会提示你来这里选，不会自动改用云端、不会静默计费。云端模型来自「模型服务」里声明的 ASR，复用同一服务的地址与 Key，不在这里再填一遍。
 					</Help>

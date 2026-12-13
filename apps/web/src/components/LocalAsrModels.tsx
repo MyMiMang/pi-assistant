@@ -139,7 +139,7 @@ export function LocalAsrModels() {
 					)}
 
 					{selected && (
-						<div className="space-y-2.5 rounded-xl border border-line bg-hover/40 p-3" data-testid="local-asr-detail" data-model-id={selected.id} data-install-state={selected.install.state} data-installed={String(selected.installed)} data-selected={String(selected.selected)}>
+						<div className="space-y-2.5 border-t border-line pt-3" data-testid="local-asr-detail" data-model-id={selected.id} data-install-state={selected.install.state} data-installed={String(selected.installed)} data-selected={String(selected.selected)}>
 							<div className="flex flex-wrap items-center gap-2 text-xs">
 								<span className="text-sm font-medium">{selected.name}</span>
 								<StatusBadge m={selected} />
@@ -368,11 +368,14 @@ export function LocalAsrModels() {
 		</div>
 	);
 
+	const showPrep = Boolean(defaultPrep?.ok && defaultPrep.state !== "not_applicable");
 	return (
 		<div className="space-y-3">
 			{confirmDlg}
-			<DefaultVoicePrepPanel choice={chooser ? { models, runtime: catalog.runtime, value: selectedId, onChange: pick } : undefined} />
-			{card}
+			<div className={cx("grid grid-cols-1 gap-4", showPrep && "lg:grid-cols-2 lg:items-start")}>
+				<DefaultVoicePrepPanel choice={chooser ? { models, runtime: catalog.runtime, value: selectedId, onChange: pick } : undefined} />
+				{card}
+			</div>
 		</div>
 	);
 }

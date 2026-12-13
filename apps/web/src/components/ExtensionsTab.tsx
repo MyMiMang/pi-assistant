@@ -237,7 +237,7 @@ function McpItem({ s, reload }: { s: McpServer; reload: () => void }) {
 	const [delErr, setDelErr] = useState("");
 	const [confirmDlg, askConfirm] = useConfirm();
 	const deletingRef = useRef(false);
-	if (edit) return <McpForm initial={s} onDone={() => (setEdit(false), reload())} />;
+	if (edit) return <li className="lg:col-span-2"><McpForm initial={s} onDone={() => (setEdit(false), reload())} /></li>;
 	const target = s.config.type === "stdio" ? `${s.config.command} ${joinArgs(s.config.args)}` : s.config.url;
 	const del = async () => {
 		if (deletingRef.current) return;
@@ -385,7 +385,7 @@ function PackagesSection() {
 				{err && <div className="text-sm text-red-500">{err}</div>}
 			</div>
 			{delErr && <div className="text-sm text-red-600">{delErr}</div>}
-			<ul className="space-y-2">
+			<ul className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
 				{list.map((p) => (
 					<li key={p.id} className="pa-card flex items-start gap-3 !p-3 text-sm" data-testid="package-item">
 						<input type="checkbox" className="mt-1" checked={p.enabled} aria-label="启用" onChange={async (e) => (await api(`/api/pi-packages/${p.id}`, { method: "PATCH", json: { enabled: e.target.checked } }), load())} />
@@ -447,7 +447,7 @@ export function ExtensionsTab() {
 				<p className="text-xs text-mut">给助理接入外部工具。</p>
 				{adding && <McpForm onDone={() => (setAdding(false), load())} />}
 				{list.length === 0 && !adding && <div className="py-4 text-center text-sm text-mut">还没有 MCP 服务</div>}
-				<ul className="space-y-2">
+				<ul className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
 					{list.map((s) => (
 						<McpItem key={s.id} s={s} reload={load} />
 					))}

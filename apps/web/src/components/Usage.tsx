@@ -144,8 +144,8 @@ export function UsageTab() {
 		<div className="space-y-6" data-testid="usage-tab">
 			<section>
 				<div className="mb-3 flex flex-wrap items-center gap-2">
-					<div className="flex min-w-0 items-center gap-1.5 font-semibold">
-						用量
+					<div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-mut">
+						<span>统计周期</span>
 						<Help>每次调用模型都会记下 token 数，按当时的价格算费用。价格来自 models.dev 或你在下面填的自定义价格；查不到价格的显示「—」，补上价格后会自动重算。明细保留 90 天，更早的按天汇总。</Help>
 					</div>
 					<div className="ml-auto flex gap-1" role="tablist">
@@ -231,12 +231,12 @@ function PriceSettings({ onChanged }: { onChanged: () => void }) {
 				<input className="pa-input !h-8 !w-20 !px-2 text-sm" type="number" step="0.01" min="0.01" defaultValue={d.fx.rate} onBlur={(e) => Number(e.target.value) > 0 && Number(e.target.value) !== d.fx.rate && void save({ fx: { rate: Number(e.target.value) } })} aria-label="汇率" data-testid="usage-rate" />
 				<span className="text-mut">元</span>
 			</div>
-			<div className="space-y-1.5">
+			<div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
 				{d.models.map((m) => {
 					const key = `${m.provider}/${m.id}`;
 					const ov = d.prices[key] ?? d.prices[`${m.provider}/*`];
 					return (
-						<div key={key} className="rounded-lg border border-line p-2" data-testid="price-row" data-model={key}>
+						<div key={key} className={cx("rounded-lg border border-line p-2.5", edit === key && "lg:col-span-2")} data-testid="price-row" data-model={key}>
 							<div className="flex min-w-0 items-center gap-2 text-sm">
 								<div className="min-w-0 flex-1">
 									<div className="truncate">{m.name || m.id}</div>

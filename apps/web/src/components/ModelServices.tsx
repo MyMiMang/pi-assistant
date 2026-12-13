@@ -222,7 +222,7 @@ export function ModelServicesPanel() {
 			)}
 
 			{/* 1. 顶部精简默认模型条 */}
-			<div className="grid gap-3 rounded-2xl border border-line bg-card p-3.5 @[540px]:grid-cols-2" data-testid="model-defaults-bar">
+			<div className="grid gap-3 rounded-xl border border-line bg-side/55 px-4 py-2.5 @[640px]:grid-cols-2" data-testid="model-defaults-bar">
 				<div className="min-w-0 space-y-1.5">
 					<div className="text-xs font-medium text-mut">新助理默认模型</div>
 					<DefaultModelPicker compact />
@@ -247,112 +247,114 @@ export function ModelServicesPanel() {
 				</div>
 			</div>
 
-			{/* 2. Master-Detail 左右分栏工作台（按实际内容容器宽度自适应，消除窄栏挤压与嵌套滚轮陷阱） */}
-			<div className="grid grid-cols-1 gap-4 @[680px]:grid-cols-[240px_minmax(0,1fr)] @[680px]:items-start" data-testid="model-services-panel">
+			{/* 2. Master-Detail 统一双栏工作台（按实际内容容器宽度自适应，消除孤立双盒与左栏下方空洞） */}
+			<div className="grid grid-cols-1 overflow-clip rounded-2xl border border-line bg-card @[680px]:grid-cols-[260px_minmax(0,1fr)] @[1200px]:grid-cols-[280px_minmax(0,1fr)]" data-testid="model-services-panel">
 				{/* 左栏：我的渠道 */}
-				<aside className={cx("flex min-w-0 flex-col rounded-2xl border border-line bg-card p-3 @[680px]:sticky @[680px]:top-0", mobileDetail && "hidden @[680px]:flex")} data-testid="channel-sidebar">
-					{(configuredChannels.length + activeClis.length > 4 || q) && (
-						<div className="relative mb-2.5">
-							<Search size={13} className="absolute top-2.5 left-2.5 text-mut2" />
-							<Input placeholder="过滤渠道…" value={q} onChange={(e) => setQ(e.target.value)} className="!h-8 !pl-7 !text-xs" data-testid="service-search" />
-						</div>
-					)}
+				<aside className={cx("flex min-w-0 flex-col bg-side/45 @[680px]:border-r @[680px]:border-line", mobileDetail && "hidden @[680px]:flex")} data-testid="channel-sidebar">
+					<div className="flex flex-1 flex-col p-3 @[680px]:sticky @[680px]:top-0 @[680px]:max-h-[calc(var(--pa-vvh)-7rem)]">
+						{(configuredChannels.length + activeClis.length > 4 || q) && (
+							<div className="relative mb-2.5">
+								<Search size={13} className="absolute top-2.5 left-2.5 text-mut2" />
+								<Input placeholder="过滤渠道…" value={q} onChange={(e) => setQ(e.target.value)} className="!h-8 !pl-7 !text-xs" data-testid="service-search" />
+							</div>
+						)}
 
-					<div className="scrollbar-thin min-h-0 flex-1 space-y-4 @[680px]:max-h-[min(68dvh,640px)] @[680px]:overflow-y-auto">
-						{/* 分组 1：已配置渠道 */}
-						<div className="space-y-1">
-							<div className="px-2 text-[11px] font-medium text-mut2">已配置渠道（{configuredChannels.length}）</div>
-							{!configuredChannels.length ? (
-								<div className="rounded-xl border border-dashed border-line px-3 py-3 text-center text-xs text-mut2">还没有配置模型渠道</div>
-							) : (
-								configuredChannels.map((c) => {
-									const active = selected?.kind === "provider" && selected.id === c.id;
+						<div className="scrollbar-thin min-h-0 flex-1 space-y-4 @[680px]:overflow-y-auto">
+							{/* 分组 1：已配置渠道 */}
+							<div className="space-y-1">
+								<div className="px-2 text-[11px] font-medium text-mut2">已配置渠道（{configuredChannels.length}）</div>
+								{!configuredChannels.length ? (
+									<div className="rounded-xl border border-dashed border-line px-3 py-3 text-center text-xs text-mut2">还没有配置模型渠道</div>
+								) : (
+									configuredChannels.map((c) => {
+										const active = selected?.kind === "provider" && selected.id === c.id;
+										return (
+											<button
+												key={c.id}
+												type="button"
+												onClick={() => pick({ kind: "provider", id: c.id })}
+												data-testid={`service-toggle-${c.id}`}
+												aria-current={active ? "true" : undefined}
+												className={cx("flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition", active ? "bg-active text-fg" : "text-mut hover:bg-hover hover:text-fg")}
+											>
+												<ServiceIcon provider={c} size="sm" />
+												<span className="min-w-0 flex-1">
+													<span className="flex items-center gap-1.5">
+														<span className="truncate text-xs font-medium text-fg">{c.name}</span>
+														<span className={cx("size-1.5 shrink-0 rounded-full", c.configured ? "bg-emerald-500" : "bg-zinc-400")} />
+													</span>
+													<span className="block truncate text-[11px] text-mut2">{c.models.length} 个模型</span>
+												</span>
+											</button>
+										);
+									})
+								)}
+							</div>
+
+							{/* 分组 2：本机编程工具 */}
+							<div className="space-y-1" data-testid="cli-agents-list">
+								<div className="px-2 text-[11px] font-medium text-mut2">本机编程工具</div>
+								{activeClis.map((k) => {
+									const st = cliStatuses[k];
+									const active = selected?.kind === "cli" && selected.id === k;
 									return (
 										<button
-											key={c.id}
+											key={k}
 											type="button"
-											onClick={() => pick({ kind: "provider", id: c.id })}
-											data-testid={`service-toggle-${c.id}`}
+											onClick={() => pick({ kind: "cli", id: k })}
+											data-testid={`cli-nav-${k}`}
 											aria-current={active ? "true" : undefined}
 											className={cx("flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition", active ? "bg-active text-fg" : "text-mut hover:bg-hover hover:text-fg")}
 										>
-											<ServiceIcon provider={c} size="sm" />
+											<span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-hover text-mut">
+												<Terminal size={14} />
+											</span>
 											<span className="min-w-0 flex-1">
 												<span className="flex items-center gap-1.5">
-													<span className="truncate text-xs font-medium text-fg">{c.name}</span>
-													<span className={cx("size-1.5 shrink-0 rounded-full", c.configured ? "bg-emerald-500" : "bg-zinc-400")} />
+													<span className="truncate text-xs font-medium text-fg">{cliTitle(k)}</span>
+													<span className={cx("size-1.5 shrink-0 rounded-full", st?.registered ? "bg-emerald-500" : "bg-amber-500")} />
 												</span>
-												<span className="block truncate text-[11px] text-mut2">{c.models.length} 个模型</span>
+												<span className="block truncate text-[11px] text-mut2">{st?.registered ? "已可用" : "已安装"}</span>
 											</span>
 										</button>
 									);
-								})
-							)}
+								})}
+								{inactiveClis.length > 0 && (
+									<div className="px-1 pt-1">
+										<Fold title="更多本机工具" count={inactiveClis.length} open={moreCliOpen || !!q} onToggle={() => setMoreCliOpen((v) => !v)} testId="more-cli-fold">
+											<div className="space-y-0.5">
+												{inactiveClis.map((k) => {
+													const active = selected?.kind === "cli" && selected.id === k;
+													return (
+														<button
+															key={k}
+															type="button"
+															onClick={() => pick({ kind: "cli", id: k })}
+															data-testid={`cli-nav-${k}`}
+															className={cx("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition", active ? "bg-active font-medium text-fg" : "text-mut hover:bg-hover hover:text-fg")}
+														>
+															<Terminal size={12} className="shrink-0 opacity-70" />
+															<span className="truncate">{cliTitle(k)}</span>
+														</button>
+													);
+												})}
+											</div>
+										</Fold>
+									</div>
+								)}
+							</div>
 						</div>
 
-						{/* 分组 2：本机编程工具 */}
-						<div className="space-y-1" data-testid="cli-agents-list">
-							<div className="px-2 text-[11px] font-medium text-mut2">本机编程工具</div>
-							{activeClis.map((k) => {
-								const st = cliStatuses[k];
-								const active = selected?.kind === "cli" && selected.id === k;
-								return (
-									<button
-										key={k}
-										type="button"
-										onClick={() => pick({ kind: "cli", id: k })}
-										data-testid={`cli-nav-${k}`}
-										aria-current={active ? "true" : undefined}
-										className={cx("flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition", active ? "bg-active text-fg" : "text-mut hover:bg-hover hover:text-fg")}
-									>
-										<span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-hover text-mut">
-											<Terminal size={14} />
-										</span>
-										<span className="min-w-0 flex-1">
-											<span className="flex items-center gap-1.5">
-												<span className="truncate text-xs font-medium text-fg">{cliTitle(k)}</span>
-												<span className={cx("size-1.5 shrink-0 rounded-full", st?.registered ? "bg-emerald-500" : "bg-amber-500")} />
-											</span>
-											<span className="block truncate text-[11px] text-mut2">{st?.registered ? "已可用" : "已安装"}</span>
-										</span>
-									</button>
-								);
-							})}
-							{inactiveClis.length > 0 && (
-								<div className="px-1 pt-1">
-									<Fold title="更多本机工具" count={inactiveClis.length} open={moreCliOpen || !!q} onToggle={() => setMoreCliOpen((v) => !v)} testId="more-cli-fold">
-										<div className="space-y-0.5">
-											{inactiveClis.map((k) => {
-												const active = selected?.kind === "cli" && selected.id === k;
-												return (
-													<button
-														key={k}
-														type="button"
-														onClick={() => pick({ kind: "cli", id: k })}
-														data-testid={`cli-nav-${k}`}
-														className={cx("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition", active ? "bg-active font-medium text-fg" : "text-mut hover:bg-hover hover:text-fg")}
-													>
-														<Terminal size={12} className="shrink-0 opacity-70" />
-														<span className="truncate">{cliTitle(k)}</span>
-													</button>
-												);
-											})}
-										</div>
-									</Fold>
-								</div>
-							)}
+						<div className="mt-auto border-t border-line pt-3">
+							<Button variant="primary" className="w-full" onClick={() => setAddModal({ open: true, preset: null })} data-testid="add-service-open">
+								<Plus size={15} /> 添加渠道
+							</Button>
 						</div>
-					</div>
-
-					<div className="mt-3 border-t border-line pt-3">
-						<Button variant="primary" className="w-full" onClick={() => setAddModal({ open: true, preset: null })} data-testid="add-service-open">
-							<Plus size={15} /> 添加渠道
-						</Button>
 					</div>
 				</aside>
 
 				{/* 右栏：选中渠道工作台 */}
-				<section className={cx("min-w-0 rounded-2xl border border-line bg-card p-4", !mobileDetail && "hidden @[680px]:block")} data-testid="channel-detail-pane">
+				<section className={cx("min-w-0 p-4 sm:p-5 lg:p-6", !mobileDetail && "hidden @[680px]:block")} data-testid="channel-detail-pane">
 					<button type="button" onClick={() => setMobileDetail(false)} className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-mut hover:text-fg @[680px]:hidden" data-testid="channel-mobile-back">
 						<ArrowLeft size={14} /> 返回渠道列表
 					</button>

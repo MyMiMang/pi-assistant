@@ -251,29 +251,53 @@ export function HostControlSettings() {
 				</Help>
 			</div>
 
-			<section>
-				<div className="mb-2 flex items-center gap-2 font-semibold">
-					状态 <Badge tone={on ? (d.status.paused ? "amber" : "green") : "zinc"}>{on ? (d.status.paused ? "已暂停" : d.status.daemon.state === "running" ? "运行中" : d.status.daemon.detail) : "未开启"}</Badge>
+			<div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
+				<div className="space-y-4 rounded-xl border border-line bg-card p-4">
+					<section>
+						<div className="mb-2 flex items-center gap-2 font-semibold">
+							状态 <Badge tone={on ? (d.status.paused ? "amber" : "green") : "zinc"}>{on ? (d.status.paused ? "已暂停" : d.status.daemon.state === "running" ? "运行中" : d.status.daemon.detail) : "未开启"}</Badge>
+						</div>
+						<div className="text-xs text-mut">
+							Cua Driver {d.status.version} {d.status.installed ? "· 已安装" : "· 开启时自动下载"} · {d.status.daemon.detail}
+							<Help className="ml-1">MIT 开源，按固定版本下载并校验 SHA256。</Help>
+						</div>
+						{on && (
+							<div className="mt-2 flex gap-2">
+								<Button size="sm" onClick={() => api("/api/host-control/pause", { method: "POST", json: { paused: !d.status.paused } }).then(load)}>
+									{d.status.paused ? <Play size={14} /> : <Pause size={14} />} {d.status.paused ? "继续" : "一键暂停"}
+								</Button>
+								<Button size="sm" variant="danger" disabled={busy} onClick={() => save(false)}>
+									关闭
+								</Button>
+							</div>
+						)}
+					</section>
+					{mac && (
+						<section className="border-t border-line pt-3 text-sm" data-testid="host-mac-perms">
+							<div className="font-semibold">macOS 权限</div>
+							<p className="mt-1 text-mut">给 <b>CuaDriver</b> 打开“辅助功能”和“屏幕录制”，助理才能看和点。 <Help>系统设置 › 隐私与安全性 › 辅助功能 / 屏幕与系统录音，打开 CuaDriver 的开关（授权归属于 CuaDriver.app，而不是终端或本应用）。点下面的按钮会弹出系统授权引导。</Help></p>
+							<div className="mt-2 flex flex-wrap items-center gap-3">
+								<Button size="sm" onClick={() => api("/api/host-control/permissions", { method: "POST" })}>
+									<ShieldCheck size={14} /> 打开授权引导
+								</Button>
+								{d.permissions && (
+									<span className="text-xs text-mut">
+										辅助功能：{PERM[d.permissions.accessibility] ?? d.permissions.accessibility} · 屏幕录制：{PERM[d.permissions.screenRecording] ?? d.permissions.screenRecording}
+									</span>
+								)}
+							</div>
+						</section>
+					)}
+					{win && <div className="border-t border-line pt-3 text-sm text-mut">Windows：无需额外授权。 <Help>若要操作“以管理员身份运行”的程序，本应用也需要以管理员身份运行（不推荐）。</Help></div>}
 				</div>
-				<div className="text-xs text-mut">
-					Cua Driver {d.status.version} {d.status.installed ? "· 已安装" : "· 开启时自动下载"} · {d.status.daemon.detail}
-					<Help className="ml-1">MIT 开源，按固定版本下载并校验 SHA256。</Help>
+				<div className="rounded-xl border border-line bg-card p-4">
+					<FastExecutorSetting />
 				</div>
-				{on && (
-					<div className="mt-2 flex gap-2">
-						<Button size="sm" onClick={() => api("/api/host-control/pause", { method: "POST", json: { paused: !d.status.paused } }).then(load)}>
-							{d.status.paused ? <Play size={14} /> : <Pause size={14} />} {d.status.paused ? "继续" : "一键暂停"}
-						</Button>
-						<Button size="sm" variant="danger" disabled={busy} onClick={() => save(false)}>
-							关闭
-						</Button>
-					</div>
-				)}
-			</section>
+			</div>
 
 			<section className="space-y-2" data-testid="host-tiers">
 				<div className="font-semibold">新助理的默认权限</div>
-				<div className="grid gap-1.5 sm:grid-cols-2">
+				<div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
 					{TIER_ORDER.map((t) => (
 						<button key={t} className={cx("min-w-0 whitespace-normal break-words rounded-xl border p-2.5 text-left text-xs text-mut transition", defaultTier === t ? (t === "full" ? "border-red-500/60 bg-red-500/10" : "border-accent bg-accent-soft") : "border-line hover:bg-hover")} onClick={() => (setDefaultTier(t), setPreview(null))} data-testid={`default-tier-${t}`}>
 							<b className={cx("text-sm", t === "full" ? "text-red-600" : t === "trusted" ? "text-amber-600" : "text-fg")}>{TIER_INFO[t].label}</b>
@@ -297,88 +321,70 @@ export function HostControlSettings() {
 				)}
 			</section>
 
-			<FastExecutorSetting />
-
-			{mac && (
-				<section className="rounded-xl bg-hover p-3 text-sm" data-testid="host-mac-perms">
-					<div className="font-semibold">macOS 权限</div>
-					<p className="mt-1 text-mut">给 <b>CuaDriver</b> 打开“辅助功能”和“屏幕录制”，助理才能看和点。 <Help>系统设置 › 隐私与安全性 › 辅助功能 / 屏幕与系统录音，打开 CuaDriver 的开关（授权归属于 CuaDriver.app，而不是终端或本应用）。点下面的按钮会弹出系统授权引导。</Help></p>
-					<div className="mt-2 flex items-center gap-3">
-						<Button size="sm" onClick={() => api("/api/host-control/permissions", { method: "POST" })}>
-							<ShieldCheck size={14} /> 打开授权引导
+			<div className={cx("grid grid-cols-1 gap-4 lg:items-start", anyBounded && "lg:grid-cols-2")}>
+				{anyBounded && <section className="rounded-xl border border-line bg-card p-4">
+					<div className="mb-2 font-semibold">允许操作的应用（“限定”档位）{apps.length > 0 && <span className="ml-1 text-xs font-normal text-mut">{apps.length} 个</span>}</div>
+					<ul className="max-h-60 space-y-1 overflow-y-auto" data-testid="host-apps">
+						{apps.map((a) => (
+							<li key={a.id} className="flex items-center gap-2 rounded-lg bg-hover px-3 py-2 text-sm">
+								<b>{a.name}</b>
+								<code className="min-w-0 flex-1 truncate text-xs text-mut">{a.id}</code>
+								<button className="pa-icon-btn ghost" aria-label={`移除 ${a.name}`} onClick={() => setApps(apps.filter((x) => x !== a))}>
+									<Trash2 size={14} />
+								</button>
+							</li>
+						))}
+						{!apps.length && <li className="text-sm text-mut">还没有选择应用</li>}
+					</ul>
+					<div className="mt-2 flex flex-wrap gap-2">
+						<Button size="sm" variant="ghost" onClick={() => api("/api/host-control/apps").then(setSuggest)}>
+							从已安装的应用里选…
 						</Button>
-						{d.permissions && (
-							<span className="text-xs text-mut">
-								辅助功能：{PERM[d.permissions.accessibility] ?? d.permissions.accessibility} · 屏幕录制：{PERM[d.permissions.screenRecording] ?? d.permissions.screenRecording}
-							</span>
-						)}
 					</div>
-				</section>
-			)}
-			{win && <div className="rounded-xl bg-hover p-3 text-sm text-mut">Windows：无需额外授权。 <Help>若要操作“以管理员身份运行”的程序，本应用也需要以管理员身份运行（不推荐）。</Help></div>}
+					{suggest && (
+						<div className="mt-2 flex max-h-48 flex-wrap gap-1.5 overflow-auto rounded-lg border border-line p-2">
+							{suggest.length === 0 && <span className="text-xs text-mut">没有找到，可以在下面手动填写</span>}
+							{suggest.map((a) => (
+								<button key={a.id} className="pa-chip" onClick={() => add(a)} title={a.id}>
+									<Plus className="pa-ic" />
+									{a.name}
+								</button>
+							))}
+						</div>
+					)}
+					<div className="mt-2 flex flex-wrap items-center gap-2" data-testid="host-custom-app-row">
+						<Input className="!w-44 shrink-0" placeholder="名称" value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} data-testid="host-custom-app-name" />
+						<Input className="!w-auto min-w-[160px] flex-1" placeholder={mac ? "Bundle ID，例如 com.apple.TextEdit" : win ? "完整路径，例如 C:\\Windows\\System32\\notepad.exe" : "完整路径，例如 /usr/bin/gedit"} value={custom.id} onChange={(e) => setCustom({ ...custom, id: e.target.value })} data-testid="host-custom-app-id" />
+						<Button size="sm" disabled={!custom.id.trim()} onClick={() => (add({ name: custom.name || custom.id, id: custom.id.trim() }), setCustom({ name: "", id: "" }))}>
+							添加
+						</Button>
+					</div>
+				</section>}
 
-			{anyBounded && <section>
-				<div className="mb-2 font-semibold">允许操作的应用（“限定”档位）{apps.length > 0 && <span className="ml-1 text-xs font-normal text-mut">{apps.length} 个</span>}</div>
-				<ul className="max-h-60 space-y-1 overflow-y-auto" data-testid="host-apps">
-					{apps.map((a) => (
-						<li key={a.id} className="flex items-center gap-2 rounded-lg bg-hover px-3 py-2 text-sm">
-							<b>{a.name}</b>
-							<code className="min-w-0 flex-1 truncate text-xs text-mut">{a.id}</code>
-							<button className="pa-icon-btn ghost" aria-label={`移除 ${a.name}`} onClick={() => setApps(apps.filter((x) => x !== a))}>
-								<Trash2 size={14} />
-							</button>
-						</li>
-					))}
-					{!apps.length && <li className="text-sm text-mut">还没有选择应用</li>}
-				</ul>
-				<div className="mt-2 flex flex-wrap gap-2">
-					<Button size="sm" variant="ghost" onClick={() => api("/api/host-control/apps").then(setSuggest)}>
-						从已安装的应用里选…
-					</Button>
-				</div>
-				{suggest && (
-					<div className="mt-2 flex max-h-48 flex-wrap gap-1.5 overflow-auto rounded-lg border border-line p-2">
-						{suggest.length === 0 && <span className="text-xs text-mut">没有找到，可以在下面手动填写</span>}
-						{suggest.map((a) => (
-							<button key={a.id} className="pa-chip" onClick={() => add(a)} title={a.id}>
-								<Plus className="pa-ic" />
-								{a.name}
-							</button>
-						))}
-					</div>
-				)}
-				<div className="mt-2 flex gap-2">
-					<Input className="w-32" placeholder="名称" value={custom.name} onChange={(e) => setCustom({ ...custom, name: e.target.value })} />
-					<Input className="flex-1" placeholder={mac ? "Bundle ID，例如 com.apple.TextEdit" : win ? "完整路径，例如 C:\\Windows\\System32\\notepad.exe" : "完整路径，例如 /usr/bin/gedit"} value={custom.id} onChange={(e) => setCustom({ ...custom, id: e.target.value })} />
-					<Button size="sm" disabled={!custom.id.trim()} onClick={() => (add({ name: custom.name || custom.id, id: custom.id.trim() }), setCustom({ name: "", id: "" }))}>
-						添加
-					</Button>
-				</div>
-			</section>}
-
-			<section className="space-y-2 text-sm">
-				<div className="font-semibold">哪些助理可以操作</div>
-				<label className="flex items-center gap-2">
-					<input type="radio" checked={scope === "all"} onChange={() => setScope("all")} /> 所有助理
-				</label>
-				<label className="flex items-center gap-2">
-					<input type="radio" checked={scope !== "all"} onChange={() => setScope([])} /> 只允许：
-				</label>
-				{scope !== "all" && (
-					<div className="flex max-h-40 flex-wrap gap-3 overflow-y-auto pl-6">
-						{agents.map((a) => (
-							<label key={a.id} className="flex items-center gap-1.5">
-								<input type="checkbox" checked={scope.includes(a.id)} onChange={(e) => setScope(e.target.checked ? [...scope, a.id] : scope.filter((x) => x !== a.id))} /> {avatarText(a.avatar)} {a.name}
-							</label>
-						))}
-					</div>
-				)}
-				{anyBounded && (
+				<section className="space-y-2 rounded-xl border border-line bg-card p-4 text-sm">
+					<div className="font-semibold">哪些助理可以操作</div>
 					<label className="flex items-center gap-2">
-						<input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} /> 允许在这些应用里打开 / 保存助理工作区里的文件
+						<input type="radio" checked={scope === "all"} onChange={() => setScope("all")} /> 所有助理
 					</label>
-				)}
-			</section>
+					<label className="flex items-center gap-2">
+						<input type="radio" checked={scope !== "all"} onChange={() => setScope([])} /> 只允许：
+					</label>
+					{scope !== "all" && (
+						<div className="flex max-h-40 flex-wrap gap-3 overflow-y-auto pl-6">
+							{agents.map((a) => (
+								<label key={a.id} className="flex items-center gap-1.5">
+									<input type="checkbox" checked={scope.includes(a.id)} onChange={(e) => setScope(e.target.checked ? [...scope, a.id] : scope.filter((x) => x !== a.id))} /> {avatarText(a.avatar)} {a.name}
+								</label>
+							))}
+						</div>
+					)}
+					{anyBounded && (
+						<label className="flex items-center gap-2">
+							<input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} /> 允许在这些应用里打开 / 保存助理工作区里的文件
+						</label>
+					)}
+				</section>
+			</div>
 
 			{!preview ? (
 				<div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card px-3 py-2">
