@@ -331,8 +331,12 @@ export async function userAction(workItemId: string, action: string, body: Recor
 			return cancelWorkItem({ workItemId, actor });
 		case "verify":
 			return verifyWorkItem({ workItemId, actor, verdict: body.verdict === "return" ? "return" : body.verdict === "impossible" ? "impossible" : "pass", note: String(body.note ?? "") });
-		case "decide":
-			return answerDecision(workItemId, String(body.answer ?? ""));
+		case "decide": {
+			const { expectedRequestId, expectedAt } = body;
+			if (expectedRequestId !== undefined && expectedRequestId !== null && typeof expectedRequestId !== "string") fail("问题编号格式不正确", "bad_request");
+			if (expectedAt !== undefined && (typeof expectedAt !== "number" || !Number.isFinite(expectedAt))) fail("问题时间格式不正确", "bad_request");
+			return answerDecision(workItemId, String(body.answer ?? ""), { expectedRequestId, expectedAt });
+		}
 		default:
 			return fail("不认识的任务动作", "bad_action");
 	}

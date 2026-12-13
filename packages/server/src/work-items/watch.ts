@@ -10,7 +10,7 @@
  */
 import { db, now } from "../db.ts";
 import { notify } from "../push.ts";
-import { requests } from "../requests.ts";
+import { cardMessageIdOf, requests } from "../requests.ts";
 import { postWorkFeedback } from "./correction.ts";
 import { nextRung, stallStep, type Escalation, type EscalationKind, type EscalationLevel, type Rung } from "../stuck.ts";
 import { userOnlyNeed } from "../subagent-stuck.ts";
@@ -106,12 +106,16 @@ export async function askUserDecision(itemId: string, o: { question: string; opt
 	const question = clip(o.question, 600);
 	if (!question) fail("写清要用户决定什么", "empty");
 	const options = (o.options ?? []).map((s) => clip(s, 80)).filter(Boolean).slice(0, 6);
-	const nu: NeedsUser = { question, options, reason: clip(o.reason, 300), requestId: null, at: now() };
+	// 无提问卡时只能按时间区分问题；同一毫秒内替换问题也要让旧看板失效。
+	const previousAt = needsUserOf(item)?.at;
+	const at = typeof previousAt === "number" ? Math.max(now(), previousAt + 1) : now();
+	const nu: NeedsUser = { question, options, reason: clip(o.reason, 300), requestId: null, messageId: null, at };
 	const mc = item.room_id ? port()?.managerConversation(item.room_id) : null;
 	if (mc) {
 		const pending = requests.question(mc.agentId, null, question, options, true, mc.conversationId, item.project_id ? { projectId: item.project_id } : {});
 		nu.requestId = requests.pendingQuestionId(mc.conversationId, question);
 		const requestId = nu.requestId;
+		if (requestId) nu.messageId = cardMessageIdOf(requestId);
 		void pending
 			.then((ans) => {
 				// 只认用户真的回答了（群停止 / 过期等系统收尾不算决定）
@@ -128,15 +132,17 @@ export async function askUserDecision(itemId: string, o: { question: string; opt
 }
 
 /** 用户的决定：清掉「等你决定」和上报，重置“反复卡住”计数，交给管理者按决定继续。幂等。 */
-export async function answerDecision(itemId: string, answer: string, o: { requestId?: string | null } = {}) {
+export async function answerDecision(itemId: string, answer: string, o: { requestId?: string | null; expectedRequestId?: string | null; expectedAt?: number | null } = {}) {
 	const item = itemRow(itemId);
 	if (!item) fail("任务不存在", "not_found");
 	const nu = needsUserOf(item);
-	if (!nu) {
-		if (o.requestId) return getWorkItemDetail(item.id); // 看板已经先答了
-		fail("这个任务现在不需要你决定", "no_decision");
+	// 回调只认原卡；看板传的是预期版本，冲突必须在任何写入或收卡之前返回。
+	if (o.requestId && nu?.requestId !== o.requestId) return getWorkItemDetail(item.id);
+	if ((o.expectedRequestId !== undefined && (!nu || o.expectedRequestId !== (nu.requestId ?? null))) ||
+		(o.expectedAt !== undefined && (!nu || o.expectedAt !== nu.at))) {
+		fail("这个问题已经更新或已处理，请刷新后查看最新问题", "stale_decision");
 	}
-	if (o.requestId && nu.requestId !== o.requestId) return getWorkItemDetail(item.id); // 过期卡片
+	if (!nu) fail("这个任务现在不需要你决定", "no_decision");
 	const a = clip(answer, 2000);
 	if (!a) fail("写一句你的决定", "empty");
 	db.prepare("UPDATE work_items SET needs_user = NULL, escalation = NULL, auto_retries = 0, last_progress_at = ?, updated_at = ? WHERE id = ?").run(now(), now(), item.id);

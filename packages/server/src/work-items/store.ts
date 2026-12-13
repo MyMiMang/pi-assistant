@@ -12,6 +12,7 @@
 import { bus } from "../bus.ts";
 import { db, now, uid } from "../db.ts";
 import { insertMessage } from "../messages.ts";
+import { cardMessageIdOf } from "../requests.ts";
 import { BOARD_GROUPS, BOARD_LABEL, boardGroupOf, type BoardGroup } from "./guard.ts";
 import type { Escalation } from "../stuck.ts";
 
@@ -39,6 +40,7 @@ export interface NeedsUser {
 	options: string[];
 	reason: string;
 	requestId: string | null;
+	messageId?: string | null;
 	at: number;
 }
 export interface WorkItemRow {
@@ -176,7 +178,12 @@ export const safeJson = (s: string | null | undefined): Record<string, unknown> 
 		return {};
 	}
 };
-export const needsUserOf = (row: WorkItemRow) => (row.needs_user ? (safeJson(row.needs_user) as unknown as NeedsUser) : null);
+export function needsUserOf(row: WorkItemRow): NeedsUser | null {
+	if (!row.needs_user) return null;
+	const nu = safeJson(row.needs_user) as unknown as NeedsUser;
+	if (nu.requestId) nu.messageId ??= cardMessageIdOf(nu.requestId);
+	return nu;
+}
 export const escalationOf = (row: WorkItemRow) => (row.escalation ? (safeJson(row.escalation) as unknown as Escalation) : null);
 
 /** 字符串数组字段的通用解析（前置任务编号 / 成果文件 id），坏数据按空数组算。 */

@@ -1,6 +1,8 @@
 import "./work-items-harness.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Hono } from "hono";
+import type { Env } from "../src/routes/common.ts";
 import { W, calls, db, mgr, otherRoom, room, roomOfConversation, requests, rooms, row, runRows, S, settle, started, submit, user, a, b, checkPrompts, lastExec, makeItem, wakes } from "./work-items-harness.ts";
 
 test("创建只记责任不偷偷调用模型；来源消息必须真实属于本群用户消息", () => {
@@ -298,4 +300,87 @@ test("群继续：旧版本绑着长期任务的暂停回合不重放，只提�
 	assert.ok(db.prepare("SELECT 1 FROM messages WHERE room_id = ? AND content LIKE '%任务看板上点继续%'").get(cRoom.id));
 	await rooms.stop(cRoom.id, false);
 	await rooms.deleteRoom(cRoom.id);
+});
+
+const { mountWorkItemRoutes } = await import("../src/routes/work-items.ts");
+const { getMessage } = await import("../src/messages.ts");
+const app = new Hono<Env>();
+mountWorkItemRoutes(app);
+const decide = (id: string, args: Record<string, unknown>) => app.request("/api/work-items/" + id + "/decide", {
+	method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ answer: "选乙", ...args }),
+});
+async function expectStale(id: string, args: Record<string, unknown>) {
+	const changes = db.prepare("SELECT total_changes() AS n");
+	const before = changes.get();
+	const res = await decide(id, args);
+	assert.equal(res.status, 409);
+	assert.deepEqual(await res.json(), { code: "stale_decision", error: "这个问题已经更新或已处理，请刷新后查看最新问题" });
+	assert.deepEqual(changes.get(), before, "冲突不得写任务、事件、请求或消息");
+}
+
+test("看板 HTTP 决定：拒绝旧请求或旧时间，匹配后只答一次并准确收掉原群卡片", async () => {
+	const group = rooms.createRoom({ name: "决定群", memberIds: ["wm", "wa"], managerId: "wm" });
+	const id = makeItem("wa", false, group.id);
+	const first = (await W.askUserDecision(id, { question: "第一次选谁？" })).item.needsUser!;
+	const next = (await W.askUserDecision(id, { question: "这次选谁？", options: ["甲", "乙"] })).item.needsUser!;
+	assert.ok(first.requestId && next.requestId && next.messageId);
+	assert.notEqual(first.requestId, next.requestId);
+	assert.equal(JSON.parse(W.itemRow(id)!.needs_user!).messageId, next.messageId);
+	const card = getMessage(next.messageId)!;
+	assert.deepEqual([card.room_id, card.role, card.meta.kind, card.meta.requestId, card.meta.status],
+		[group.id, "card", "question", next.requestId, "pending"]);
+	db.prepare("UPDATE work_items SET needs_user = json_remove(needs_user, '$.messageId') WHERE id = ?").run(id);
+	const legacy = W.itemRow(id)!;
+	assert.deepEqual(row(id).needsUser, next, "旧任务按请求编号补齐，读详情不回写");
+	assert.equal(W.itemRow(id)!.needs_user, legacy.needs_user);
+
+	await expectStale(id, { expectedRequestId: first.requestId, expectedAt: next.at });
+	await expectStale(id, { expectedRequestId: next.requestId, expectedAt: first.at });
+	await expectStale(id, { expectedRequestId: null });
+	await expectStale(id, { expectedAt: first.at });
+	assert.equal(requests.resolve(first.requestId, { answer: "旧卡迟到" }, "user").ok, true);
+	await settle();
+	assert.deepEqual(row(id).needsUser, next, "过期卡片回调不能答掉新问题");
+	assert.deepEqual(getMessage(next.messageId), card);
+	assert.equal(W.getWorkItemDetail(id).events.some((e) => e.kind === "decided"), false);
+
+	const expected = { expectedRequestId: next.requestId, expectedAt: next.at };
+	assert.equal((await decide(id, expected)).status, 200);
+	await settle();
+	assert.equal(row(id).needsUser, null);
+	const request = db.prepare("SELECT status, answer FROM requests WHERE id = ?").get(next.requestId)!;
+	assert.deepEqual([request.status, request.answer], ["answered", "选乙"]);
+	const updated = getMessage(next.messageId)!;
+	assert.deepEqual([updated.meta.status, updated.meta.answer], ["answered", "选乙"]);
+	assert.deepEqual(W.needsUserOf(legacy), next, "请求已离开内存映射，旧 JSON 仍能从消息表定位");
+	await expectStale(id, expected);
+	assert.equal((await W.answerDecision(id, "迟到的回调", { requestId: next.requestId })).item.needsUser, null);
+	assert.equal(W.getWorkItemDetail(id).events.filter((e) => e.kind === "decided").length, 1);
+	await rooms.deleteRoom(group.id);
+});
+
+test("无卡片任务：同毫秒换题仍校验时间，显式空编号与未传预期分别处理", async (t) => {
+	const id = makeItem();
+	db.prepare("UPDATE work_items SET room_id = NULL WHERE id = ?").run(id);
+	const clock = Date.now();
+	t.mock.method(Date, "now", () => clock);
+	const first = (await W.askUserDecision(id, { question: "旧问题" })).item.needsUser!;
+	const next = (await W.askUserDecision(id, { question: "新问题" })).item.needsUser!;
+	assert.equal(next.requestId, null);
+	assert.equal(next.messageId, null);
+	assert.ok(next.at > first.at);
+	await expectStale(id, { expectedRequestId: null, expectedAt: first.at });
+	await expectStale(id, { expectedRequestId: "非空请求" });
+	assert.equal((await decide(id, { expectedAt: String(next.at) })).status, 400, "错误类型不得退化为无保护提交");
+	assert.equal((await decide(id, { expectedRequestId: 0 })).status, 400);
+	assert.deepEqual(row(id).needsUser, next);
+	assert.equal((await decide(id, { expectedRequestId: null, expectedAt: next.at })).status, 200);
+	assert.equal(row(id).needsUser, null);
+	await expectStale(id, { expectedRequestId: null });
+	await W.askUserDecision(id, { question: "兼容旧看板" });
+	assert.equal((await decide(id, {})).status, 200);
+	assert.equal(row(id).needsUser, null);
+	const repeated = await decide(id, {});
+	assert.equal(repeated.status, 409);
+	assert.deepEqual(await repeated.json(), { code: "no_decision", error: "这个任务现在不需要你决定" });
 });

@@ -6,7 +6,7 @@
  * 本文件不 import projects.ts（projects.ts 要用这里的 dropWaiting / waitingOf），项目行直接按表读。
  */
 import { db, now } from "../db.ts";
-import { requests } from "../requests.ts";
+import { cardMessageIdOf, requests } from "../requests.ts";
 import { MISSING_HINT, postFiles, resolveFiles } from "./deliver.ts";
 import { postUserMessage } from "./scheduler.ts";
 import { changed, memberConversation } from "./store.ts";
@@ -16,6 +16,7 @@ export interface Waiting {
 	message: string;
 	options: string[];
 	requestId: string;
+	messageId?: string | null;
 	at: number;
 }
 const DEFAULT_OPTIONS = ["可以，继续", "要改"];
@@ -27,7 +28,9 @@ export function waitingOf(raw: string | null): Waiting | null {
 	if (!raw) return null;
 	try {
 		const w = JSON.parse(raw) as Waiting;
-		return w?.requestId && requestPending(w.requestId) ? w : null;
+		if (!w?.requestId || !requestPending(w.requestId)) return null;
+		w.messageId ??= cardMessageIdOf(w.requestId);
+		return w;
 	} catch {
 		return null;
 	}
@@ -87,7 +90,7 @@ export function askCheckpoint(o: { roomId: string; managerId: string; projectId:
 	const pending = requests.question(o.managerId, null, question, choices, true, conv, { projectId: p.id, checkpoint });
 	const requestId = requests.pendingQuestionId(conv, question);
 	if (!requestId) return { ok: false, error: "没能给用户发出确认卡片，稍后再试。" };
-	const waiting: Waiting = { checkpoint, message, options: choices, requestId, at: now() };
+	const waiting: Waiting = { checkpoint, message, options: choices, requestId, messageId: cardMessageIdOf(requestId), at: now() };
 	db.prepare("UPDATE room_projects SET waiting = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(waiting), now(), p.id);
 	changed(o.roomId);
 	void pending

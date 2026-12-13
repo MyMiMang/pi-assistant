@@ -15,6 +15,17 @@ import { notify } from "./push.ts";
 type Resolver = (r: { approved?: boolean; answer?: string; note?: string; scope?: "task" }) => void;
 const pending = new Map<string, { resolve: Resolver; messageId: string }>();
 
+function storedCardMessageId(requestId: string): string | null {
+	const card = db.prepare("SELECT id FROM messages WHERE role = 'card' AND json_extract(meta, '$.requestId') = ? LIMIT 1").get(requestId) as { id: string } | undefined;
+	return card?.id ?? null;
+}
+
+/** 新提问直接取创建时的消息编号；旧记录按请求编号走原卡片索引，不改写历史数据。 */
+export function cardMessageIdOf(requestId: string): string | null {
+	if (typeof requestId !== "string" || !requestId) return null;
+	return pending.get(requestId)?.messageId ?? storedCardMessageId(requestId);
+}
+
 export interface RequestRow {
 	id: string;
 	agent_id: string;
@@ -86,8 +97,8 @@ export const requests = {
 		const p = pending.get(id);
 		const patch = { meta: { status, answer, ...(r.approved && r.scope === "task" ? { scope: "task" } : {}) } };
 		if (!p?.messageId || !updateMessage(p.messageId, patch)) {
-			const msgRow = db.prepare("SELECT id FROM messages WHERE role = 'card' AND json_extract(meta, '$.requestId') = ?").get(id) as { id: string } | undefined;
-			if (msgRow) updateMessage(msgRow.id, patch);
+			const messageId = storedCardMessageId(id);
+			if (messageId) updateMessage(messageId, patch);
 		}
 		bus.emit({ type: "request.resolved", id, status });
 		if (p) {
@@ -101,8 +112,8 @@ export const requests = {
 		const rows = db.prepare("SELECT id FROM requests WHERE status = 'pending'").all() as { id: string }[];
 		for (const r of rows) {
 			db.prepare("UPDATE requests SET status = 'expired', resolved_at = ? WHERE id = ?").run(now(), r.id);
-			const m = db.prepare("SELECT id FROM messages WHERE role = 'card' AND json_extract(meta, '$.requestId') = ?").get(r.id) as { id: string } | undefined;
-			if (m) updateMessage(m.id, { meta: { status: "expired" } }, false);
+			const messageId = storedCardMessageId(r.id);
+			if (messageId) updateMessage(messageId, { meta: { status: "expired" } }, false);
 		}
 		return rows.length;
 	},
