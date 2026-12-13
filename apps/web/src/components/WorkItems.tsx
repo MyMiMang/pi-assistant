@@ -27,7 +27,7 @@ const FOLDED: BoardGroup[] = ["done", "stopped"];
 
 /** 结果卡（成员提交时写进群里）：用户可以直接引用它指出问题，管理者据此定位同一个任务。 */
 export function WorkResultCard({ meta }: { meta: Record<string, any> }) {
-	const open = () => window.dispatchEvent(new CustomEvent("pia:work-item", { detail: { roomId: String(meta.roomId ?? ""), itemId: String(meta.workItemId ?? "") } }));
+	const dispatchOpen = (focusFeedback: boolean) => window.dispatchEvent(new CustomEvent("pia:work-item", { detail: { roomId: String(meta.roomId ?? ""), itemId: String(meta.workItemId ?? ""), focusFeedback } }));
 	const status = String(meta.status ?? "");
 	return (
 		<div className="pa-card pa-work-result w-full max-w-[560px]" data-testid="work-result-card" data-work-item={meta.workItemId}>
@@ -38,8 +38,8 @@ export function WorkResultCard({ meta }: { meta: Record<string, any> }) {
 			</div>
 			{meta.summary ? <p className="pa-work-result-text">{String(meta.summary)}</p> : null}
 			<div className="pa-actions">
-				<button className="pa-btn sm ghost" onClick={open} data-testid="work-result-open">查看任务</button>
-				<button className="pa-btn sm" onClick={open} data-testid="work-result-feedback"><MessageSquare className="pa-ic" />有问题，在群里说</button>
+				<button className="pa-btn sm ghost" onClick={() => dispatchOpen(false)} data-testid="work-result-open">查看任务</button>
+				<button className="pa-btn sm" onClick={() => dispatchOpen(true)} data-testid="work-result-feedback"><MessageSquare className="pa-ic" />有问题，在群里说</button>
 			</div>
 		</div>
 	);
@@ -58,6 +58,7 @@ export function WorkItemsButton({ room }: { room: Room }) {
 	const [detailId, setDetailId] = useState<string | null>(null);
 	const [detail, setDetail] = useState<WorkDetail | null>(null);
 	const [detailErr, setDetailErr] = useState("");
+	const [feedbackFocusSeq, setFeedbackFocusSeq] = useState(0);
 	const [creating, setCreating] = useState(false);
 	const [more, setMore] = useState<{ before: number; id: string } | null>(null);
 	const [loadingMore, setLoadingMore] = useState(false);
@@ -123,10 +124,12 @@ export function WorkItemsButton({ room }: { room: Room }) {
 	// 群里的结果卡「查看任务 / 有问题，在群里说」定位到这里
 	useEffect(() => {
 		const onOpen = (e: Event) => {
-			const d = (e as CustomEvent).detail as { roomId?: string; itemId?: string };
+			const d = (e as CustomEvent).detail as { roomId?: string; itemId?: string; focusFeedback?: boolean };
 			if (d?.itemId && (!d.roomId || d.roomId === room.id)) {
 				show();
 				setDetailId(d.itemId);
+				if (d.focusFeedback) setFeedbackFocusSeq((n) => n + 1);
+				else setFeedbackFocusSeq(0);
 			}
 		};
 		window.addEventListener("pia:work-item", onOpen);
@@ -186,7 +189,8 @@ export function WorkItemsButton({ room }: { room: Room }) {
 							id={detailId}
 							detail={detail?.item.id === detailId && detail.item.roomId === room.id ? detail : null}
 							error={detailErr}
-							onBack={() => (setDetailId(null), void refresh())}
+							focusFeedbackSeq={feedbackFocusSeq}
+							onBack={() => (setDetailId(null), setFeedbackFocusSeq(0), void refresh())}
 							onChanged={() => {
 								void refresh();
 								void loadDetail(detailId);

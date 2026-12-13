@@ -26,17 +26,18 @@ export function patchMessageById<T extends { id: string }>(list: T[], id: string
 /** HTTP / WS 共用：按幂等键原位确认，迟到响应不重复，也不覆盖已经推进的真实消息。 */
 export function reconcileMessage<T extends { id: string; clientId?: string | null; meta?: Record<string, any> }>(list: T[], clientId: string | null | undefined, real: T): T[] {
 	if (!real?.id) return list; // 旧 Mock 空响应：等待推送或刷新
-	if (real.meta?.optimistic && clientId && list.some((m) => !m.meta?.optimistic && m.clientId === clientId)) return list;
-	const confirmed = list.some((m) => m.id === real.id && !m.meta?.optimistic);
+	const normalized = real.meta ? real : ({ ...real, meta: {} } as T);
+	if (normalized.meta?.optimistic && clientId && list.some((m) => !m.meta?.optimistic && m.clientId === clientId)) return list;
+	const confirmed = list.some((m) => m.id === normalized.id && !m.meta?.optimistic);
 	if (confirmed && !list.some((m) => m.meta?.optimistic && clientId && m.clientId === clientId)) return list;
 	let inserted = confirmed;
 	const next: T[] = [];
 	for (const m of list) {
 		if (m.meta?.optimistic && clientId && m.clientId === clientId) {
-			if (!inserted) { next.push(real); inserted = true; }
+			if (!inserted) { next.push(normalized); inserted = true; }
 		} else next.push(m);
 	}
-	if (!inserted) next.push(real);
+	if (!inserted) next.push(normalized);
 	return next;
 }
 

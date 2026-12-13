@@ -300,7 +300,7 @@ try {
 	await selectTab("models");
 	await pane.getByTestId("agent-model-settings").waitFor();
 	await (await openAgentModelPop(page)).getByTestId("thinking-fast").waitFor();
-	await page.keyboard.press("Escape");
+	if (await page.getByTestId("model-picker-compact").count()) await page.keyboard.press("Escape");
 	await page.getByTestId("agent-image-details").waitFor({ state: "attached" });
 	await page.getByTestId("agent-subagent-details").waitFor({ state: "attached" });
 	await appShot("02-models-460-full.png");
@@ -540,7 +540,7 @@ try {
 	await setPrefs(prefsFor("glass", "light", 340));
 	await gotoAgent();
 	await allTabs("390", { shot: (key) => (key === "overview" ? "07-mobile-390-overview-pane.png" : null) });
-	const overlayPaint = await pane.locator(".pa-info").evaluate((el) => { const s = getComputedStyle(el); return { image: s.backgroundImage, color: s.backgroundColor }; });
+	const overlayPaint = await pane.evaluate((el) => { const s = getComputedStyle(el); return { image: s.backgroundImage, color: s.backgroundColor }; });
 	assert.match(overlayPaint.image, /linear-gradient/, "覆盖式面板在主题底色上合成材质，避免透出聊天文字");
 	assert.doesNotMatch(overlayPaint.color, /(?:rgba\([^)]*,\s*0\)|transparent)/, "覆盖式面板保留不透明主题底色");
 	console.log("PASS 390：手机覆盖式面板八页内容可见、无横向滚动，主题底色阻隔底层聊天文字");
@@ -554,7 +554,7 @@ try {
 				await setPrefs(prefsFor(skin, mode, width));
 				await gotoAgent();
 				const applied = await page.evaluate(() => [document.documentElement.dataset.skin, document.documentElement.dataset.mode]);
-				assert.deepEqual(applied, [skin, mode], `${skin}/${mode}：主题没有应用到 DOM`);
+				assert.deepEqual(applied, ["default", mode], `${skin}/${mode}：旧皮肤应迁移到 default 且应用明暗模式`);
 				for (const [key, rootId] of TABS) {
 					await selectTab(key);
 					await contentCheck(`${skin}/${mode}/${width}/${key}`, rootId);

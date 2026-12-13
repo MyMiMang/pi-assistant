@@ -1,13 +1,13 @@
-import { useEffect, useState } from "react";
-import { AlertTriangle, ArrowLeft, CheckCircle2, Download, FileText, HelpCircle, Loader2, MessageSquare, Send } from "lucide-react";
-import { api, download } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, Download, FileText, HelpCircle, Loader2, LocateFixed, MessageSquare, Send } from "lucide-react";
+import { ApiError, api, download } from "../api";
 import type { Room, WorkAsk } from "../types";
 import { WorkAsks } from "./RoomPeer";
 import { Badge, Help, Modal, Select, fmtTime } from "./ui";
 import { useImeEnter } from "../composer";
 
 /** 任务详情、新建任务与「等你决定」的回答框；看板本体在 WorkItems.tsx。 */
-export interface NeedsUser { question: string; options: string[]; reason: string; requestId: string | null; at: number }
+export interface NeedsUser { question: string; options: string[]; reason: string; requestId: string | null; messageId?: string | null; at: number }
 export interface Escalation { kind: "stall" | "repeat" | "retry"; level: "manager" | "user"; at: number; note: string }
 export type BoardGroup = "decision" | "stuck" | "doing" | "done" | "stopped";
 export interface WorkSummary {
@@ -69,6 +69,12 @@ export function StatusPill({ s }: { s: WorkSummary }) {
 	return <Badge tone={STATUS_TONE[s.status] ?? "zinc"}>{s.statusLabel}</Badge>;
 }
 
+const errCodeOf = (e: unknown): string | undefined => (e instanceof ApiError && e.data && typeof e.data === "object" && "code" in e.data ? String((e.data as { code?: unknown }).code ?? "") : undefined);
+const cleanErr = (e: unknown, fallback = "操作失败，请稍后重试"): string => {
+	const msg = e instanceof Error ? e.message.trim() : String(e).replace(/^Error:\s*/i, "").trim();
+	return msg || fallback;
+};
+
 /** 「等你决定」：管理者或系统只在需要你拍板时才问；点选项或写一句，交回管理者按你的决定继续。 */
 export function DecisionBox({ item, onDone, compact }: { item: WorkSummary; onDone: () => void; compact?: boolean }) {
 	const [text, setText] = useState("");
@@ -76,33 +82,48 @@ export function DecisionBox({ item, onDone, compact }: { item: WorkSummary; onDo
 	const [err, setErr] = useState("");
 	const nu = item.needsUser;
 	const answer = async (a: string) => {
-		if (busy || !a.trim()) return;
+		if (busy || !nu || !a.trim()) return;
 		setBusy(true);
 		setErr("");
 		try {
-			await api(`/api/work-items/${item.id}/decide`, { method: "POST", json: { answer: a } });
+			await api(`/api/work-items/${item.id}/decide`, {
+				method: "POST",
+				json: { answer: a, expectedRequestId: nu.requestId ?? null, expectedAt: nu.at },
+			});
 			setText("");
 			onDone();
 		} catch (e) {
-			setErr(String(e));
+			const code = errCodeOf(e);
+			const stale = (e instanceof ApiError && e.status === 409) || code === "stale_decision" || code === "no_decision";
+			setErr(cleanErr(e, stale ? "这个问题已经更新或已处理，已为你刷新最新状态" : "提交决定失败，请稍后重试"));
+			if (stale) onDone();
 		} finally {
 			setBusy(false);
 		}
 	};
 	const enter = useImeEnter(() => void answer(text));
 	if (!nu) return null;
+	const jumpToCard = () => {
+		if (!nu.messageId) return;
+		window.dispatchEvent(new CustomEvent("pia:room-jump", { detail: { roomId: item.roomId ?? "", messageId: nu.messageId } }));
+	};
 	return (
 		<div className="pa-work-decision" data-testid="work-decision" data-work-item={item.id}>
 			<p className="pa-work-decision-q"><HelpCircle className="pa-ic" />{nu.question}</p>
 			{!compact && nu.reason ? <small className="text-mut2">原因：{nu.reason}</small> : null}
 			<div className="pa-work-decision-opts">
 				{nu.options.map((o) => <button key={o} className="pa-chip sm" disabled={busy} onClick={() => void answer(o)} data-testid="work-decision-option">{o}</button>)}
+				{nu.messageId ? (
+					<button type="button" className="pa-chip sm" onClick={jumpToCard} data-testid="work-decision-jump">
+						<LocateFixed className="pa-ic" />定位群里原卡片
+					</button>
+				) : null}
 			</div>
 			<div className="pa-work-decision-free">
 				<input className="pa-input !h-8 text-sm" value={text} onChange={(e) => setText(e.target.value)} {...enter} placeholder="或者写一句你的决定" aria-label="你的决定" data-testid="work-decision-text" />
 				<button className="pa-btn sm primary" disabled={busy || !text.trim()} onClick={() => void answer(text)} data-testid="work-decision-send">{busy ? <Loader2 className="pa-ic animate-spin" /> : "交给管理者"}</button>
 			</div>
-			{err ? <p className="pa-work-error" role="alert">{err}</p> : null}
+			{err ? <p className="pa-work-error" role="alert" data-testid="work-decision-error">{err}</p> : null}
 		</div>
 	);
 }
@@ -150,7 +171,7 @@ export function CreateWorkItem({ room, onClose, onCreated }: { room: Room; onClo
 	);
 }
 
-export function WorkDetailPane({ room, id, detail, error, onBack, onChanged, onSent }: { room: Room; id: string; detail: WorkDetail | null; error: string; onBack: () => void; onChanged: () => void; onSent: () => void }) {
+export function WorkDetailPane({ room, id, detail, error, onBack, onChanged, onSent, focusFeedbackSeq = 0 }: { room: Room; id: string; detail: WorkDetail | null; error: string; onBack: () => void; onChanged: () => void; onSent: () => void; focusFeedbackSeq?: number }) {
 	const [err, setErr] = useState("");
 	const [note, setNote] = useState("");
 	const [feedback, setFeedback] = useState("");
@@ -158,12 +179,24 @@ export function WorkDetailPane({ room, id, detail, error, onBack, onChanged, onS
 	const [editing, setEditing] = useState(false);
 	const [draft, setDraft] = useState({ title: "", requirement: "", doneCriteria: "" });
 	const [owner, setOwner] = useState("");
+	const feedbackRef = useRef<HTMLTextAreaElement>(null);
+	const handledFeedbackSeq = useRef(0);
 	const members = room.members.filter((m) => !m.left && !m.deleted);
 	useEffect(() => {
 		if (!detail) return;
 		setDraft({ title: detail.item.title, requirement: detail.item.requirement, doneCriteria: detail.item.doneCriteria });
 		setOwner(detail.item.ownerAgentId ?? "");
 	}, [detail?.item.id, detail?.item.revision]);
+	useEffect(() => {
+		if (!detail || !focusFeedbackSeq || focusFeedbackSeq === handledFeedbackSeq.current) return;
+		handledFeedbackSeq.current = focusFeedbackSeq;
+		requestAnimationFrame(() => {
+			const el = feedbackRef.current;
+			if (!el) return;
+			el.scrollIntoView({ block: "center", behavior: "smooth" });
+			el.focus();
+		});
+	}, [detail?.item.id, focusFeedbackSeq]);
 	const act = async (action: string, extra: Record<string, unknown> = {}) => {
 		if (busy) return;
 		setBusy(action);
@@ -277,7 +310,7 @@ export function WorkDetailPane({ room, id, detail, error, onBack, onChanged, onS
 			<section className="pa-work-block pa-work-feedback">
 				<h4><MessageSquare className="pa-ic" />有问题？在群里说</h4>
 				<p className="text-xs text-mut2">会自动带上这个任务；管理者据此定位同一任务、更新要求并退回重做。不用先手动改看板状态。</p>
-				<textarea className="pa-input min-h-16" value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="例如：这版缺少检查点，改成每条结论都附来源" data-testid="work-feedback-text" />
+				<textarea ref={feedbackRef} className="pa-input min-h-16" value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="例如：这版缺少检查点，改成每条结论都附来源" data-testid="work-feedback-text" />
 				<button className="pa-btn sm primary self-end" disabled={!!busy || !feedback.trim()} onClick={() => void sendFeedback()} data-testid="work-feedback-send"><Send className="pa-ic" />在群里说</button>
 			</section>
 			<section className="pa-work-block">

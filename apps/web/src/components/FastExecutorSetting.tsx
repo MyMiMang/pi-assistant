@@ -27,6 +27,7 @@ interface State {
 }
 const AUTO = "auto";
 const keyOf = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;
+const isFastState = (r: unknown): r is State => !!r && typeof r === "object" && !!(r as State).settings && typeof (r as State).settings === "object" && Array.isArray((r as State).models);
 
 export function FastExecutorSetting() {
 	const [d, setD] = useState<State | null>(null);
@@ -37,14 +38,19 @@ export function FastExecutorSetting() {
 	const queue = useRef(new SerialWriteQueue());
 	useEffect(() => {
 		void api<State>("/api/fast-executor")
-			.then((r) => setD(r))
+			.then((r) => {
+				if (!isFastState(r)) throw new Error("接口暂不可用");
+				setD(r);
+			})
 			.catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
 	}, []);
 	const save = async (patch: Partial<Settings>) => {
 		setSaving(true);
 		setErr("");
 		try {
-			setD(await queue.current.run(() => api<State>("/api/fast-executor", { method: "PUT", json: patch })));
+			const next = await queue.current.run(() => api<State>("/api/fast-executor", { method: "PUT", json: patch }));
+			if (!isFastState(next)) throw new Error("保存响应异常");
+			setD(next);
 		} catch (e) {
 			setErr(e instanceof Error ? e.message : String(e));
 		} finally {

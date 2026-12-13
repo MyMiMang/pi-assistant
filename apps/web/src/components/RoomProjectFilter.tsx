@@ -43,6 +43,19 @@ function useActiveFilter(roomId: string): string {
 	return running.length >= 2 && running.some((p) => p.id === picked) ? picked : "";
 }
 
+/** 定位群消息前检查：若当前项目筛选藏住了目标消息（卡片/提问/引用目标），自动切回「全部」避免误报“已删除”。 */
+export function ensureRoomMessageVisible(roomId: string, mid: string, located?: Message): boolean {
+	const picked = useFilterStore.getState().by[roomId] ?? "";
+	if (!picked) return false;
+	const st = useStore.getState();
+	const running = runningProjects(st.rooms.find((r) => r.id === roomId));
+	if (running.length < 2 || !running.some((p) => p.id === picked)) return false;
+	const target = located ?? st.roomMsgs[roomId]?.find((m) => m.id === mid);
+	if (!target || filterByProject([target], picked).length > 0) return false;
+	useFilterStore.getState().pick(roomId, "");
+	return true;
+}
+
 /** RoomChat 用：按筛选过滤后分组（group 是 RoomChat 自己的分组函数）。 */
 export function useProjectRows<T>(roomId: string, list: Message[], group: (l: Message[]) => T): T {
 	const f = useActiveFilter(roomId);

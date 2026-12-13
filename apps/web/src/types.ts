@@ -55,7 +55,7 @@ export interface ProjectProgress {
 	currentStage: number | null;
 }
 /** 项目在等用户看一眼的关键点（镜像服务端项目的 waiting）：没有就是 null / 缺省。 */
-export interface ProjectWaiting { checkpoint: string; message: string; options?: string[]; requestId?: string; at?: number }
+export interface ProjectWaiting { checkpoint: string; message: string; options?: string[]; requestId?: string; messageId?: string | null; at?: number }
 export interface RoomProject {
 	id: string; roomId: string; title: string; status: ProjectStatus; plan: ProjectPlan; draft: ProjectPlan | null;
 	cardMessageId: string | null; summary: string | null; createdAt: number; confirmedAt: number | null; endedAt: number | null;

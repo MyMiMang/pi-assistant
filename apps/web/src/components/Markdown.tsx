@@ -1,4 +1,4 @@
-import { ExternalLink, ImageOff, Link2 } from "lucide-react";
+import { ExternalLink, ImageOff, Link2, WrapText } from "lucide-react";
 import { Children, createElement, isValidElement, memo, useCallback, useEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
@@ -6,9 +6,46 @@ import remarkGfm from "remark-gfm";
 import { openImageViewer } from "./ImageViewer";
 import { CopyButton } from "./MessageReply";
 
-type HNode = { type?: string; value?: string; children?: HNode[] };
+type HNode = { type?: string; tagName?: string; value?: string; properties?: { className?: string | string[]; "data-code-lang"?: string }; children?: HNode[] };
 /** 代码块原文（取 hast 节点里的全部文字，去掉末尾换行），给代码块「复制」按钮用。 */
 const nodeText = (n?: HNode): string => (n ? (n.type === "text" ? (n.value ?? "") : (n.children ?? []).map(nodeText).join("")) : "");
+
+function langFromClasses(raw: string | string[] | undefined): string | null {
+	const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/\s+/) : [];
+	for (const cls of list) {
+		const m = /^language-([a-z0-9_+#.-]+)$/i.exec(cls.trim());
+		if (m && m[1]) return m[1].toLowerCase();
+	}
+	return null;
+}
+
+/** 在 rehypeHighlight 自动猜测语言之前记录用户显式声明的代码块语言，避免无语言块被误标成 arduino 等。 */
+function rehypeMarkCodeLang() {
+	const visit = (n?: HNode) => {
+		if (!n) return;
+		if (n.tagName === "pre") {
+			const code = n.children?.find((c) => c.tagName === "code");
+			n.properties = { ...(n.properties ?? {}), "data-code-lang": langFromClasses(code?.properties?.className) ?? "code" };
+		}
+		if (n.children) for (const c of n.children) visit(c);
+	};
+	return (tree: HNode) => { visit(tree); };
+}
+
+/** 从 hast <pre><code> 或 React 子节点的 className 中提取语言短名（缺省为 code）。 */
+export function extractCodeLanguage(node?: HNode, children?: ReactNode): string {
+	const explicit = node?.properties?.["data-code-lang"];
+	if (typeof explicit === "string" && explicit) return explicit;
+	const codeChild = node?.children?.find((c) => c.tagName === "code") ?? node?.children?.[0];
+	const fromHast = langFromClasses(codeChild?.properties?.className);
+	if (fromHast) return fromHast;
+	const first = Children.toArray(children)[0];
+	if (isValidElement<{ className?: string }>(first)) {
+		const fromReact = langFromClasses(first.props.className);
+		if (fromReact) return fromReact;
+	}
+	return "code";
+}
 
 /** 单独成段的链接渲染成链接卡片（结果以卡片呈现） */
 function LinkCard({ href }: { href: string }) {
@@ -55,7 +92,7 @@ function HScroll({ as = "div", className, label, children, ...rest }: { as?: "di
 		const ro = new ResizeObserver(measure);
 		ro.observe(el);
 		const mo = new MutationObserver(measure);
-		mo.observe(el, { childList: true, subtree: true, characterData: true });
+		mo.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-wrap"] });
 		document.fonts?.ready.then(measure, () => {});
 		return () => { ro.disconnect(); mo.disconnect(); };
 	}, [measure]);
@@ -103,8 +140,8 @@ type MdProps = ComponentProps<typeof ReactMarkdown>;
 type CompMap = NonNullable<MdProps["components"]>;
 
 const REMARK_PLUGINS: MdProps["remarkPlugins"] = [remarkGfm];
-const REHYPE_PLUGINS_FULL: MdProps["rehypePlugins"] = [[rehypeHighlight, { ignoreMissing: true, detect: true }]];
-const REHYPE_PLUGINS_STREAMING: MdProps["rehypePlugins"] = [[rehypeHighlight, { ignoreMissing: true, detect: false }]];
+const REHYPE_PLUGINS_FULL: MdProps["rehypePlugins"] = [rehypeMarkCodeLang, [rehypeHighlight, { ignoreMissing: true, detect: true }]];
+const REHYPE_PLUGINS_STREAMING: MdProps["rehypePlugins"] = [rehypeMarkCodeLang, [rehypeHighlight, { ignoreMissing: true, detect: false }]];
 
 const MdLink: CompMap["a"] = ({ node: _n, href, children, ...p }) => {
 	const h = safeHref(href);
@@ -122,12 +159,35 @@ const MdTable: CompMap["table"] = ({ node: _n, ...p }) => (
 		<table {...p} />
 	</HScroll>
 );
-const MdPre: CompMap["pre"] = ({ node, className, ...p }) => (
-	<div className="pa-pre-wrap" data-testid="md-code-block">
-		<HScroll as="pre" className={`${className ?? ""} pa-pre-x`} label="代码块，可横向滚动" {...p} />
-		<CopyButton text={nodeText(node as HNode).replace(/\n$/, "")} title="复制这段" testId="code-copy-btn" className="pa-code-copy" />
-	</div>
-);
+const MdPre: CompMap["pre"] = function MdPre({ node, className, children, ...p }) {
+	const [wrap, setWrap] = useState(false);
+	const lang = extractCodeLanguage(node as HNode | undefined, children);
+	const codeText = nodeText(node as HNode).replace(/\n$/, "");
+	return (
+		<div className={`pa-pre-wrap${wrap ? " is-wrap" : ""}`} data-testid="md-code-block" data-wrap={wrap ? "1" : "0"}>
+			<div className="pa-code-head" data-testid="code-head">
+				<span className="pa-code-lang" data-testid="code-lang">{lang}</span>
+				<div className="pa-code-actions">
+					<button
+						type="button"
+						className={`pa-quote-btn pa-code-btn${wrap ? " is-on" : ""}`}
+						aria-pressed={wrap}
+						onClick={() => setWrap((w) => !w)}
+						title={wrap ? "关闭软换行" : "开启软换行"}
+						data-testid="code-wrap-btn"
+					>
+						<WrapText className="pa-ic" />
+						<span>{wrap ? "不换行" : "换行"}</span>
+					</button>
+					<CopyButton text={codeText} title="复制这段" testId="code-copy-btn" className="pa-code-btn" />
+				</div>
+			</div>
+			<HScroll as="pre" className={`${className ?? ""} pa-pre-x`} label="代码块，可横向滚动" data-wrap={wrap ? "1" : undefined} {...p}>
+				{children}
+			</HScroll>
+		</div>
+	);
+};
 const MdParagraph: CompMap["p"] = ({ children, node: _n, ...rest }) => {
 	const kids = Children.toArray(children as ReactNode).filter((c) => !(typeof c === "string" && !c.trim()));
 	const only = kids.length === 1 && isValidElement(kids[0]) ? (kids[0] as ReactElement<{ href?: string; children?: ReactNode }>) : null;

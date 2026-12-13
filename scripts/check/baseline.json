@@ -1,12 +1,11 @@
 {
 	"说明": "只许变小：老大文件行数、原生 select 用法、重复代码数。用 npm run check:baseline 收紧，不要手动放宽。",
 	"size": {
-		"apps/web/src/components/ModelPicker.tsx": 816,
-		"apps/web/src/components/RoomChat.tsx": 640,
+		"apps/web/src/components/RoomChat.tsx": 638,
 		"apps/web/src/voice-input.ts": 991,
 		"apps/web/src/voice-stream.ts": 928,
 		"e2e/agent-details-classic-ui.mjs": 654,
-		"e2e/run.mjs": 2274,
+		"e2e/run.mjs": 2268,
 		"e2e/thinking-slider-ui.mjs": 744,
 		"packages/server/src/desktop.ts": 923,
 		"packages/server/src/local-asr/manager.ts": 708,

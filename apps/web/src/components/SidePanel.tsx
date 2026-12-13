@@ -92,13 +92,13 @@ export const SidePanelDock = memo(function SidePanelDock({ docked, width, inert 
 		<aside ref={root} tabIndex={-1} inert={inert} className="pa-workspace" data-testid="right-workspace" data-mode={mode} data-collapsed={collapsed ? "1" : "0"} data-scope={state.scope}
 			aria-label="工作区" hidden={!visible} role={full ? "dialog" : "complementary"} aria-modal={full || undefined} style={{ ["--workspace-w" as string]: `${width}px` }}>
 			{docked && !expanded && <Resizer side="left" value={width} onChange={(v) => setLayout({ previewW: clampPreview(v) })} onReset={() => setLayout({ previewW: PREVIEW.def })} onCollapse={collapseWorkspace} label="调整侧栏宽度" />}
-			<header className="pa-workspace-header">
+			<div className="pa-workspace-header">
 				<div className="min-w-0 flex-1"><ResponsiveTabs tabs={tabs} value={active ?? ""} onChange={(key) => workspaceAction({ type: "open", key })} testId="workspace-tabs" /></div>
 				<button type="button" className="pa-icon-btn ghost" title="关闭当前标签并释放内容" aria-label="关闭当前标签" data-testid="workspace-close-tab" onClick={() => { if (active) workspaceAction({ type: "close", key: active }); }}><X size={16} /></button>
 				<button type="button" className="pa-icon-btn ghost" title="新标签" aria-label="新标签" data-testid="workspace-new-tab" onClick={openWorkspaceStart}><Plus size={17} /></button>
 				{docked && <button type="button" className="pa-icon-btn ghost" title={expanded ? "恢复并排" : "放大工作区"} aria-label={expanded ? "恢复并排" : "放大工作区"} data-testid={expanded ? "workspace-restore" : "workspace-expand"} onClick={() => workspaceAction({ type: expanded ? "restore" : "expand" })}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
 				<button type="button" className="pa-icon-btn ghost" title={docked ? "收起工作区（保留内容）" : "返回聊天（保留内容）"} aria-label={docked ? "收起工作区" : "返回聊天"} data-testid={docked ? "workspace-collapse" : "workspace-back-chat"} onClick={collapseWorkspace}>{docked ? <PanelRightClose size={17} /> : <ArrowLeft size={17} />}</button>
-			</header>
+			</div>
 			{state.notice && <p className="border-b border-line px-3 py-2 text-sm text-mut" role="alert" data-testid="workspace-limit-notice">{state.notice}</p>}
 			<div className="pa-workspace-content" data-testid="workspace-content">
 				{keys.map((key) => {

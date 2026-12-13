@@ -9,14 +9,73 @@ import {
 	deleteProxyNode,
 	friendlyEgressError,
 	lockProxyNode,
+	maskIpAddress,
 	probeProxyNode,
-		type PoolProbeResult,
+	type EgressChannel,
+	type EgressSnapshot,
+	type PoolProbeResult,
 	type PublicProxyNode,
 } from "../egress-api";
 import { useEgressPoolSync } from "./EgressChannelSection";
 import { EgressProxyNodeCard } from "./EgressProxyNodeCard";
 import { EgressProxyNodeForm } from "./EgressProxyNodeForm";
 import { Badge, Button } from "./ui";
+
+/** 只读工具出口绑定总览：仅复用 /api/egress 既有快照数据，绝不新增请求或自动发起网络体检。 */
+function EgressBindingsOverview({ snapshot, hideIp }: { snapshot: EgressSnapshot; hideIp: boolean }) {
+	const proxyById = new Map(snapshot.proxies.map((p) => [p.id, p]));
+	const activeSet = new Set(snapshot.activeProxyIds ?? []);
+	const rows: Array<{ key: EgressChannel; name: string }> = [
+		{ key: "claude", name: "Claude Code" },
+		{ key: "antigravity", name: "Antigravity（反重力）" },
+	];
+	return (
+		<section className="space-y-2.5 rounded-2xl border border-line bg-card p-4" data-testid="egress-bindings-overview">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<span className="text-xs font-semibold text-fg">当前工具出口绑定总览</span>
+				<span className="text-[11px] text-mut2">仅展示已保存绑定与最近体检记录，不会自动探测网络</span>
+			</div>
+			<div className="grid gap-2.5 sm:grid-cols-2">
+				{rows.map(({ key, name }) => {
+					const binding = snapshot.bindings?.[key];
+					const enabled = Boolean(binding?.enabled);
+					const proxyId = binding?.proxyId ?? null;
+					const node = proxyId ? proxyById.get(proxyId) ?? null : null;
+					const probe = proxyId ? snapshot.probes?.[proxyId] ?? null : null;
+					const bridgeRunning = Boolean(proxyId && activeSet.has(proxyId));
+					const probeOk = probe ? (key === "claude" ? probe.claudeOk : probe.antigravityOk) : null;
+					const lockedIpText = node?.lockedIp ? (hideIp ? maskIpAddress(node.lockedIp) : node.lockedIp) : null;
+					const hostDisplay = node ? `${hideIp ? maskIpAddress(node.host) : node.host}:${node.port}` : "";
+					const accountCount = key === "antigravity" ? Object.keys(snapshot.bindings?.antigravity?.accountProxyIds ?? {}).length : 0;
+					return (
+						<div key={key} className="space-y-1.5 rounded-xl border border-line bg-bg/60 p-3" data-testid={`egress-overview-${key}`}>
+							<div className="flex flex-wrap items-center gap-1.5">
+								<span className="font-semibold text-fg">{name}</span>
+								<Badge tone={enabled && node ? "green" : enabled ? "amber" : "zinc"}>
+									{enabled ? (node ? "已启用" : "待选代理") : "未启用"}
+								</Badge>
+								{bridgeRunning && <Badge tone="green">代理桥运行中</Badge>}
+								{enabled && probeOk === false && <Badge tone="red">拦截风险</Badge>}
+							</div>
+							<div className="space-y-0.5 text-[11.5px] text-mut">
+								<div className="truncate">
+									绑定代理：{node ? `${node.name || node.host}（${hostDisplay}）` : proxyId ? "所选代理已删除" : "未指定"}
+								</div>
+								<div>
+									出口锁定：{!binding?.lockExitIp ? "未开启" : lockedIpText ? `已锁定 ${lockedIpText}` : "已开启 · 待锁定出口 IP"}
+								</div>
+								<div>
+									最近状态：{!probe ? "尚未体检" : probeOk ? `体检通过${probe.country ? ` · ${probe.country}` : ""}` : `存在拦截风险${probe.blockReasons?.length ? `（${probe.blockReasons[0]}）` : ""}`}
+								</div>
+								{accountCount > 0 && <div className="text-mut2">另有 {accountCount} 个账号单独绑定代理</div>}
+							</div>
+						</div>
+					);
+				})}
+			</div>
+		</section>
+	);
+}
 
 export function EgressProxySettings() {
 	const [notice, setNotice] = useState("");
@@ -146,6 +205,8 @@ export function EgressProxySettings() {
 					<span>建议填纯 IP 地址，避免连接代理前触发本地 DNS 解析。密码仅加密保存在本机，永不回显。</span>
 				</div>
 			</div>
+
+			{snapshot && <EgressBindingsOverview snapshot={snapshot} hideIp={hideIp} />}
 
 			{notice && (
 				<div role="status" className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300" data-testid="egress-pool-notice">

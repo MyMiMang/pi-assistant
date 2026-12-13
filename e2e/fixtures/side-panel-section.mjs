@@ -62,10 +62,15 @@ export async function runSidePanelSection({ browser, base, installRoutes, check,
 		await open("voice-input-feasibility.md"); await page.getByTestId("file-preview-markdown").waitFor();
 		await page.screenshot({ path: join(OUT, "side-panel-glass-light.png") });
 		await page.setViewportSize({ width: 1100, height: 800 });
+		await page.locator(".pa-app.side-drawer").waitFor();
+		const chat1100 = await page.locator("main.pa-chat").boundingBox();
+		check("[工作区] 1100px自动折左栏并排停靠", await workspace.getAttribute("data-mode") === "docked" && !!chat1100 && chat1100.width >= 520);
+		await page.setViewportSize({ width: 860, height: 800 });
 		await page.waitForFunction(() => document.querySelector('[data-testid=right-workspace]')?.getAttribute("data-mode") === "mobile");
 		const back = workspace.getByTestId("workspace-back-chat");
-		check("[工作区] 临界宽度单内容页", (await box()).width === 1100 && await back.isVisible());
+		check("[工作区] 临界宽度单内容页", (await box()).width === 860 && await back.isVisible());
 		await back.click(); await workspace.waitFor({ state: "hidden" });
+		await page.setViewportSize({ width: 1440, height: 900 });
 		check("[工作区] 返回聊天保留文件", await page.getByTestId("file-preview").count() === 1);
 		check("[工作区] 控制台无报错", errors.length === 0, errors.join(" | "));
 	} finally { await ctx.close(); }

@@ -5,7 +5,7 @@ import { Button, ErrorBox, Input, Modal } from "./ui";
 
 export function RemotePeerConnectModal() {
 	const { connectModalOpen, prefillPeerId, peers, closeConnectModal } = useRemotePeers();
-	const peer = peers.find(p => p.id === prefillPeerId);
+	const peer = (peers ?? []).find(p => p.id === prefillPeerId);
 	return <Modal open={connectModalOpen} onClose={closeConnectModal} title="连接另一台电脑" testId="remote-peer-connect">
 		{connectModalOpen && <ConnectForm key={prefillPeerId ?? "new"} peer={peer} />}
 	</Modal>;
@@ -35,7 +35,7 @@ function ConnectForm({ peer }: { peer?: RemotePeer }) {
 		await useRemotePeers.getState().loadPeers();
 		if (!alive.current || cancelling.current) return;
 		const state = useRemotePeers.getState();
-		if (!state.peers.some(peer => peer.id === p.id)) throw new Error("配对成功，但电脑列表暂未更新，请重试连接。");
+		if (!(state.peers ?? []).some(peer => peer.id === p.id)) throw new Error("配对成功，但电脑列表暂未更新，请重试连接。");
 		state.closeConnectModal();
 		if (state.activePeerId === p.id) state.retry(); else state.switchToPeer(p.id);
 	};

@@ -108,7 +108,10 @@ export const useStore = create<State>((set, get) => ({
 	conn: "connecting", system: null,
 	agents: [], agentFolders: null, agentFoldersError: false,
 	current: null, subagent: null, subagentTabs: [],
-	openSubagent: (r) => set((s) => ({ subagent: r.id, subagentTabs: s.subagentTabs.some((t) => t.id === r.id) ? s.subagentTabs : [...s.subagentTabs, { id: r.id, task: r.task, agent_id: r.agent_id, conversation_id: r.conversation_id, roomId: s.room }], drawer: false })),
+	openSubagent: (r) => set((s) => {
+		const next = [...s.subagentTabs.filter((t) => t.id !== r.id), { id: r.id, task: r.task, agent_id: r.agent_id, conversation_id: r.conversation_id, roomId: s.room }];
+		return { subagent: r.id, subagentTabs: next.length > 12 ? next.slice(-12) : next, drawer: false };
+	}),
 	closeSubagent: (id) => set((s) => ({ subagentTabs: s.subagentTabs.filter((t) => t.id !== id), subagent: s.subagent === id ? null : s.subagent })),
 	rooms: [],
 	room: new URLSearchParams(typeof location !== "undefined" ? location.search : "").get("room"),

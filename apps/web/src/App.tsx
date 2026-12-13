@@ -172,7 +172,11 @@ function TargetApp() {
 		// 这里只补首屏 URL ?room= 的首次快照；侧栏等入口已触发/完成 selectRoom 不再重复请求。
 		if (room && !st.roomMsgs[room] && !isRoomLoading(room)) void st.selectRoom(room).catch(() => {});
 	}, [room]);
-	const tabs = useMemo(() => subagentTabs.filter((t) => room ? t.roomId === room : !t.roomId && t.agent_id === current && t.conversation_id === currentConv), [subagentTabs, room, current, currentConv]);
+	const activeSubagent = useMemo(() => {
+		if (!subagent) return null;
+		const hit = subagentTabs.find((t) => t.id === subagent && (room ? t.roomId === room : !t.roomId && t.agent_id === current && t.conversation_id === currentConv));
+		return hit ?? null;
+	}, [subagentTabs, subagent, room, current, currentConv]);
 
 	if (activePeerId && (fatal || peerError)) return <main className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center" data-testid="remote-peer-recovery">
 		<h1 className="text-lg font-semibold">{fatal === "unpaired" || peerError?.kind === "unauthorized" ? "授权已被对方撤销" : "连不上对方电脑"}</h1>
@@ -229,8 +233,8 @@ function TargetApp() {
 				</div>
 			)}
 			<main className="pa-chat" inert={chatInert}>
-				<div className="pa-chat" style={{ display: subagent ? "none" : undefined }} data-testid="main-conversation">{room ? <RoomChat roomId={room} /> : current ? <Chat agentId={current} /> : null}</div>
-				{tabs.map((tab) => <div key={tab.id} className="pa-chat" style={{ display: subagent === tab.id ? undefined : "none" }}><SubagentChat id={tab.id} visible={subagent === tab.id} room={tab.roomId ?? undefined} /></div>)}
+				<div className="pa-chat" style={{ display: activeSubagent ? "none" : undefined }} data-testid="main-conversation">{room ? <RoomChat roomId={room} /> : current ? <Chat agentId={current} /> : null}</div>
+				{activeSubagent && <div key={activeSubagent.id} className="pa-chat"><SubagentChat id={activeSubagent.id} visible room={activeSubagent.roomId ?? undefined} /></div>}
 			</main>
 			<SidePanelDock docked={L.previewDocked} width={L.previewW} inert={settingsOpen || drawerOpen} />
 			{!!settings && <Suspense fallback={null}><Settings /></Suspense>}

@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import type { Agent, Message } from "../types";
 import Attachments from "./Attachments";
 import { ApprovalCard, QuestionCard, TaskCard } from "./Cards";
+import { ToolStepDetail } from "./ToolStepDetail";
 import { CompactionProgress } from "./CompactionProgress";
 import { WorkResultCard } from "./WorkItems";
 import Markdown from "./Markdown";
@@ -174,7 +175,6 @@ function Steps({ items, live, busy }: { items: Message[]; live: boolean; busy?: 
 					const compact = !!m.meta.detailCompact;
 					const cached = details[m.id];
 					const detailMeta = compact ? cached?.meta : m.meta;
-					const detailNative = detailMeta?.executionSource === "native-acp";
 					return (
 						<li key={m.id} className="flex-wrap" onClick={() => toggleStep(m)} style={{ cursor: "pointer" }}>
 							<i className={cx("pa-st-dot", (m.status === "error" || stopped) && "err")}>{running ? <Loader2 className="pa-ic animate-spin" /> : m.status === "error" || stopped ? <X className="pa-ic" /> : <Check className="pa-ic" />}</i>
@@ -199,14 +199,9 @@ function Steps({ items, live, busy }: { items: Message[]; live: boolean; busy?: 
 											正在加载步骤详情…
 										</pre>
 									)
-								) : (
-									<pre className="pa-pre w-full" onClick={(e) => e.stopPropagation()} data-testid="step-detail-content">
-										{JSON.stringify(detailMeta?.args ?? {}, null, 2)}
-										{detailMeta?.result ? `\n\n—— 结果 ——\n${detailMeta.result}` : ""}
-										{detailNative && detailMeta?.nativeContent ? `\n\n—— 过程 ——\n${detailMeta.nativeContent}` : ""}
-										{detailNative && detailMeta?.locations ? `\n\n—— 位置 ——\n${detailMeta.locations}` : ""}
-									</pre>
-								)
+								) : detailMeta ? (
+									<ToolStepDetail toolName={String(m.meta.toolName ?? "")} meta={detailMeta} />
+								) : null
 							)}
 						</li>
 					);
@@ -457,8 +452,8 @@ export const UserMsg = memo(function UserMsg({ m, reaction, offscreen, onQuote, 
 					{reaction && <span className={cx("pa-reaction", reaction === "done" && "done")} title={reaction === "done" ? "已完成" : "收到，正在处理"}>{reaction === "done" ? "✓" : "👀"}</span>}
 				</div>
 			)}
-			{m.meta.attachments?.length ? <Attachments items={m.meta.attachments} mine /> : null}
-			<Delivery state={m.meta.delivery} />
+			{m.meta?.attachments?.length ? <Attachments items={m.meta.attachments} mine /> : null}
+			<Delivery state={m.meta?.delivery} />
 			{/* 还没送达（助理 / 群成员还没读到）才有撤回；撤回后这条变成灰字提示 */}
 			{onRecall && canRecall(m) && (
 				<button type="button" className="pa-delivery pa-recall-btn" onClick={() => onRecall(m)} title={t("助理还没读到这条，撤回后它永远看不到")} data-testid="recall-btn">

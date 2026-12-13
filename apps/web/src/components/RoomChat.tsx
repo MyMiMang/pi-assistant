@@ -1,6 +1,6 @@
 import { setComposerDraft, useComposerDrafts } from "../composerDrafts";
 import { SubagentTasks } from "./Subagents";
-import { RoomWorkButtons } from "./RoomWork";
+import { RoomWorkButtons, useRoomJumpEvent } from "./RoomWork";
 import { HostControlBar } from "./HostControl";
 import { openAgentDetails } from "./InfoPane";
 import { WorkspaceButton } from "./WorkspaceStart";
@@ -25,7 +25,7 @@ import { buildReplyRef, optimisticMessage, liveMentions, replyDraftKey, resolveR
 import { useReplyDrafts, setReplyDraft, clearReplyDraft } from "../replyDrafts";
 import { locateRoomMessage, type LocateResult } from "../replies-api";
 import { peerAskDisplay, PeerWrap } from "./RoomPeer";
-import { ProjectTagged, useProjectRows } from "./RoomProjectFilter";
+import { ProjectTagged, ensureRoomMessageVisible, useProjectRows } from "./RoomProjectFilter";
 import { recallActions } from "../recall-api"; import { ReplyBar, HistorySendNotice, useChatScrollStick, useHistorySendFeedback, useMessageJump, useReplyContext, JumpHint } from "./MessageReply";
 export { memberOf } from "../member-status";
 
@@ -79,12 +79,10 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 		resetOlder(r.hasOlder === false ? "end" : "idle");
 	}, [resetOlder]);
 	const locateMsg = useCallback((mid: string) => locateRoomMessage(cbRef.current.roomId, mid), []);
-	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, locateMsg, ensureLoaded, rKey, stick);
-	const returnLatest = useCallback(async () => {
-		const ok = await useStore.getState().returnRoomToLatest(cbRef.current.roomId);
-		if (ok) { resetOlder("idle"); latest(); }
-		return ok;
-	}, [latest, resetOlder]);
+	const ensureVisible = useCallback((mid: string, located?: Message) => ensureRoomMessageVisible(cbRef.current.roomId, mid, located), []);
+	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, locateMsg, ensureLoaded, rKey, stick, ensureVisible);
+	useRoomJumpEvent(roomId, jump);
+	const returnLatest = useCallback(async () => { const ok = await useStore.getState().returnRoomToLatest(cbRef.current.roomId); if (ok) { resetOlder("idle"); latest(); } return ok; }, [latest, resetOlder]);
 	const historySend = useHistorySendFeedback(!!win?.hasNewer, roomId, returnLatest);
 	const onRecall = useCallback((m: Message) => recallActions(cbRef.current.rKey).onRecall(m), []);
 	const onReedit = useCallback((text: string) => recallActions(cbRef.current.rKey).onReedit(text), []);

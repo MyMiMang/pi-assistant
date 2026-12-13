@@ -329,8 +329,9 @@ function Head({ testid, current, modelName, followLabel, following, effective, o
 			<span className="pa-think-titles">
 				<b className="pa-think-cur" data-testid={`${testid}-current`}>{current}</b>
 				{onModelClick ? (
-					<button ref={modelBtnRef} type="button" className="pa-think-model pa-think-model-btn" title={modelName ?? "选择模型"} aria-label={`当前模型：${modelName ?? "未选择"}，点按选择模型`} data-testid={`${testid}-model`} onClick={onModelClick}>
+					<button ref={modelBtnRef} type="button" className="pa-think-model pa-think-model-btn" title={`${modelName ?? "选择模型"}（点按搜索或切换模型）`} aria-label={`当前模型：${modelName ?? "未选择"}，点按搜索或切换模型`} data-testid={`${testid}-model`} onClick={onModelClick}>
 						<span className="truncate">{modelName ?? "选择模型"}</span>
+						<span className="shrink-0 text-[10.5px] opacity-75">切换/搜索</span>
 						<ChevronRight size={13} className="shrink-0" aria-hidden="true" />
 					</button>
 				) : modelName ? (

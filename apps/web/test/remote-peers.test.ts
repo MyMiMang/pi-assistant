@@ -2,15 +2,23 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { readFileSync } from "node:fs";
 const memory = () => { const data = new Map<string, string>(); return { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) }; };
+const winListeners = new Map<string, Set<(...args: any[]) => void>>();
 Object.assign(globalThis, {
 	localStorage: memory(), sessionStorage: memory(), location: new URL("http://127.0.0.1:8787/"),
-	window: { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+	window: {
+		setTimeout, clearTimeout,
+		addEventListener(type: string, fn: (...args: any[]) => void) { (winListeners.get(type) ?? winListeners.set(type, new Set()).get(type)!).add(fn); },
+		removeEventListener(type: string, fn: (...args: any[]) => void) { winListeners.get(type)?.delete(fn); },
+		dispatchEvent(ev: { type?: string }) { for (const fn of winListeners.get(ev?.type ?? "") ?? []) fn(ev); return true; },
+	},
 	document: { visibilityState: "hidden", getElementById: () => null },
 });
 const { api, base, wsUrl, localApi, setActivePeer, getActivePeerId, getTargetEpoch, saveConn, connectWs, fetchBlobLimited } = await import("../src/api.ts");
 const { useStore } = await import("../src/store.ts");
 const { resetTargetState } = await import("../src/store-reset.ts");
 const { useRemotePeers } = await import("../src/remote-peers.ts");
+const { reconcileMessage } = await import("../src/selection.ts");
+const { getSubagentSnapshot, setSubagentSnapshot, subagentSnapshotCacheSize, clearAllSubagentDrafts } = await import("../src/subagent-drafts.ts");
 const { replyDraftKey } = await import("../src/replies.ts");
 const { getComposerDraft, setComposerDraft } = await import("../src/composerDrafts.ts");
 const { getReplyDraft, setReplyDraft } = await import("../src/replyDrafts.ts");
@@ -129,4 +137,43 @@ test("Service Worker 不截获 peer 业务、媒体和下载请求，避免误�
 		handlers.fetch({ request: { method: "GET", url: `http://localhost${path}` }, respondWith: () => { intercepted = true; } });
 		assert.equal(intercepted, false, path);
 	}
+});
+test("/api/remote-peers 返回非数组时降级 available=false 且 peers 保持为数组", async () => {
+	useRemotePeers.setState({ available: true, peers: [], activePeerId: null });
+	globalThis.fetch = async () => response({});
+	await useRemotePeers.getState().loadPeers();
+	assert.equal(useRemotePeers.getState().available, false);
+	assert.equal(Array.isArray(useRemotePeers.getState().peers), true);
+});
+test("reconcileMessage 对省略 meta 的消息补齐 meta={}，已有 meta 保持原引用", () => {
+	const optimistic = { id: "tmp-1", clientId: "cid-1", meta: { optimistic: true } };
+	const noMeta = { id: "m-1", clientId: "cid-1" } as { id: string; clientId?: string; meta?: Record<string, unknown> };
+	const res1 = reconcileMessage([optimistic], "cid-1", noMeta);
+	assert.equal(res1.length, 1);
+	assert.deepEqual(res1[0].meta, {});
+	const withMeta = { id: "m-2", clientId: "cid-2", meta: { delivery: "delivered" } };
+	const res2 = reconcileMessage([], "cid-2", withMeta);
+	assert.equal(res2[0], withMeta);
+});
+test("subagent 快照缓存：12 条 LRU 上限、按目标分桶，且 pia-target-reset 时清空", () => {
+	clearAllSubagentDrafts();
+	for (let i = 0; i < 15; i++) setSubagentSnapshot(`s-${i}`, { id: `s-${i}`, n: i });
+	assert.equal(subagentSnapshotCacheSize(), 12);
+	assert.equal(getSubagentSnapshot("s-0"), null);
+	assert.equal(getSubagentSnapshot("s-2"), null);
+	assert.deepEqual(getSubagentSnapshot("s-3"), { id: "s-3", n: 3 });
+	assert.deepEqual(getSubagentSnapshot("s-14"), { id: "s-14", n: 14 });
+	// 访问 s-3 后刷新 LRU，再写入一条应淘汰 s-4 而保留 s-3
+	setSubagentSnapshot("s-15", { id: "s-15", n: 15 });
+	assert.deepEqual(getSubagentSnapshot("s-3"), { id: "s-3", n: 3 });
+	assert.equal(getSubagentSnapshot("s-4"), null);
+	// 按目标电脑分桶隔离
+	setActivePeer("peer-x");
+	assert.equal(getSubagentSnapshot("s-15"), null);
+	setSubagentSnapshot("s-15", { id: "s-15", peer: "peer-x" });
+	assert.deepEqual(getSubagentSnapshot("s-15"), { id: "s-15", peer: "peer-x" });
+	// pia-target-reset 清空全部快照
+	window.dispatchEvent({ type: "pia-target-reset" } as Event);
+	assert.equal(subagentSnapshotCacheSize(), 0);
+	assert.equal(getSubagentSnapshot("s-15"), null);
 });

@@ -15,36 +15,17 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from "react-dom";
 import { api, getTargetEpoch } from "../api";
 import { COMPOSER_LABEL } from "../composer";
-import { dedupeGroup, frequentModels, groupModelsByProvider, pickerPanelNext, pickKey, rankPicks, searchModels, type MenuPick, type MenuPicks, type PickerPanelEvent } from "../modelMenu";
+import { dedupeGroup, frequentModels, groupModelsByProvider, pickerPanelNext, pickKey, rankPicks, searchModels, type PickerPanelEvent } from "../modelMenu";
 import { patchAgent, patchAgentFast } from "../model-save-queue";
 import { agentRelayThinkingChoice, THINKING_DESC, THINKING_LABEL } from "../thinking-slider";
 import { useStore } from "../store";
 import type { Provider } from "../types";
-import { cx, useEscLayer } from "./ui";
+import { cx } from "./ui";
 import { ThinkingSlider, type FastControl } from "./ThinkingSlider";
+import { ModelPoolButton, ModelPoolMenu, modelMenuSize, usePopover, type ModelEntry, type ModelPick, type ModelPicks, type ModelPoolButtonProps, type ModelPoolMenuProps } from "./ModelPoolPicker";
 
-export { THINKING_DESC, THINKING_LABEL };
-
-export { pickKey, rankPicks };
-/** 兼容旧名字：菜单选项的频次记录（定义在 ../modelMenu 的纯模块里） */
-export type ModelPick = MenuPick;
-export type ModelPicks = MenuPicks;
-
-export interface ModelEntry {
-	provider: string;
-	id: string;
-	name: string;
-	reasoning?: boolean;
-	thinking?: string[];
-	effectiveCapability?: unknown;
-	providerName?: string;
-	input?: string[];
-	note?: string;
-	badge?: string;
-	star?: boolean;
-	/** 这个模型的 Fast 能力（服务端按实际协议算；不按模型名猜） */
-	fast?: { capability: "supported" | "requestable-unverified" | "unsupported"; reason?: string };
-}
+export { THINKING_DESC, THINKING_LABEL, pickKey, rankPicks, usePopover, ModelPoolButton, ModelPoolMenu };
+export type { ModelEntry, ModelPick, ModelPicks, ModelPoolButtonProps, ModelPoolMenuProps };
 
 /** 模型目录的加载状态：`loading` 是这一次还没拿到目录（刷新时保留旧数据，不清空），`error` 是这一次拉取失败。 */
 export type ConfiguredModelsStatus = "loading" | "ready" | "error";
@@ -97,129 +78,12 @@ export function useModelPicks() {
 	return { picks, record };
 }
 
-// 弹层定位：菜单用 createPortal 挂到 body、position: fixed 锚定触发器。
-// 不能直接用 absolute right-0：在设置弹窗这种块级容器里，按钮 wrapper 会被拉成整行宽，
-// 菜单就相对整行右对齐、跑到触发器老远；而 fixed 在 .pa-modal（glass 皮肤的 backdrop-filter、
-// 入场动画的 transform 等会创建 containing block 的祖先）里坐标又是相对该祖先的，
-// 只有挂到 body 才是真正相对视口。
-const POP_GAP = 8;
-const POP_MARGIN = 8;
-
-/** 窄屏底部弹窗的 bottom 偏移（与 app.css 里 .pa-pop 的媒体查询一致：6rem） */
-const POP_SHEET_BOTTOM = 96;
-
-/**
- * 按触发器位置算弹层坐标：默认放在 placement 一侧，放不下且另一侧更宽裕就翻转；水平/垂直都收在视口内。
- *
- * 高度上限只按「这一侧真正能用的空间」算，锚定也按这一侧锚（往上 = 锚 bottom，往下 = 锚 top），
- * **不再用测出来的自然高度反推 top**：两层弹层切换时新面板会先带着上一层的 maxHeight 渲染一帧，
- * 那时量到的自然高度是被裁过的（例：紧凑层 170 → 目录层量到 242 → 目录被永久限高在 314），
- * 于是完整模型目录只剩「常用 4 条 + 一个服务标题」。自然高度现在只用来决定往上还是往下。
- */
-function popoverStyle(anchor: HTMLElement, panel: HTMLElement, placement: "up" | "down", naturalHeight: number): CSSProperties {
-	const r = anchor.getBoundingClientRect();
-	const vw = document.documentElement.clientWidth;
-	const vh = document.documentElement.clientHeight;
-	const w = panel.offsetWidth || panel.getBoundingClientRect().width || 320;
-	const h = naturalHeight || panel.offsetHeight;
-	const roomBelow = vh - POP_MARGIN - (r.bottom + POP_GAP);
-	const roomAbove = r.top - POP_GAP - POP_MARGIN;
-	let below = placement !== "up";
-	if (placement === "up" ? h > roomAbove && roomBelow > roomAbove : h > roomBelow && roomAbove > roomBelow) below = !below;
-	const left = Math.max(POP_MARGIN, Math.min(r.left, vw - POP_MARGIN - w));
-	// 窄屏：.pa-pop 的媒体查询会把菜单固定成底部弹窗（left/right 8px、bottom 6rem），
-	// 这时 top/left/bottom 会被 !important 覆盖，只需给个高度上限；上限用弹窗上方真正剩下的空间。
-	if (vw <= 640) {
-		const top = Math.max(POP_MARGIN, below ? r.bottom + POP_GAP : r.top - POP_GAP - h);
-		return { position: "fixed", top, left, zIndex: 70, visibility: "visible", maxHeight: Math.max(200, Math.round(Math.min(vh * 0.72, vh - POP_SHEET_BOTTOM - POP_MARGIN))) };
-	}
-	// 宽屏：限高，超出视口的部分交给菜单内部滚动，弹层本身不被裁、也不出屏
-	// 上限就是这一侧真正剩下的空间：以前固定保底 120，矮视口里空间不到 120 时会把菜单顶出屏（例：按钮 top=129 → 菜单 top=-1）；
-	// 只在空间极小（<48）时才保底，避免变成一条缝
-	const maxHeight = Math.max(48, Math.floor(below ? roomBelow : roomAbove));
-	return below
-		? { position: "fixed", top: r.bottom + POP_GAP, left, zIndex: 70, visibility: "visible", maxHeight }
-		: { position: "fixed", bottom: vh - r.top + POP_GAP, left, zIndex: 70, visibility: "visible", maxHeight };
-}
-
-/**
- * 面板的自然高度（不受上一次定位留下的 maxHeight 限制）。
- * 量之前临时去掉上限、量完立刻还原：同一个同步块里读一次布局，中间不会重绘。
- */
-function naturalHeightOf(panel: HTMLElement): number {
-	const prev = panel.style.maxHeight;
-	panel.style.maxHeight = "none";
-	const h = panel.offsetHeight;
-	panel.style.maxHeight = prev;
-	return h;
-}
-
-/** 定位 style 是否没变（避免每次 ResizeObserver / resize 都 setState 触发重渲染） */
-function samePopStyle(a: CSSProperties, b: CSSProperties) {
-	return a.top === b.top && a.bottom === b.bottom && a.left === b.left && a.maxHeight === b.maxHeight && a.visibility === b.visibility;
-}
-
-/** 按钮 + 弹层的通用状态：open、触发器 ref、弹层 ref、弹层内联定位 style。 */
-export function usePopover(placement: "up" | "down" = "down", opts?: { /** 返回 false = 只退一层，不关整个弹层 */ onEscape?: () => void | boolean; /** 层级 / 视图变化时重新量面板并贴回触发器（两层弹层切换时尺寸不同） */ layoutKey?: unknown }) {
-	const [open, setOpen] = useState(false);
-	const layoutKey = opts?.layoutKey;
-	const ref = useRef<HTMLDivElement>(null);
-	const menuRef = useRef<HTMLDivElement>(null);
-	const natural = useRef(0);
-	const onEscape = useRef(opts?.onEscape);
-	onEscape.current = opts?.onEscape;
-	const [style, setStyle] = useState<CSSProperties>({ position: "fixed", top: 0, left: 0, zIndex: 70, visibility: "hidden" });
-	// Esc 只关最上层（菜单里悬停出的说明气泡打开时，先关气泡、不误关菜单）；见 `ui.tsx` 的 useEscLayer
-	useEscLayer(open, () => {
-		// onEscape 返回 false = 只退一层（例如完整目录 → 紧凑弹层），不关整个弹层
-		const keepOpen = onEscape.current?.() === false;
-		if (!keepOpen) setOpen(false);
-	});
-	useEffect(() => {
-		if (!open) return;
-		// 菜单 portal 到了 body，点击判断要同时看触发器和菜单本身
-		const inside = (t: EventTarget | null) => !!ref.current?.contains(t as Node) || !!menuRef.current?.contains(t as Node);
-		const h = (e: MouseEvent) => {
-			// 点外部关闭，但不抢走被点元素的焦点（编辑不中断）；只关闭本层
-			if (!inside(e.target)) setOpen(false);
-		};
-		document.addEventListener("mousedown", h);
-		return () => document.removeEventListener("mousedown", h);
-	}, [open]);
-	useLayoutEffect(() => {
-		if (!open) return;
-		const anchor = ref.current;
-		const panel = menuRef.current;
-		if (!anchor || !panel) return;
-		natural.current = naturalHeightOf(panel); // 自然高度只用来决定往上还是往下（高度上限按可用空间算）
-		const place = () => {
-			const a = ref.current;
-			const p = menuRef.current;
-			if (!a || !p) return;
-			const next = popoverStyle(a, p, placement, natural.current);
-			setStyle((prev) => (samePopStyle(prev, next) ? prev : next));
-		};
-		place();
-		// 设置弹窗内容滚动、窗口缩放、菜单自己变高都要重新贴回触发器
-		const ro = new ResizeObserver(place);
-		ro.observe(panel);
-		addEventListener("resize", place);
-		document.addEventListener("scroll", place, true);
-		return () => {
-			ro.disconnect();
-			removeEventListener("resize", place);
-			document.removeEventListener("scroll", place, true);
-		};
-	}, [open, placement, layoutKey]);
-	return { open, setOpen, ref, menuRef, style };
-}
-
 export interface ThinkingChoice {
 	levels: string[];
 	current: string | null;
 	effective?: string | null;
 	followLabel?: string; invalidSetting?: string; serviceDefault?: boolean;
-	onPick: (level: string | null) => void;
+	onPick: (level: string | null) => void | Promise<boolean | void>;
 }
 
 /**
@@ -275,17 +139,6 @@ export function ThinkingButton({ testid, levels, current, effective, invalidSett
 	);
 }
 
-/**
- * 完整模型目录的尺寸：桌面给足宽度（默认 420px，可被主题 `--pa-model-menu-w` 覆盖），窄屏交给 .pa-pop 的底部弹窗规则。
- *
- * 为什么必须内联：app.css 的 `.pa-pop { width: max-content; max-width: min(var(--pop-w, 20rem), calc(100vw - 16px)) }`
- * 是未分层规则，会盖掉 Tailwind 的 `w-80`（utilities 层）——目录宽度因此跟着「最宽的那段文字」走，
- * 而条目文字全是 truncate，实测只有 210–230px（即使长名字也顶到 320px 封顶）：长模型名互相挤压、只看得见半列。
- * 紧凑层（.pa-compact-pop 340）是「只放当前模型 / 滑块 / Fast」的，不受这里影响。
- */
-const MODEL_MENU_WIDTH = "min(var(--pa-model-menu-w, 420px), calc(100vw - 16px))";
-const modelMenuSize: CSSProperties = { width: MODEL_MENU_WIDTH, maxWidth: MODEL_MENU_WIDTH };
-
 function Option({ m, sel, id, onPick }: { m: ModelEntry; sel: boolean; id: string; onPick: (m: ModelEntry) => void }) {
 	return (
 		<button className={cx("flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", sel && "bg-hover")} onClick={() => onPick(m)} data-testid={`${id}-option`} data-model={pickKey(m)} title={m.name}>
@@ -337,9 +190,11 @@ export interface ModelMenuProps {
 	/** 就地铺在页面里（不是弹层）：不抢焦点、宽度跟容器、列表限高内部滚动 */
 	inline?: boolean;
 	searchRef?: RefObject<HTMLInputElement | null>;
+	/** 保存模型或思考档位失败时的内嵌错误提示（保留在选单内可见，不悄悄关闭） */
+	saveError?: string;
 }
 
-export function ModelMenu({ id, models, providers, value, thinking, fast, picks, onPick, groupByProvider = true, defaultCollapsedGroups = false, header, panelRef, panelStyle, loading, error, onRetry, onBack, inline = false, searchRef }: ModelMenuProps) {
+export function ModelMenu({ id, models, providers, value, thinking, fast, picks, onPick, groupByProvider = true, defaultCollapsedGroups = false, header, panelRef, panelStyle, loading, error, onRetry, onBack, inline = false, searchRef, saveError }: ModelMenuProps) {
 	const [q, setQ] = useState("");
 	const [openGroups, setOpenGroups] = useState<string[]>(() => (defaultCollapsedGroups ? [] : value?.provider ? [value.provider] : models[0] ? [models[0].provider] : []));
 	const nameOf = (p: string) => providers.find((x) => x.id === p)?.name ?? models.find((m) => m.provider === p)?.providerName ?? p;
@@ -363,6 +218,7 @@ export function ModelMenu({ id, models, providers, value, thinking, fast, picks,
 				<input ref={searchRef} autoFocus={!inline} className="min-w-0 flex-1 bg-transparent text-sm outline-none" placeholder="搜索模型或服务…" value={q} onChange={(e) => setQ(e.target.value)} data-testid={`${id}-search`} />
 			</label>
 			{header}
+			{saveError && <p className="mb-1 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs whitespace-normal break-words text-red-600 dark:text-red-400" role="alert" data-testid="model-save-error">{saveError}</p>}
 			{thinking && (thinking.levels.length > 0 || thinking.serviceDefault || thinking.invalidSetting || !!fast) && (
 				<div className="mb-1 rounded-lg border border-line px-2.5 py-1.5" data-testid={`${id}-thinking`}>
 					{/* 与输入栏 / 子代理同一个离散滑块；头部由滑块自己画（当前档 + 实际模型名），外面不再重复一行「思考强度」 */}
@@ -413,14 +269,16 @@ export interface ModelPickerButtonProps {
 	/** 左上角闪电（请求级 Fast）：主会话 / 群成员 / 子代理各传自己的状态 */
 	fast?: FastControl;
 	picks?: ModelPicks;
-	onPick: (m: ModelEntry) => void;
-	/** 按钮上的文字（一般是「模型名 · 思考档位」）；不传就只显示图标 */
+	onPick: (m: ModelEntry) => void | Promise<boolean | void>;
+	/** 按钮上的文字（一般是模型短名；配合 shortSuffix 让窄屏截断模型名但保留思考档位） */
 	text?: string;
+	/** 紧跟模型名后的紧凑思考短标（不随长模型名被截掉） */
+	shortSuffix?: string;
 	icon?: ReactNode;
 	title?: string;
 	ariaLabel?: string;
 	buttonClass?: string;
-	/** true：聊天输入栏那种窄容器里只留图标 */
+	/** true：仅显图标；默认 false，窄屏也保持模型名可读 */
 	hideTextInNarrow?: boolean;
 	groupByProvider?: boolean;
 	defaultCollapsedGroups?: boolean;
@@ -434,6 +292,8 @@ export interface ModelPickerButtonProps {
 	loading?: boolean;
 	/** 模型目录这一次加载失败：紧凑层给「加载失败 + 重试」，不冒充「不支持思考强度」 */
 	error?: boolean;
+	/** 保存模型或思考档位失败时的提示（留在打开的选单内，不悄悄关选单） */
+	saveError?: string;
 	/** 重试拉模型目录（复用 useConfiguredModels 的 reload） */
 	onRetry?: () => void;
 	/** 输入栏 / 聊天入口：默认打开紧凑弹层（强度 + 模型名 + 闪电 + 滑块），点模型名才进完整目录 */
@@ -443,7 +303,7 @@ export interface ModelPickerButtonProps {
 }
 
 /** 共用的「模型按钮 + 菜单」；聊天 / 群聊成员 / 子代理都用它，避免各写一套 */
-export function ModelPickerButton({ testid, id = testid, models, providers, value, thinking, fast, picks, onPick, text, icon, title, ariaLabel, buttonClass, hideTextInNarrow, groupByProvider, defaultCollapsedGroups, placement, header, disabled, onOpen, loading, error = false, onRetry, compact = false, inline = false }: ModelPickerButtonProps) {
+export function ModelPickerButton({ testid, id = testid, models, providers, value, thinking, fast, picks, onPick, text, shortSuffix, icon, title, ariaLabel, buttonClass, hideTextInNarrow, groupByProvider, defaultCollapsedGroups, placement, header, disabled, onOpen, loading, error = false, saveError, onRetry, compact = false, inline = false }: ModelPickerButtonProps) {
 	const btnRef = useRef<HTMLButtonElement>(null);
 	// 键盘（Enter / Space）打开时把焦点落进紧凑层的模型名，鼠标打开不抢焦点
 	const openedByKeyboard = useRef(false);
@@ -497,16 +357,24 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 				error={error}
 				onRetry={onRetry}
 				fast={fast}
-				onPick={(l) => { thinking.onPick(l); if (!isInline) applyPanel("close"); }}
+				onPick={(l) => {
+					const r = thinking.onPick(l);
+					if (isInline) return;
+					if (r && typeof (r as Promise<unknown>).then === "function") {
+						void (r as Promise<boolean | void>).then((ok) => { if (ok !== false) applyPanel("close"); });
+					} else {
+						applyPanel("close");
+					}
+				}}
 			/>
 		);
 	if (inline && twoLevel) {
 		return (
 			<div className="pa-model-inline" data-testid={`${testid}-inline`} aria-disabled={disabled || undefined}>
 				{/* 读屏 / 测试用的当前值（与按钮文字同一份），视觉上滑块头部已经写了 */}
-				<span className="sr-only" role="status" data-testid={`${testid}-summary`}>{text}</span>
+				<span className="sr-only" role="status" data-testid={`${testid}-summary`}>{shortSuffix ? `${text} · ${shortSuffix}` : text}</span>
 				<div className="pa-model-inline-head">{slider(true)}</div>
-				<ModelMenu id={id} models={models} providers={providers} value={value} picks={picks} groupByProvider={groupByProvider} defaultCollapsedGroups={defaultCollapsedGroups} header={header?.(() => {})} loading={loading} error={error} onRetry={onRetry} inline searchRef={searchRef} onPick={(m) => { if (!disabled) onPick(m); }} />
+				<ModelMenu id={id} models={models} providers={providers} value={value} picks={picks} groupByProvider={groupByProvider} defaultCollapsedGroups={defaultCollapsedGroups} header={header?.(() => {})} loading={loading} error={error} saveError={saveError} onRetry={onRetry} inline searchRef={searchRef} onPick={(m) => { if (!disabled) void onPick(m); }} />
 			</div>
 		);
 	}
@@ -518,7 +386,15 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 			value={value}
 			// 两层入口的目录层只做「选模型」：思考强度 / Fast 已经在紧凑层，不在这里再摆一整套；
 			// 管理型入口（默认模型设置页 / 组队成员编辑）仍保留菜单里的强度块
-			thinking={twoLevel || !thinking ? null : { ...thinking, onPick: (l) => (applyPanel("close"), thinking.onPick(l)) }}
+			thinking={twoLevel || !thinking ? null : {
+				...thinking,
+				onPick: (l) => {
+					const r = thinking.onPick(l);
+					if (r && typeof (r as Promise<unknown>).then === "function") {
+						void (r as Promise<boolean | void>).then((ok) => { if (ok !== false) applyPanel("close"); });
+					} else applyPanel("close");
+				},
+			}}
 			fast={twoLevel ? undefined : fast}
 			picks={picks}
 			groupByProvider={groupByProvider}
@@ -528,12 +404,20 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 			header={!twoLevel ? header?.(() => applyPanel("close")) : undefined}
 			loading={loading}
 			error={error}
+			saveError={saveError}
 			onRetry={onRetry}
 			onBack={twoLevel ? () => applyPanel("back") : undefined}
 			onPick={(m) => {
-				// 选完模型回到紧凑层（展示新模型 / 真实档位 / Fast 状态）；不替调用方改别的值
-				applyPanel("pick");
-				onPick(m);
+				if (twoLevel) {
+					// 两层入口：选完模型回到紧凑层（不关闭，保存失败时错误留在紧凑层可见）
+					applyPanel("pick");
+					void onPick(m);
+					return;
+				}
+				const r = onPick(m);
+				if (r && typeof (r as Promise<unknown>).then === "function") {
+					void (r as Promise<boolean | void>).then((ok) => { if (ok !== false) applyPanel("pick"); });
+				} else applyPanel("pick");
 			}}
 		/>
 	);
@@ -543,7 +427,7 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 				ref={btnRef}
 				type="button"
 				className={cx("min-w-0 pa-chip sm !shrink", buttonClass)}
-				disabled={disabled}
+				disabled={disabled && !open}
 				onClick={(e) => {
 					if (open) applyPanel("close");
 					else {
@@ -556,124 +440,19 @@ export function ModelPickerButton({ testid, id = testid, models, providers, valu
 				aria-label={ariaLabel}
 				data-testid={testid}
 			>
-				{icon ?? <Cpu className="pa-ic" />}
-				{text ? <span className={cx("truncate", hideTextInNarrow && COMPOSER_LABEL)}>{text}</span> : null}
-				<ChevronDown size={12} />
+				{icon ?? <Cpu className="pa-ic shrink-0" />}
+				{text ? <span className={cx("min-w-0 truncate", hideTextInNarrow && COMPOSER_LABEL)} data-testid={`${testid}-label`}>{text}</span> : null}
+				{shortSuffix ? <span className={cx("shrink-0 text-[11px] opacity-80", hideTextInNarrow && COMPOSER_LABEL)} data-testid={`${testid}-thinking`}>· {shortSuffix}</span> : null}
+				<ChevronDown size={12} className="shrink-0" />
 			</button>
 			{open && createPortal(twoLevel && layer === "compact" ? (
 				<div ref={menuRef} style={style} className="pa-pop pa-compact-pop rounded-xl border border-line bg-card shadow-lg" data-testid={`${testid}-compact`}>
-					{slider(false)}{header && <div className="flex justify-end px-3 pb-3">{header(() => applyPanel("close"))}</div>}
+					{slider(false)}
+					{saveError && <p className="mt-2 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs whitespace-normal break-words text-red-600 dark:text-red-400" role="alert" data-testid="model-save-error">{saveError}</p>}
+					{header && <div className="flex justify-end px-3 pt-1 pb-2">{header(() => applyPanel("close"))}</div>}
 				</div>
 			) : list, document.body)}
-		</div>
-	);
-}
-
-// ------------------------------------------------------------------ 候选池：多选（勾选后不关菜单）
-function PoolOption({ m, checked, id, onToggle }: { m: ModelEntry; checked: boolean; id: string; onToggle: (m: ModelEntry, checked: boolean) => void }) {
-	return (
-		<label className={cx("flex w-full cursor-pointer items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", checked && "bg-hover")} data-testid={`${id}-option`} data-model={pickKey(m)}>
-			<input type="checkbox" className="mt-1 shrink-0 accent-[var(--acc)]" checked={checked} onChange={(e) => onToggle(m, e.target.checked)} data-testid={`${id}-check`} />
-			<span className="min-w-0 flex-1">
-				<span className="block truncate">
-					{m.star ? "★ " : ""}
-					{m.name}
-				</span>
-				{(m.badge || m.note) && (
-					<span className="block truncate text-[11px] text-mut">
-						{m.badge ? `${m.badge} · ` : ""}
-						{m.note ?? ""}
-					</span>
-				)}
-			</span>
-			{m.reasoning && <Brain size={12} className="mt-1 shrink-0 text-mut" aria-label="支持推理" />}
-		</label>
-	);
-}
-
-export interface ModelPoolMenuProps {
-	id: string;
-	models: ModelEntry[];
-	providers: Provider[];
-	value: { provider: string; id: string }[];
-	picks?: ModelPicks;
-	onToggle: (m: ModelEntry, checked: boolean) => void;
-	/** 弹层定位由 ModelPoolButton 的 usePopover 提供（portal 到 body + fixed 锚定触发器） */
-	panelRef?: RefObject<HTMLDivElement | null>;
-	panelStyle?: CSSProperties;
-}
-
-/** 候选池多选菜单：搜索 + 常用 + 按服务分组，勾选不关菜单（复用 ModelMenu 的分组/搜索/常用规则）。 */
-export function ModelPoolMenu({ id, models, providers, value, picks, onToggle, panelRef, panelStyle }: ModelPoolMenuProps) {
-	const [q, setQ] = useState("");
-	const [openGroups, setOpenGroups] = useState<string[]>(() => (models[0] ? [models[0].provider] : []));
-	const nameOf = (p: string) => providers.find((x) => x.id === p)?.name ?? models.find((m) => m.provider === p)?.providerName ?? p;
-	const selKeys = new Set(value.map(pickKey));
-	const shown = searchModels(models, q, nameOf);
-	// 同 ModelMenu：常用只是快捷入口，候选池里选过的模型也要留在原服务分组
-	const frequent = frequentModels(models, picks, q, 5);
-	const groups = groupModelsByProvider(shown, nameOf);
-	const isOpen = (p: string) => !!q.trim() || openGroups.includes(p);
-	return (
-		<div ref={panelRef} style={{ ...panelStyle, ...modelMenuSize }} className="pa-pop flex flex-col rounded-xl border border-line bg-card p-1.5 shadow-lg" data-testid={`${id}-menu`}>
-			<label className="mb-1 flex items-center gap-2 rounded-lg bg-hover px-2.5 py-1.5">
-				<Search size={14} className="text-mut" />
-				<input autoFocus className="min-w-0 flex-1 bg-transparent text-sm outline-none" placeholder="搜索模型或服务…" value={q} onChange={(e) => setQ(e.target.value)} data-testid={`${id}-search`} />
-			</label>
-			<div className="px-2.5 pb-1 text-[11px] text-mut2">{value.length ? `已选 ${value.length} 个；派活时在池内按任务挑，失败只在池内换` : "一个都不选 = 跟随主会话当前模型"}</div>
-			<div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
-				{!models.length && <div className="p-3 text-sm text-mut">还没有配置模型服务：在 设置 › 模型 里添加</div>}
-				{!!models.length && !shown.length && <div className="p-3 text-sm text-mut">没有匹配的模型</div>}
-				{frequent.length > 0 && (
-					<div className="py-1" data-testid={`${id}-frequent`}>
-						<div className="px-2.5 pb-0.5 text-[11px] font-semibold tracking-wide text-mut uppercase">常用</div>
-						{frequent.map((m) => (
-							<PoolOption key={pickKey(m)} m={m} checked={selKeys.has(pickKey(m))} id={id} onToggle={onToggle} />
-						))}
-					</div>
-				)}
-				{groups.map((g) => (
-					<div key={g.provider} className="py-1">
-						<button className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-left" onClick={() => setOpenGroups((l) => (l.includes(g.provider) ? l.filter((x) => x !== g.provider) : [...l, g.provider]))} aria-expanded={isOpen(g.provider)} data-testid={`${id}-group-${g.provider}`}>
-							<ChevronDown size={12} className={cx("shrink-0 text-mut transition-transform", !isOpen(g.provider) && "-rotate-90")} />
-							<span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-mut uppercase">{g.name}</span>
-							<span className="shrink-0 text-[11px] text-mut2">{g.models.filter((m) => selKeys.has(pickKey(m))).length || g.models.length}</span>
-						</button>
-						{isOpen(g.provider) && g.models.map((m) => <PoolOption key={pickKey(m)} m={m} checked={selKeys.has(pickKey(m))} id={id} onToggle={onToggle} />)}
-					</div>
-				))}
-			</div>
-		</div>
-	);
-}
-
-export interface ModelPoolButtonProps {
-	testid: string;
-	id?: string;
-	models: ModelEntry[];
-	providers: Provider[];
-	value: { provider: string; id: string }[];
-	picks?: ModelPicks;
-	onToggle: (m: ModelEntry, checked: boolean) => void;
-	text: string;
-	title?: string;
-	ariaLabel?: string;
-	buttonClass?: string;
-	placement?: "up" | "down";
-	onOpen?: () => void;
-}
-
-/** 共用的「候选池按钮 + 多选菜单」：勾选后菜单不关，方便一次选好几个。 */
-export function ModelPoolButton({ testid, id = testid, models, providers, value, picks, onToggle, text, title, ariaLabel, buttonClass, placement, onOpen }: ModelPoolButtonProps) {
-	const { open, setOpen, ref, menuRef, style } = usePopover(placement ?? "down");
-	return (
-		<div className="relative min-w-0" ref={ref}>
-			<button className={cx("pa-chip sm !shrink min-w-0", buttonClass)} onClick={() => { if (!open) onOpen?.(); setOpen(!open); }} title={title} aria-label={ariaLabel} data-testid={testid}>
-				<Cpu className="pa-ic" />
-				<span className="truncate">{text}</span>
-				<ChevronDown size={12} />
-			</button>
-			{open && createPortal(<ModelPoolMenu id={id} models={models} providers={providers} value={value} picks={picks} onToggle={onToggle} panelRef={menuRef} panelStyle={style} />, document.body)}
+			{!open && saveError && <p className="mt-1 max-w-[340px] whitespace-normal break-words text-xs text-red-600 dark:text-red-400" role="alert" data-testid="model-save-error">{saveError}</p>}
 		</div>
 	);
 }
@@ -705,7 +484,7 @@ function useRoomy(ref: RefObject<HTMLElement | null>, enabled: boolean) {
 
 // ------------------------------------------------------------------ 单聊输入栏：一个按钮同时管模型和思考强度
 /** layout="auto"（助理设置 › 模型）：地方够就把弹层内容直接铺开，窄 / 矮时自动退回输入框同款按钮 */
-export function ModelPicker({ agentId, hideTextInNarrow = true, buttonClass, allowThinkingFollow = false, placement, layout = "button", menuHeader }: { agentId: string; menuHeader?: ModelPickerButtonProps["header"]; hideTextInNarrow?: boolean; buttonClass?: string; allowThinkingFollow?: boolean; placement?: "up" | "down"; layout?: "button" | "auto" }) {
+export function ModelPicker({ agentId, hideTextInNarrow = false, buttonClass, allowThinkingFollow = false, placement, layout = "button", menuHeader }: { agentId: string; menuHeader?: ModelPickerButtonProps["header"]; hideTextInNarrow?: boolean; buttonClass?: string; allowThinkingFollow?: boolean; placement?: "up" | "down"; layout?: "button" | "auto" }) {
 	const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
 	const boxRef = useRef<HTMLDivElement>(null);
 	const roomy = useRoomy(boxRef, layout === "auto" && !!agent);
@@ -738,15 +517,17 @@ export function ModelPicker({ agentId, hideTextInNarrow = true, buttonClass, all
 			modelScope.current += 1;
 		};
 	}, [agentId]);
-	const saveModel = (body: Record<string, unknown>, picked?: ModelEntry) => {
+	const saveModel = (body: Record<string, unknown>, picked?: ModelEntry): Promise<boolean> => {
 		const gen = ++modelScope.current;
 		const epoch = getTargetEpoch();
 		setModelError("");
 		setModelPending(true);
-		void patchAgent(agentId, body).then((applied) => {
+		return patchAgent(agentId, body).then((applied) => {
 			if (applied && picked && getTargetEpoch() === epoch) record(picked);
+			return true;
 		}).catch((e) => {
 			if (modelScope.current === gen && getTargetEpoch() === epoch) setModelError(`保存失败，请重试：${e instanceof Error ? e.message : "连接失败"}`);
+			return false;
 		}).finally(() => {
 			if (modelScope.current === gen && getTargetEpoch() === epoch) setModelPending(false);
 		});
@@ -761,7 +542,8 @@ export function ModelPicker({ agentId, hideTextInNarrow = true, buttonClass, all
 	const relay = scoped ? agentRelayThinkingChoice(agent, levels) : undefined;
 	const curThinking = agent.thinking && levels.includes(agent.thinking) ? agent.thinking : levels[0];
 	const thinkingLabel = relay?.label ?? (curThinking && levels.length > 1 ? THINKING_LABEL[curThinking] ?? curThinking : "");
-	const text = unavailable ? `已不可用 · ${original?.id}` : `${entry?.name ?? cur?.id ?? "选择模型"}${thinkingLabel ? ` · ${thinkingLabel}` : ""}`;
+	const modelText = unavailable ? `已不可用 · ${original?.id}` : (entry?.name ?? cur?.id ?? "选择模型");
+	const shortSuffix = unavailable ? undefined : (thinkingLabel || undefined);
 	const fastCap = entry?.fast ?? { capability: "unsupported" as const, reason: "当前接口暂未接入 Fast" };
 	const fast: FastControl = {
 		on: agent.fast === true,
@@ -797,20 +579,21 @@ export function ModelPicker({ agentId, hideTextInNarrow = true, buttonClass, all
 			compact
 			picks={picks}
 			onPick={(m) => saveModel({ model: { provider: m.provider, id: m.id } }, m)}
-			text={text}
+			text={modelText}
+			shortSuffix={shortSuffix}
 			hideTextInNarrow={!unavailable && hideTextInNarrow}
 			loading={d.loading}
 			error={d.error}
+			saveError={modelError || undefined}
 			onRetry={d.reload}
 			onOpen={d.reload}
-			buttonClass={buttonClass ?? "max-w-[220px] max-sm:max-w-[120px]"}
+			buttonClass={buttonClass ?? "min-h-[36px] max-w-[230px] @max-[660px]:max-w-[180px] max-sm:max-w-[162px] max-sm:px-2"}
 			placement={placement} header={menuHeader}
 			disabled={modelPending}
 			title={unavailable ?? "选择这个助理用的模型和思考强度"}
 			ariaLabel={`模型：${unavailable ?? `${entry?.name ?? cur?.id ?? "未选择"}${thinkingLabel ? `，思考强度 ${thinkingLabel}` : ""}`}`}
 		/>
 		{modelPending && <span className="block text-xs text-mut" role="status">保存中…</span>}
-		{modelError && <p className="mt-1 max-w-[340px] whitespace-normal break-words text-xs text-red-600 dark:text-red-400" role="alert" data-testid="model-save-error">{modelError}</p>}
 		</div>
 	);
 }

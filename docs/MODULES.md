@@ -337,6 +337,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `member-status.ts` | 助理工作状态纯逻辑（群成员条和单聊顶部共用）：`memberActivity` 群成员（等你 > 在群里说话 > 在后台干活 > 帮手做任务 > 排队 > 空闲）、`agentActivity` 单聊、`roomSummary` 群总状态（几人在干活 / 有人等你 / 都停下了）、`pendingCardOf` 没处理的审批 / 提问卡 |
 | `composerDrafts.ts` | 输入框草稿 |
 | `attachmentDrafts.ts` | 已完成上传的轻量附件引用草稿（按目标电脑+对话分桶，切电脑自动清空防错投） |
+| `subagent-drafts.ts` | 帮手单活动查看器的有界 40 条 LRU 轻量内存缓存（按目标代次分桶保存草稿与滚动位置） |
 | `settings-search.ts` | 全屏设置页 5 组 18 项纯本地即时搜索元数据与俗称关键词过滤（零预加载） |
 | `settings-dirty.ts` | 设置页纯内存脏态离开守卫（不写 localStorage、不拦截安全动作） |
 | `device-access.ts` | 设备审批弹窗与设置页共用的授权请求（日常使用 / 完全控制、免确认配对与平台标签） |
@@ -395,6 +396,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `DelegationBar.tsx` | 单聊顶部跨助理委派状态条（单条/多条汇总、展开详情、看现场直达、续跑、行内确认取消、忽略与近期已结束折叠） |
 | `delegation-helpers.ts` | 跨助理委派状态条纯逻辑（8 态与 5 类失败中文映射、告警优先级排序、24h 异常筛选、续跑/取消边界、汇总文案与相对时间） |
 | `ChatMessages.tsx` | 共用消息展示（工具折叠步支持 `detailCompact` 按需拉取 `/api/messages/:id` 详情并缓存） |
+| `ToolStepDetail.tsx` | 工具步骤手动展开后的按需结构化详情（bash/edit DiffView/read，折叠态零预解析，保留原始参数折叠区） |
 | `RoomChat.tsx` | 群聊页 |
 | `ChatHistorySearch.tsx` | 单聊与群聊共用的历史搜索入口、结果面板和原文往返 |
 | `RoomCards.tsx` | 群提议卡片、方案卡 `RoomPlanCard`（room-plan：就这么干 / 先不做；带 conversationId 的是单聊方案卡，按钮走单聊接口）、方案正文 `PlanBody`（方案卡和项目面板共用）、项目状态文字 `PROJECT_STATUS`、旧版群目标确认卡（room-goal，新的不再产生，历史卡片只读显示目标和完成标准，没有输入框和按钮） |
@@ -415,6 +417,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `CompactionProgress.tsx` | 聊天与整理弹窗共用进度卡：已完成/总段数、恢复段数、暂停和完成；刷新/重启复用持久消息状态 |
 | `ContextRing.tsx` | 上下文圆环；ContextDetails 共用用量详情与整理入口（圆环、助理模型页）；e2e `member-context-ui.mjs` 覆盖群 / 单聊模型页 |
 | `ModelPicker.tsx` | 模型 + 思考 + Fast 选择（全应用唯一一套） |
+| `ModelPoolPicker.tsx` | 模型候选池多选与管理弹窗（从 `ModelPicker.tsx` 拆出，保持组件 ≤ 600 行） |
 | `ModelOptions.tsx` | 模型显示名 |
 | `ThinkingSlider.tsx` | 思考强度滑块 |
 | `VoiceInput.tsx` | 语音输入按钮 |

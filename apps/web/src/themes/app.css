@@ -399,6 +399,7 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
    颜色 / 圆角 / 字重全部取主题 token，深浅、glass / warm / noir / pixel 与 DIY 主题一起生效；
    这里只做布局与密度，不写死调色板。 */
 .pa-info { position: relative; padding: 0; gap: 0; overflow: hidden; }
+.pa-workspace[data-mode=mobile] .pa-info, .pa-workspace[data-mode=expanded] .pa-info { background: linear-gradient(var(--panel), var(--panel)), var(--bg); }
 /* 覆盖式设置页在自己的主题底色上合成面板材质，避免半透明主题透出聊天文字干扰阅读。 */
 .pa-info-head { position: relative; flex: none; max-height: 48%; overflow-y: auto; padding: 26px 16px 10px; }
 .pa-info-identity { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; }
@@ -477,3 +478,9 @@ button.pa-info-row:hover .pa-info-row-main > strong { color: var(--acc); }
 .pa-hover-action { opacity: 0; transition: opacity var(--pa-dur-fast, .12s); }
 .group:hover .pa-hover-action, .group:focus-within .pa-hover-action, .pa-hover-action:focus, .pa-hover-action:focus-visible { opacity: 1; }
 @media (hover: none), (pointer: coarse) { .pa-hover-action { opacity: 1; } }
+/* 输入栏工具条：窄屏（390px / 520–660px 并排）保持 >=36px 点击热区，模型短名与权限按钮同屏可见且不溢出 */
+.pa-composer-tools .pa-chip { min-height: 36px; }
+@media (max-width: 640px) {
+	.pa-composer-tools { gap: 4px; }
+	.pa-composer-tools .pa-chip { padding: 0 8px; }
+}

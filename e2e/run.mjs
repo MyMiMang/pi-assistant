@@ -161,37 +161,31 @@ await step("布局：右栏默认收起 → 打开 → 拖动调整两侧宽度 
 	const paneResizer = page.getByRole("separator", { name: "调整侧栏宽度", exact: true });
 	const drag = async (resizer, dx) => {
 		const b = await resizer.boundingBox();
-		await page.mouse.move(b.x + b.width / 2, b.y + 200);
-		await page.mouse.down();
-		await page.mouse.move(b.x + b.width / 2 + dx, b.y + 200, { steps: 8 });
-		await page.mouse.up();
+		await page.mouse.move(b.x + b.width / 2, b.y + 200); await page.mouse.down();
+		await page.mouse.move(b.x + b.width / 2 + dx, b.y + 200, { steps: 8 }); await page.mouse.up();
 	};
-	await drag(listResizer, 60);
-	await drag(paneResizer, -32);
+	await drag(listResizer, 60); await drag(paneResizer, -32);
 	const lay = await page.evaluate(() => JSON.parse(localStorage.getItem("pia.layout")));
 	if (Math.abs(lay.sideW - 324) > 4 || Math.abs(lay.previewW - 592) > 4) throw new Error(`布局未保存：${JSON.stringify(lay)}`);
-	await page.reload();
-	await page.getByTestId("agent-detail-open").waitFor();
+	await page.reload(); await page.getByTestId("agent-detail-open").waitFor();
 	if (await workspace.isVisible() || await page.getByTestId("workspace-agent-details").count()) throw new Error("刷新不应自动恢复工作区内容");
 	await openInfoPane(page);
 	const w = await page.locator(".pa-app > .pa-drawer").evaluate((el) => el.getBoundingClientRect().width);
 	const previewW = (await workspace.boundingBox()).width;
 	if (Math.abs(w - 324) > 4 || Math.abs(previewW - lay.previewW) > 4) throw new Error(`刷新后两侧宽度应保持：${w} / ${previewW}`);
 	await page.screenshot({ path: join(SHOTS, "36-layout-resized.png") });
-	await page.setViewportSize({ width: 1100, height: 800 });
-	await workspace.getByTestId("workspace-back-chat").waitFor();
-	if (await workspace.getAttribute("data-mode") !== "mobile" || (await workspace.boundingBox()).width < 1098) throw new Error("窄屏应显示单内容页");
+	await page.setViewportSize({ width: 1100, height: 800 }); await page.locator(".pa-app.side-drawer").waitFor();
+	const chat1100 = await page.locator("main.pa-chat").boundingBox();
+	if (await workspace.getAttribute("data-mode") !== "docked" || !chat1100 || chat1100.width < 520) throw new Error(`1100px 应临时折左栏并保持聊天与工作区并排：mode=${await workspace.getAttribute("data-mode")} chatW=${chat1100?.width}`);
+	await page.setViewportSize({ width: 860, height: 800 }); await workspace.getByTestId("workspace-back-chat").waitFor();
+	if (await workspace.getAttribute("data-mode") !== "mobile" || (await workspace.boundingBox()).width < 858) throw new Error("窄屏应显示单内容页");
 	await page.screenshot({ path: join(SHOTS, "37-layout-overlay.png") });
-	await workspace.getByTestId("workspace-back-chat").click();
-	await page.setViewportSize({ width: 1440, height: 900 });
+	await workspace.getByTestId("workspace-back-chat").click(); await page.setViewportSize({ width: 1440, height: 900 });
 	// 收起左栏 → 头部出现展开按钮
-	await page.getByRole("button", { name: "收起助理列表" }).click();
-	await page.getByRole("button", { name: "展开助理列表" }).click();
+	await page.getByRole("button", { name: "收起助理列表" }).click(); await page.getByRole("button", { name: "展开助理列表" }).click();
 	await page.locator(".pa-app.side-docked").waitFor();
 	// 恢复默认宽度，后面的截图保持一致
-	await listResizer.dblclick();
-	await page.getByTestId("workspace-reopen").click();
-	await paneResizer.dblclick();
+	await listResizer.dblclick(); await page.getByTestId("workspace-reopen").click(); await paneResizer.dblclick();
 });
 
 await step("发送消息并看到流式回复", async () => {

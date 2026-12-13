@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { Archive, Eye, Flag } from "lucide-react";
+import { Archive, Eye, Flag, LocateFixed } from "lucide-react";
 import { api } from "../api";
+import { isWorkspaceCoveringChat } from "../read-visibility";
 import { useStore } from "../store";
+import { workspaceAction } from "../workspace";
 import type { ProjectProgress, ProjectWaiting, Room, RoomProject } from "../types";
 import { PROJECT_STATUS, PlanBody } from "./RoomCards";
 import { Badge, Fold, Help, cx, fmtTime, useConfirm } from "./ui";
@@ -44,14 +46,39 @@ export function ProjectProgressView({ progress, noTasks }: { progress: ProjectPr
 }
 
 /** 管理者请用户看一眼的关键点（项目有 waiting 才显示）：说清看什么、为什么现在看；答复在群里的提问卡上。 */
-function WaitingBlock({ w }: { w: ProjectWaiting }) {
+function WaitingBlock({ w, roomId }: { w: ProjectWaiting; roomId?: string }) {
+	const jumpToCard = () => {
+		if (!w.messageId || !roomId) return;
+		window.dispatchEvent(new CustomEvent("pia:room-jump", { detail: { roomId, messageId: w.messageId } }));
+	};
 	return (
 		<div className="pa-work-block !border-amber-500/50 !bg-amber-500/5" data-testid="room-project-waiting">
 			<h4 className="!text-amber-700 dark:!text-amber-400"><Eye className="pa-ic" />等你看一眼：{w.checkpoint}</h4>
 			{w.message ? <p>{w.message}</p> : null}
 			<small>问题卡在群里，你答复后就接着往下做；不受影响的部分照常在做。</small>
+			{w.messageId && roomId ? (
+				<div className="mt-1">
+					<button type="button" className="pa-chip sm" onClick={jumpToCard} data-testid="room-project-waiting-jump">
+						<LocateFixed className="pa-ic" />去群里查看提问卡
+					</button>
+				</div>
+			) : null}
 		</div>
 	);
+}
+
+/** 监听任务看板 / 项目关键点发出的原卡片定位事件；覆盖主聊的窄屏或放大工作区会自动收起露出高亮卡片。 */
+export function useRoomJumpEvent(roomId: string, jump: (mid: string) => void) {
+	useEffect(() => {
+		const onJump = (e: Event) => {
+			const d = (e as CustomEvent).detail as { roomId?: string; messageId?: string } | undefined;
+			if (!d?.messageId || (d.roomId && d.roomId !== roomId)) return;
+			if (isWorkspaceCoveringChat()) workspaceAction({ type: "collapse" });
+			jump(d.messageId);
+		};
+		window.addEventListener("pia:room-jump", onJump);
+		return () => window.removeEventListener("pia:room-jump", onJump);
+	}, [roomId, jump]);
 }
 
 /** 群聊顶部和干活相关的入口：任务看板、项目（RoomChat 只引这一个，换群时一起重挂）。 */
@@ -64,7 +91,7 @@ export function RoomWorkButtons({ room }: { room: Room }) {
  * 一个项目显示名称 + 状态，多个显示「项目 N」；点开看方案、停下项目、翻已结束的项目。
  * 立项不在这里：用户在群里跟管理者说要做的事，管理者出方案卡，用户确认后项目开始。
  */
-export const ProjectsButton = ({ room }: { room: Room }) => <ProjectsPanel base={`/api/rooms/${room.id}`} projects={room.projects ?? []} refresh={() => useStore.getState().loadRooms()} />;
+export const ProjectsButton = ({ room }: { room: Room }) => <ProjectsPanel base={`/api/rooms/${room.id}`} roomId={room.id} projects={room.projects ?? []} refresh={() => useStore.getState().loadRooms()} />;
 
 /** 面板里要用的项目字段（群聊项目和单聊项目共有的部分）。 */
 export type PanelProject = Omit<RoomProject, "roomId">;
@@ -85,7 +112,7 @@ export function isStaleProject(
  * 项目入口 + 面板（群聊和单聊共用）：base 是接口前缀（/api/rooms/:id 或 /api/conversations/:id），refresh 在停下 / 恢复后重新取项目；
  * solo = 单聊：说话对象是「我」（助理自己）而不是管理者，没有关键点等待和任务清单，也没有「接着做」。
  */
-export function ProjectsPanel({ base, projects, refresh, solo }: { base: string; projects: PanelProject[]; refresh: () => Promise<unknown> | void; solo?: boolean }) {
+export function ProjectsPanel({ base, roomId, projects, refresh, solo }: { base: string; roomId?: string; projects: PanelProject[]; refresh: () => Promise<unknown> | void; solo?: boolean }) {
 	const [open, setOpen] = useState(false);
 	const panelKey = `projects:${base}`;
 	const show = () => { if (!activateWorkspace(panelKey)) setOpen(true); };
@@ -183,7 +210,7 @@ export function ProjectsPanel({ base, projects, refresh, solo }: { base: string;
 										<span className="pa-tag !ml-0">{PROJECT_STATUS[p.status]}</span>
 									</div>
 								</div>
-								{p.status === "active" && p.waiting ? <WaitingBlock w={p.waiting} /> : null}
+								{p.status === "active" && p.waiting ? <WaitingBlock w={p.waiting} roomId={roomId} /> : null}
 								<PlanBody plan={p.plan} solo={solo} />
 								{p.status === "proposed" && <p className="text-xs text-mut2">方案卡在{solo ? "聊天" : "群"}里，确认后开始。</p>}
 								{p.draft && <p className="text-xs text-mut2">有一份改过的方案在{solo ? "聊天" : "群"}里等你确认；确认前按原方案继续。</p>}

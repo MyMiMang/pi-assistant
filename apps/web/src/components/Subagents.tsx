@@ -16,6 +16,7 @@ import { LatestWrite, SerialWriteQueue } from "../latest-write";
 import { thinkingLevelsFor } from "@pi-assistant/shared";
 import { TaskInstructions, TaskRow, taskLive, taskStatus, taskTitle } from "./Tasks";
 import { useChatScrollStick } from "./MessageReply";
+import { getSubagentDraft, getSubagentScroll, getSubagentSnapshot, setSubagentDraft, setSubagentScroll, setSubagentSnapshot } from "../subagent-drafts";
 import type { HelperBrief } from "../member-status";
 
 type Model = { provider: string; id: string; name?: string; providerName?: string; reasoning?: boolean };
@@ -27,9 +28,9 @@ const verifyNames = (r: Subagent) => r.pendingToolNames?.length ? r.pendingToolN
 const active = (r: Subagent) => ["running", "stalled"].includes(r.status);
 /** 还没到终态：运行中、暂无进展、排队等空位 —— 都可以停止 */
 const live = (r: Subagent) => active(r) || r.status === "queued";
-function State({ r }: { r: Subagent }) {
+function State({ r, visible = true }: { r: Subagent; visible?: boolean }) {
 	const [ts, setTs] = useState(Date.now());
-	useEffect(() => { if (!active(r)) return; const t = setInterval(() => setTs(Date.now()), 1000); return () => clearInterval(t); }, [r.status]);
+	useEffect(() => { if (!visible || !active(r)) return; const t = setInterval(() => setTs(Date.now()), 1000); return () => clearInterval(t); }, [visible, r.status]);
 	const seconds = Math.max(0, Math.round((ts - r.last_activity_at) / 1000));
 	// 有界退避重试的等待时间：显示「等待重试 N 秒」，不空转、不误导成已停止
 	const retryIn = r.retry_at ? Math.max(0, Math.ceil((r.retry_at - ts) / 1000)) : 0;
@@ -39,13 +40,21 @@ function State({ r }: { r: Subagent }) {
  *  子代理的完成/失败回报仍由主会话的普通消息（“子代理回报：…”）承担，语义不变。 */
 export function SubagentChat({ id, visible, room }: { id: string; visible: boolean; room?: string }) {
 	const onClose = () => useStore.getState().set({ subagent: null });
-	const [d, setD] = useState<{ subagent: Subagent; messages: Message[] } | null>(null);
+	const [d, setD] = useState<{ subagent: Subagent; messages: Message[] } | null>(() => getSubagentSnapshot(id));
 	const [err, setErr] = useState("");
-	const [text, setText] = useState("");
+	const [text, setTextState] = useState(() => getSubagentDraft(id));
 	const [sending, setSending] = useState(false);
 	const scroller = useRef<HTMLDivElement>(null);
-	const stick = useRef(true);
+	const stick = useRef(getSubagentScroll(id)?.stick ?? true);
+	const restoredScroll = useRef(false);
+	const detailGen = useRef(0);
+	const idRef = useRef(id);
+	idRef.current = id;
 	const ta = useRef<HTMLTextAreaElement>(null);
+	const setText = useCallback((v: string) => {
+		setTextState(v);
+		setSubagentDraft(idRef.current, v);
+	}, []);
 	// Fast 保存中：1 秒一次的轮询拿到的还是旧值，不能让整份 setD 盖掉正在保存的开关
 	const fastSaving = useRef(false);
 	const agent = useStore((s) => s.agents.find((a) => a.id === d?.subagent.agent_id));
@@ -59,43 +68,95 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 	const conn = useStore((s) => s.conn);
 	const subagentsVer = useStore((s) => s.subagentsVersion);
 	const isLiveSubagent = !d?.subagent || live(d.subagent);
-	const loadDetail = useCallback(async () => {
-		try {
-			const v = await api<NonNullable<typeof d>>(`/api/subagents/${id}`);
-			if (!fastSaving.current) return setD(v);
-			setD((x) => (x ? { ...v, subagent: { ...v.subagent, fast: x.subagent.fast, resolvedFast: x.subagent.resolvedFast } } : v));
-		} catch (e) {
-			setErr(String(e));
-		}
+	useEffect(() => {
+		const gen = ++detailGen.current;
+		restoredScroll.current = false;
+		setD(getSubagentSnapshot(id));
+		setErr("");
+		setTextState(getSubagentDraft(id));
+		const saved = getSubagentScroll(id);
+		stick.current = saved ? saved.stick : true;
+		return () => {
+			if (detailGen.current === gen) detailGen.current++;
+			if (scroller.current) setSubagentScroll(id, { scrollTop: scroller.current.scrollTop, stick: stick.current });
+		};
 	}, [id]);
+	const applyDetail = useCallback((v: NonNullable<typeof d>) => {
+		if (!v?.subagent) return;
+		setD((x) => {
+			const next = !fastSaving.current || !x ? v : { ...v, subagent: { ...v.subagent, fast: x.subagent.fast, resolvedFast: x.subagent.resolvedFast } };
+			setSubagentSnapshot(next.subagent.id, next);
+			return next;
+		});
+	}, []);
+	const loadDetail = useCallback(async () => {
+		const gen = detailGen.current;
+		const reqId = id;
+		try {
+			const v = await api<NonNullable<typeof d>>(`/api/subagents/${reqId}`);
+			if (gen !== detailGen.current || idRef.current !== reqId) return;
+			applyDetail(v);
+		} catch (e) {
+			if (gen === detailGen.current && idRef.current === reqId) setErr(String(e));
+		}
+	}, [id, applyDetail]);
 	useEffect(() => {
 		if (!visible) return;
+		const gen = detailGen.current;
 		let off = false;
 		void api<NonNullable<typeof d>>(`/api/subagents/${id}`)
 			.then((v) => {
-				if (off) return;
-				if (!fastSaving.current) return setD(v);
-				setD((x) => (x ? { ...v, subagent: { ...v.subagent, fast: x.subagent.fast, resolvedFast: x.subagent.resolvedFast } } : v));
+				if (off || gen !== detailGen.current) return;
+				applyDetail(v);
 			})
-			.catch((e) => !off && setErr(String(e)));
+			.catch((e) => !off && gen === detailGen.current && setErr(String(e)));
 		return () => { off = true; };
-	}, [id, visible, subagentsVer]);
+	}, [id, visible, subagentsVer, applyDetail]);
 	useEffect(() => {
-		// WS 在线且帮手已到终态时停止 1 秒轮询，断线或运行/排队中才兜底轮询
+		// WS 在线且帮手已到终态时停止 1 秒轮询，断线或运行/排队中才兜底轮询；隐藏或卸载绝不轮询
 		if (!visible || (!isLiveSubagent && conn === "open")) return;
 		const t = setInterval(() => void loadDetail(), 1000);
 		return () => clearInterval(t);
 	}, [visible, isLiveSubagent, conn, loadDetail]);
 	const { handleScroll, pinToBottom } = useChatScrollStick(scroller, stick, undefined, id);
 	useLayoutEffect(() => {
+		const s = scroller.current;
+		if (!d || !s) return;
+		if (!restoredScroll.current) {
+			restoredScroll.current = true;
+			const saved = getSubagentScroll(id);
+			if (saved && !saved.stick) {
+				stick.current = false;
+				s.scrollTop = saved.scrollTop;
+				return;
+			}
+		}
 		pinToBottom();
-	}, [d, pinToBottom]);
+	}, [d, id, pinToBottom]);
 	useLayoutEffect(() => {
 		if (ta.current) { ta.current.style.height = "auto"; ta.current.style.height = `${Math.min(ta.current.scrollHeight, 200)}px`; }
 	}, [text]);
-	const action = async (kind: "stop" | "retry" | "resume") => { try { await api(`/api/subagents/${id}/${kind}`, { method: "POST" }); if (kind === "retry") onClose(); else setD(await api<NonNullable<typeof d>>(`/api/subagents/${id}`)); } catch (e) { setErr(String(e)); } };
+	const action = async (kind: "stop" | "retry" | "resume") => {
+		const gen = detailGen.current;
+		try {
+			await api(`/api/subagents/${id}/${kind}`, { method: "POST" });
+			if (gen !== detailGen.current) return;
+			if (kind === "retry") onClose();
+			else {
+				const v = await api<NonNullable<typeof d>>(`/api/subagents/${id}`);
+				if (gen === detailGen.current) applyDetail(v);
+			}
+		} catch (e) { if (gen === detailGen.current) setErr(String(e)); }
+	};
 	// 改思考强度：写单个子代理的覆盖值（null = 跟随助理默认）；运行中后端会立即切换（不动主会话）
-	const setThinking = async (v: string | null) => { try { await api(`/api/subagents/${id}`, { method: "PATCH", json: { thinking: v } }); setD(await api<NonNullable<typeof d>>(`/api/subagents/${id}`)); } catch (e) { setErr(String(e)); } };
+	const setThinking = async (v: string | null) => {
+		const gen = detailGen.current;
+		try {
+			await api(`/api/subagents/${id}`, { method: "PATCH", json: { thinking: v } });
+			const next = await api<NonNullable<typeof d>>(`/api/subagents/${id}`);
+			if (gen === detailGen.current) applyDetail(next);
+		} catch (e) { if (gen === detailGen.current) setErr(String(e)); }
+	};
 	// 改 Fast：单个子代理覆盖（null = 跟随所属助理）；只动 fast，不碰思考强度。保存中禁重复，失败回滚并给原因
 	const [fastPending, setFastPending] = useState(false);
 	const [fastErr, setFastErr] = useState("");
@@ -121,7 +182,12 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 		try {
 			const res = await api<{ subagent: Subagent }>(`/api/subagents/${id}`, { method: "PATCH", json: { fast: v } });
 			if (!fastWrites.current.isCurrent(gen)) return;
-			setD((x) => (x ? { ...x, subagent: { ...x.subagent, fast: res.subagent.fast ?? null, resolvedFast: res.subagent.resolvedFast } } : x));
+			setD((x) => {
+				if (!x) return x;
+				const next = { ...x, subagent: { ...x.subagent, fast: res.subagent.fast ?? null, resolvedFast: res.subagent.resolvedFast } };
+				setSubagentSnapshot(id, next);
+				return next;
+			});
 		} catch {
 			if (!fastWrites.current.isCurrent(gen)) return;
 			// 只回滚 fast 字段（不整份替换，避免覆盖新消息 / 新状态）
@@ -136,13 +202,18 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 	};
 	const send = async () => {
 		if (!text.trim() || sending) return;
+		const gen = detailGen.current;
+		const reqId = id;
 		setSending(true); setErr("");
 		try {
-			await api(`/api/subagents/${id}/messages`, { method: "POST", json: { text } });
-			setText(""); stick.current = true;
-			setD(await api<NonNullable<typeof d>>(`/api/subagents/${id}`));
-		} catch (e) { setErr(String(e)); }
-		finally { setSending(false); }
+			await api(`/api/subagents/${reqId}/messages`, { method: "POST", json: { text } });
+			setSubagentDraft(reqId, "");
+			if (gen !== detailGen.current || idRef.current !== reqId) return;
+			setTextState(""); stick.current = true;
+			const next = await api<NonNullable<typeof d>>(`/api/subagents/${reqId}`);
+			if (gen === detailGen.current && idRef.current === reqId) applyDetail(next);
+		} catch (e) { if (gen === detailGen.current && idRef.current === reqId) setErr(String(e)); }
+		finally { if (gen === detailGen.current && idRef.current === reqId) setSending(false); }
 	};
 	// 左上角闪电：按子代理实际模型的协议能力；跟随态显示所属助理的值，点一下变成独立覆盖
 	const subModel = d ? dm.models.find((m) => m.provider === d.subagent.model_provider && m.id === d.subagent.model_id) : undefined;
@@ -172,7 +243,7 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 			<header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-3">
 				<button className="pa-chip" onClick={onClose} aria-label="返回主会话" title="返回主会话"><ArrowLeft className="pa-ic" /><span className="max-sm:hidden">主会话</span></button>
 				<Avatar agentId={avatar.id} text={avatar.avatar} color={avatar.color} size={32} />
-				<div className="min-w-0 flex-1"><b className="block truncate text-sm" title={d?.subagent.task}>任务：{d ? taskTitle(d.subagent.task) : "加载中…"}</b><div className="truncate text-xs">{d && <State r={d.subagent} />}<span className="ml-2 text-mut2">{d?.subagent.model_id}</span></div></div>
+				<div className="min-w-0 flex-1"><b className="block truncate text-sm" title={d?.subagent.task}>任务：{d ? taskTitle(d.subagent.task) : "加载中…"}</b><div className="truncate text-xs">{d && <State r={d.subagent} visible={visible} />}<span className="ml-2 text-mut2">{d?.subagent.model_id}</span></div></div>
 				{/* 同一主会话（同 agent + 父对话）的其他子代理：直接在这里切换，不用先返回主会话。复用主会话现成的列表/查询/弹层。 */}
 				{d && <SubagentTasks agentId={d.subagent.agent_id} conversation={d.subagent.conversation_id} room={room} current={id} testid="subagent-switch" overviewTestid="task-overview-switch" />}
 				{d && !stoppable && ["failed", "timeout", "lost", "stopped"].includes(d.subagent.status) && d.subagent.canResume && <button className="pa-chip" onClick={() => void action("resume")} title={d.subagent.needsVerify ? `先核验这些工具的实际结果再继续：${verifyNames(d.subagent)}` : d.subagent.resumeReason ?? "用原任务从断点继续"} data-testid="subagent-resume">继续</button>}
@@ -180,7 +251,7 @@ export function SubagentChat({ id, visible, room }: { id: string; visible: boole
 				<WorkspaceButton />
 			</header>
 			{d?.subagent.task ? <div className="shrink-0 border-b border-line px-4 py-2"><TaskInstructions text={d.subagent.task} label="查看任务说明（完整指令）" /></div> : null}
-			<div ref={scroller} className="pa-scroll" onScroll={(e) => handleScroll(e.currentTarget)}>
+			<div ref={scroller} className="pa-scroll" onScroll={(e) => { const el = e.currentTarget; handleScroll(el); setSubagentScroll(id, { scrollTop: el.scrollTop, stick: stick.current }); }}>
 				<div className="pa-thread-body">
 					{rows.map((r) => r.kind === "day" ? <div key={r.id} className="pa-day">{r.label}</div> : r.kind === "user" ? <UserMsg key={r.m.id} m={r.m} /> : r.kind === "system" ? <SystemMsg key={r.m.id} m={r.m} canContinue={false} /> : <BotTurn key={r.id} row={r} agent={avatar} live={running && r === last} />)}
 					{running && last?.kind !== "bot" && <BotTurn row={null} agent={avatar} live />}

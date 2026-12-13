@@ -31,7 +31,9 @@ export const useRemotePeers = create<State>((set, get) => ({
 		if (!localMode()) { set({ available: false }); return; }
 		const request = ++listRequest;
 		try {
-			const { peers } = await localApi<{ peers: RemotePeer[] }>("/api/remote-peers");
+			const data = await localApi<{ peers?: RemotePeer[] }>("/api/remote-peers");
+			if (!Array.isArray(data?.peers)) throw new Error("invalid remote-peers payload");
+			const { peers } = data;
 			if (request !== listRequest) return;
 			set({ peers, available: true });
 			let desired = get().activePeerId;
@@ -44,7 +46,7 @@ export const useRemotePeers = create<State>((set, get) => ({
 			remember(desired);
 		} catch {
 			// 老版本服务不支持这个接口时不暴露入口；已在控制远端时仍保留返回本机的路径。
-			if (request === listRequest && !get().activePeerId) set({ available: false });
+			if (request === listRequest && !get().activePeerId) set({ available: false, peers: Array.isArray(get().peers) ? get().peers : [] });
 		}
 	},
 	switchToPeer(id) {

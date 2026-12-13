@@ -242,20 +242,32 @@ export interface JumpState {
  */
 export type JumpOutcome = "ok" | "notfound" | "error" | "cancelled";
 
-export function useMessageJump(scroller: RefObject<HTMLElement | null>, locate: (mid: string) => Promise<LocateResult>, onWindow: (r: LocateResult) => void, scope: string, stick: RefObject<boolean>) {
+export function useMessageJump(
+	scroller: RefObject<HTMLElement | null>,
+	locate: (mid: string) => Promise<LocateResult>,
+	onWindow: (r: LocateResult) => void,
+	scope: string,
+	stick: RefObject<boolean>,
+	ensureVisible?: (mid: string, located?: Message) => boolean | void,
+) {
 	const [jumpState, setJumpState] = useState<JumpState | null>(null);
 	const generation = useRef(0);
 	const readingHistory = useRef(false);
-	const handlers = useRef({ locate, onWindow });
-	handlers.current = { locate, onWindow };
+	const handlers = useRef({ locate, onWindow, ensureVisible });
+	handlers.current = { locate, onWindow, ensureVisible };
 	useLayoutEffect(() => {
 		readingHistory.current = false;
 		setJumpState(null);
 		return () => { generation.current++; };
 	}, [scope]);
+	const nextFrames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 	const run = useCallback(async (mid: string, search = false): Promise<JumpOutcome> => {
 		const gen = ++generation.current;
 		setJumpState(null);
+		if (handlers.current.ensureVisible?.(mid)) {
+			await nextFrames();
+			if (gen !== generation.current) return "cancelled";
+		}
 		if (!search && flash(scroller.current, mid)) return "ok";
 		if (!search) setJumpState({ mid, s: "loading" });
 		const r = await handlers.current.locate(mid);
@@ -267,8 +279,13 @@ export function useMessageJump(scroller: RefObject<HTMLElement | null>, locate: 
 		}
 		if (search) readingHistory.current = true;
 		stick.current = false;
+		const unfiltered = !!handlers.current.ensureVisible?.(mid, r.message);
+		if (unfiltered) {
+			await nextFrames();
+			if (gen !== generation.current) return "cancelled";
+		}
 		if (!findMid(scroller.current, mid)) handlers.current.onWindow(r);
-		await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+		await nextFrames();
 		if (gen !== generation.current) return "cancelled";
 		const ok = flash(scroller.current, mid);
 		if (!search) setJumpState(ok ? null : { mid, s: "notfound" });

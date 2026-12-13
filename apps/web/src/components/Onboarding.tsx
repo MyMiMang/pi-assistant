@@ -20,8 +20,11 @@ export default function Onboarding() {
 	const { providers, reload } = useProviders();
 	const custom = useCustomProviders();
 	const [customMode, setCustomMode] = useState(false);
-	/** 「给助理安装电脑」：默认推荐开启，由用户选；点“开始设置”时才保存（开启才开始下载） */
+	const [customSavedName, setCustomSavedName] = useState<string | null>(null);
+	const [modelSavedHint, setModelSavedHint] = useState(false);
+	/** 「给助理安装电脑」：默认推荐开启，由用户选；点“开始设置”时才保存，退回取消则真正发送 enabled:false 撤回 */
 	const [desk, setDesk] = useState(true);
+	const [deskApplied, setDeskApplied] = useState<boolean | null>(null);
 	const finish = async (agentId: string) => {
 		await api("/api/settings", { method: "PUT", json: { onboarded: true } });
 		const st = useStore.getState();
@@ -29,8 +32,22 @@ export default function Onboarding() {
 		await st.selectAgent(agentId);
 		await st.loadSystem();
 	};
-	/** 默认模型这步完成：选了模型会自动进入下一步；已有默认模型时也可以直接点「下一步」 */
+	/** Step 3 选默认模型保存：先写进度标志但停留在 Step 3，方便按需点「测试连接」后再点「下一步」。 */
+	const onDefaultModelSaved = () => {
+		setModelSavedHint(true);
+		void api("/api/settings", { method: "PUT", json: { onboarded: true } }).catch(() => {});
+	};
 	const toCreate = () => void api("/api/settings", { method: "PUT", json: { onboarded: true } }).then(() => setStep(4));
+	const startSetup = () => {
+		if (desk && deskApplied !== true) {
+			void api("/api/desktop", { method: "PUT", json: { enabled: true } }).catch(() => {});
+			setDeskApplied(true);
+		} else if (!desk && deskApplied === true) {
+			void api("/api/desktop", { method: "PUT", json: { enabled: false } }).catch(() => {});
+			setDeskApplied(false);
+		}
+		setStep(1);
+	};
 	const current = provider ? (providers.find((p) => p.id === provider.id) ?? provider) : null;
 	const steps = ["欢迎", "选择模型服务", "登录", "默认模型", "创建助理"];
 	return (
@@ -65,20 +82,34 @@ export default function Onboarding() {
 						<div className="space-y-3">
 							<h2 className="text-lg font-semibold">选择模型服务</h2>
 							<p className="text-sm text-zinc-500">支持 API Key，也支持用已有的订阅账号登录（如 ChatGPT、Claude、GitHub Copilot 等）。</p>
-							<Button variant="outline" onClick={() => (setProvider(null), setCustomMode(true), setStep(2))}>
+							<Button variant="outline" onClick={() => (setProvider(null), setCustomSavedName(null), setCustomMode(true), setStep(2))}>
 								<Plus size={15} /> 自定义服务（中转站 / 第三方 / 本地模型）
 							</Button>
-							<ProviderList providers={providers} selected={provider?.id} onPick={(p) => (setProvider(p), setCustomMode(!!p.custom), setStep(2))} />
+							<ProviderList providers={providers} selected={provider?.id} onPick={(p) => (setProvider(p), setCustomSavedName(null), setCustomMode(!!p.custom), setStep(2))} />
 						</div>
 					)}
 					{step === 2 && customMode && (
 						<div className="space-y-3">
 							<h2 className="text-lg font-semibold">添加自定义模型服务</h2>
 							<p className="text-sm text-zinc-500">中转站、第三方或本地模型。 <Help>填写接口地址和 Key，模型列表可以自动获取或批量粘贴。</Help></p>
-							<CustomChannelWizard
-								apis={custom.apis}
-								onSaved={(m) => (setProvider({ id: m.id, name: m.name, configured: true } as Provider), void reload(), void custom.reload())}
-							/>
+							{customSavedName && current?.configured ? (
+								<div className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 text-sm" data-testid="onboarding-custom-saved">
+									<div className="font-medium text-emerald-700 dark:text-emerald-300">已保存自定义服务「{current.name}」</div>
+									<p className="text-xs text-mut">你可以直接点右下角「下一步」选择默认模型，或重新添加一条渠道。</p>
+									<Button size="sm" variant="outline" onClick={() => setCustomSavedName(null)}>重新添加自定义服务</Button>
+								</div>
+							) : (
+								<CustomChannelWizard
+									apis={custom.apis}
+									onSaved={(m) => {
+										setProvider({ id: m.id, name: m.name, configured: true, custom: true, modelCount: m.models?.length ?? 0 });
+										setCustomSavedName(m.name);
+										void reload();
+										void custom.reload();
+										setStep(3);
+									}}
+								/>
+							)}
 						</div>
 					)}
 					{step === 2 && !customMode && current && (
@@ -91,7 +122,12 @@ export default function Onboarding() {
 						<div className="space-y-3">
 							<h2 className="text-lg font-semibold">选择默认模型</h2>
 							<p className="text-sm text-zinc-500">之后可以在「设置 → 模型」里随时更换，也可以给每个助理单独指定模型。</p>
-							<DefaultModelPicker providerId={current?.id} onSaved={toCreate} />
+							<DefaultModelPicker providerId={current?.id} onSaved={onDefaultModelSaved} />
+							{modelSavedHint && (
+								<p className="text-xs text-emerald-600 dark:text-emerald-400" role="status" data-testid="onboarding-model-saved">
+									已保存默认模型，可点「测试连接」验证，或点「下一步」继续创建助理。
+								</p>
+							)}
 						</div>
 					)}
 					{step === 4 && (
@@ -113,7 +149,7 @@ export default function Onboarding() {
 						<span />
 					)}
 					{step === 0 && (
-						<Button variant="primary" onClick={() => (desk && void api("/api/desktop", { method: "PUT", json: { enabled: true } }).catch(() => {}), setStep(1))}>
+						<Button variant="primary" onClick={startSetup}>
 							开始设置
 						</Button>
 					)}

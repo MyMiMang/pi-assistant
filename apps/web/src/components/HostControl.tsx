@@ -503,7 +503,7 @@ export function HostTierButton({ agentId, labelClass }: { agentId: string; label
 	const tier = tierFor(host.d, agentId);
 	return (
 		<div className="relative" ref={ref}>
-			<button className={cx("pa-chip sm", tier === "full" && "!border-red-500/50 !text-red-600")} onClick={() => setOpen(!open)} title={tier ? `操作你的电脑：${TIER_INFO[tier].label}（${TIER_INFO[tier].desc}）` : "操作你的电脑：未开启"} aria-label={`权限：${tier ? TIER_INFO[tier].label : "未开启"}`} aria-expanded={open} data-testid="host-tier-button" data-tier={tier ?? "off"}>
+			<button className={cx("pa-chip sm min-h-[36px] min-w-[36px] justify-center max-sm:px-2", tier === "full" && "!border-red-500/50 !text-red-600")} onClick={() => setOpen(!open)} title={tier ? `操作你的电脑：${TIER_INFO[tier].label}（${TIER_INFO[tier].desc}）` : "操作你的电脑：未开启"} aria-label={`权限：${tier ? TIER_INFO[tier].label : "未开启"}`} aria-expanded={open} data-testid="host-tier-button" data-tier={tier ?? "off"}>
 				<Hand className="pa-ic" />
 				<span className={labelClass}>权限·{tier ? TIER_INFO[tier].label : "未开启"}</span>
 			</button>

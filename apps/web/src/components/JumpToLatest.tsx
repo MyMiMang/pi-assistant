@@ -108,12 +108,55 @@ export function JumpToLatest({
 		if (messages) anchor.current = captureTailAnchor(messages);
 		else baseCount.current = count ?? 0;
 	}, [away, count, messages]);
+	const chaseRef = useRef<(() => void) | null>(null);
+	useEffect(() => () => { chaseRef.current?.(); }, [scopeKey]);
 	if (!away) return null;
 	const fresh = (messages ? countNewTailMessages(messages, anchor.current) : Math.max(0, (count ?? 0) - baseCount.current)) + Math.max(0, extraCount);
 	const go = () => {
 		if (onLatest) return onLatest();
 		const s = scroller.current;
-		s?.scrollTo({ top: s.scrollHeight, behavior: "smooth" });
+		if (!s) return;
+		chaseRef.current?.();
+		let stopped = false;
+		let lastHeight = s.scrollHeight;
+		let stableTicks = 0;
+		const deadline = Date.now() + 1800;
+		const stop = () => {
+			if (stopped) return;
+			stopped = true;
+			clearInterval(timer);
+			s.removeEventListener("wheel", stop);
+			s.removeEventListener("touchstart", stop);
+			s.removeEventListener("pointerdown", stop);
+			if (chaseRef.current === stop) chaseRef.current = null;
+		};
+		s.addEventListener("wheel", stop, { passive: true });
+		s.addEventListener("touchstart", stop, { passive: true });
+		s.addEventListener("pointerdown", stop, { passive: true });
+		s.scrollTo({ top: s.scrollHeight, behavior: "smooth" });
+		const timer = window.setInterval(() => {
+			const cur = scroller.current;
+			if (!cur || stopped) return stop();
+			const dist = cur.scrollHeight - cur.scrollTop - cur.clientHeight;
+			if (dist <= 2) {
+				setAway(false);
+				return stop();
+			}
+			// 离屏 content-visibility 消息展开或流式输出会边滚边拉高 scrollHeight，需续追到底。
+			if (cur.scrollHeight !== lastHeight) {
+				lastHeight = cur.scrollHeight;
+				stableTicks = 0;
+				cur.scrollTo({ top: cur.scrollHeight, behavior: "smooth" });
+				return;
+			}
+			stableTicks++;
+			if (stableTicks >= 3 || Date.now() >= deadline) {
+				cur.scrollTop = cur.scrollHeight;
+				setAway(false);
+				stop();
+			}
+		}, 120);
+		chaseRef.current = stop;
 	};
 	return (
 		<button type="button" className="pa-jump-latest" style={{ bottom }} onClick={go} title="回到最新消息" aria-label={fresh ? `回到最新消息，有 ${fresh} 条新消息` : "回到最新消息"} data-testid="jump-latest">
