@@ -145,12 +145,19 @@ export function JumpHint({ s, onRetry }: { s: "loading" | "notfound" | "error"; 
 /** 历史窗口（hasNewer）中发消息成功后的就地反馈状态管理（单聊 / 群聊共用）。 */
 export function useHistorySendFeedback(inHistoryWindow: boolean, scopeKey: string, returnLatest: () => Promise<boolean>) {
 	const [state, setState] = useState<null | "sent" | "loading" | "error">(null);
+	const scopeRef = useRef(scopeKey);
+	scopeRef.current = scopeKey;
+	useEffect(() => {
+		setState(null);
+	}, [scopeKey]);
 	useEffect(() => {
 		if (!inHistoryWindow) setState(null);
-	}, [inHistoryWindow, scopeKey]);
+	}, [inHistoryWindow]);
 	const viewLatest = useCallback(async () => {
+		const startedScope = scopeRef.current;
 		setState("loading");
 		const ok = await returnLatest();
+		if (scopeRef.current !== startedScope) return;
 		if (ok) setState(null);
 		else setState("error");
 	}, [returnLatest]);
@@ -350,6 +357,7 @@ export function useChatScrollStick(
 
 	useLayoutEffect(() => {
 		upGuard.current = false;
+		touchY.current = null;
 		const s = scroller.current;
 		if (!s) return;
 		lastTop.current = s.scrollTop;
@@ -414,7 +422,7 @@ export interface MessageInteraction {
  * 一个聊天区共用一个右键菜单 + 长按控制器（避免每条消息一个 hook）。
  * 返回：interactionOf(m) 给消息元素展开；menuEl 挂到聊天区里。
  */
-export function useReplyContext(onQuote: (m: Message) => void, onFork?: (m: Message) => void, canFork?: (m: Message) => boolean, onRecall?: (m: Message) => void) {
+export function useReplyContext(onQuote: (m: Message) => void, onFork?: (m: Message) => void, canFork?: (m: Message) => boolean, onRecall?: (m: Message) => void, scopeKey?: string) {
 	const [menu, setMenu] = useState<{ m: Message; x: number; y: number; sel: string } | null>(null);
 	const lp = useRef<{ timer?: number; start?: { x: number; y: number } }>({});
 	const cancel = () => {
@@ -422,6 +430,10 @@ export function useReplyContext(onQuote: (m: Message) => void, onFork?: (m: Mess
 		lp.current.start = undefined;
 	};
 	useEffect(() => () => cancel(), []);
+	useEffect(() => {
+		cancel();
+		setMenu(null);
+	}, [scopeKey]);
 	const close = useCallback(() => setMenu(null), []);
 	const interactionCache = useRef(new WeakMap<Message, MessageInteraction>());
 	const interactionOf = useCallback((m: Message): MessageInteraction => {

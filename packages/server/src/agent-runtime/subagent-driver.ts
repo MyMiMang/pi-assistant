@@ -11,11 +11,11 @@ import { db } from "../db.ts";
 import { updateMessage } from "../messages.ts";
 import { defaultThinking, models } from "../models.ts";
 import { resolveCliModel } from "../cli-services.ts";
-import { abortSession, type AgentSession, applyModelSettings, disposeSession, lastAssistantText, promptSession, sessionFileOf, branchMessagesOf, subscribeSession, INTERJECTION_PREFIX } from "../pi-adapter/index.ts";
+import { abortSession, type AgentSession, applyModelSettings, disposeSession, lastAssistantText, promptSession, sessionFileOf, branchMessagesOf, subscribeSession, sessionStopSignal, whenSessionReady, checkUndelivered, INTERJECTION_PREFIX } from "../pi-adapter/index.ts";
 import { attachFastMode } from "../pi-adapter/fast-mode.ts";
 import { getAgent, setAgentStatus } from "./rows.ts";
 import { bindSession } from "./bind-session.ts";
-import { runtime } from "./agent-runtime.ts";
+import { runtime, settleAgent } from "./agent-runtime.ts";
 
 export const subagentDriver: Parameters<typeof setSubagentDriver>[0] = {
 	async run(r, connect, input) {
@@ -151,16 +151,34 @@ export const subagentDriver: Parameters<typeof setSubagentDriver>[0] = {
 		const artifacts = files.flatMap((m) => (JSON.parse(m.meta).attachments ?? [])).map((f: { name: string; workspacePath?: string }) => `${f.name}：${f.workspacePath ?? "工作区内"}`).join("\n");
 		// 只发短标题 + 结果摘要：完整任务说明与最新结果可用 subagent_list 按 id 查（摘要截断时会明确给出查询入口），不重复整段 task（省 token）。
 		const text = subagentNotifyText(r, event, artifacts);
-		await new Promise<void>((resolve, reject) => {
-			const unsub = subscribeSession(session, (e) => {
-				if (e.type === "user_start" && e.text.includes(marker)) {
-					if (r.parent_message_id) parent.continueSource(r.parent_message_id);
-					unsub(); resolve();
-				}
-				else if (e.type === "settled") { unsub(); reject(new Error("事件送达前主会话已停止")); }
-			});
-			setAgentStatus(r.agent_id, "running");
-			void promptSession(session, text).catch((e) => { unsub(); reject(e); });
-		});
+		try {
+			await whenSessionReady(session, () => new Promise<void>((resolve, reject) => {
+				const signal = sessionStopSignal(session);
+				let done = false;
+				const finish = (error?: unknown) => {
+					if (done) return;
+					done = true;
+					unsub();
+					signal.removeEventListener("abort", stopped);
+					if (error) reject(error);
+					else resolve();
+				};
+				const stopped = () => finish(new Error("事件送达前主会话已停止"));
+				const unsub = subscribeSession(session, e => {
+					if (e.type === "user_start" && e.text.includes(marker)) {
+						if (r.parent_message_id) parent.continueSource(r.parent_message_id);
+						finish();
+					} else if (e.type === "settled") stopped();
+				});
+				signal.addEventListener("abort", stopped, { once: true });
+				setAgentStatus(r.agent_id, "running");
+				void promptSession(session, text).then(() => {
+					if (!done) checkUndelivered(session, stopped);
+				}, e => finish(e || new Error("帮手事件未送达")));
+			}));
+		} catch (error) {
+			settleAgent(r.agent_id);
+			throw error; // 外层保留未送达状态并释放唤醒占位，后续可重试。
+		}
 	},
 };

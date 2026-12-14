@@ -36,7 +36,7 @@ export interface ProactiveHost {
 		evidence?: string;
 		ruleAssessments?: { ruleId: string; matched: boolean; reason: string }[];
 	}): Promise<{ status: "started" | "steered" | "queued" | "inbox" | "held" | "rejected" | "cancelled"; reason?: string }>;
-	schedule(i: { dueAt: number; note: string }): { id: string; dueAt: number };
+	schedule(i: { dueAt: number; note: string }): { id: string; dueAt: number; deferredUntil?: number; quiet?: { start: string; end: string } };
 	list(): { id: string; dueAt: number; note: string }[];
 	cancel(id: string): boolean;
 	/** 解析时间：ISO / "17:00" / "+2h" / "明天 9:00" 等 → 时间戳；不合法抛错 */
@@ -51,8 +51,8 @@ export function proactiveExtension(host: ProactiveHost) {
 			name: "followup_schedule",
 			label: "约定稍后跟进",
 			description:
-				"约定稍后回来跟进一件事（例如你说了“我下午 5 点再帮你看看”）。到点时系统会在后台唤醒你，带上这条备注（在群里约的，到点会在群里叫醒你，直接在群里发言）。核实原对话：需求明确且仍在原授权内就实际推进并交付，不只发提醒；需求不清或新增有后果的范围先问，用户停止/权限/预算限制仍有效。不需要用户批准，但要在回复里告诉用户你约了什么时间。不要用它代替定时任务（重复执行的用 routine_create）。",
-			promptSnippet: "followup_schedule: 约定稍后跟进（说了“我晚点再看”就要真的约上）",
+				"约定稍后回来跟进一件事（例如你说了“我下午 5 点再帮你看看”）。主动性关闭时无法预约；单聊跟进遇免打扰会顺延，必须按返回的实际时间告知用户，不要承诺准点。群里的跟进到点在群里叫醒。进行中的任务请本轮继续、派帮手或用 task_wait 持久等待（不受免打扰限制）。核实原对话：需求明确且仍在原授权内就实际推进并交付，不只发提醒；需求不清或新增有后果的范围先问，用户停止/权限/预算限制仍有效。不需要用户批准，但要在回复里告诉用户你约了什么时间。不要用它代替定时任务（重复执行的用 routine_create）。",
+			promptSnippet: "followup_schedule: 约定稍后跟进（受主动性和免打扰限制，以实际返回为准）",
 			parameters: Type.Object({
 				when: Type.String({ description: "什么时候：ISO 时间，或 \"17:00\"（今天，已过则明天）、\"+90m\"、\"+2h\"、\"+1d\"、\"明天 9:00\"；用户时区 Asia/Shanghai；5 分钟到 30 天之内" }),
 				note: Type.String({ description: "到点时要做什么、为什么（到点时你看不到当前对话，写清楚上下文）" }),
@@ -61,6 +61,10 @@ export function proactiveExtension(host: ProactiveHost) {
 			async execute(_id, p) {
 				try {
 					const r = host.schedule({ dueAt: host.parseWhen(p.when), note: p.note });
+					if (r.deferredUntil != null) {
+						const period = r.quiet ? `（${r.quiet.start}–${r.quiet.end}）` : "";
+						return text(`已登记跟进（${r.id}）。${host.fmt(r.dueAt)} 在免打扰时段${period}，将顺延到 ${host.fmt(r.deferredUntil)} 才能触发，不会准点唤醒。请告知用户实际时间，不要承诺提前自动继续。进行中的任务请本轮继续、派帮手（spawn_subagent）或用 task_wait 持久等待（不受免打扰限制）。`);
+					}
 					return text(`已约定 ${host.fmt(r.dueAt)} 跟进（${r.id}）。`);
 				} catch (e) {
 					return text(`没能约上：${e instanceof Error ? e.message : String(e)}`);

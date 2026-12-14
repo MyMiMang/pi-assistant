@@ -4,7 +4,7 @@ import { estimateContextTokens } from "./budget-meter.ts";
 /** 编程工具拥有上下文；Pi 只在明确溢出时整理一次，并继续已有输入。 */
 import { calculateContextTokens, convertToLlm, type AgentSession, type ExtensionFactory, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { channelCapabilities } from "./channel-capabilities.ts";
-import { compactSession, CompactionCardError, explicitContextOverflow } from "./compaction-fallback.ts";
+import { compactSession, pendingCompaction, CompactionCardError, explicitContextOverflow } from "./compaction-fallback.ts";
 import { subscribeSession, type AgentEvent } from "./session-events.ts";
 
 type ContextModel = { provider: string; id: string; api?: string; contextWindow?: number };
@@ -19,7 +19,8 @@ export const contextOwnershipExtension = (settingsManager: SettingsManager): Ext
 
 import { admitTurn, turnOverBudget, type AdmissionInput } from "./preflight-admission.ts";
 
-type Run = { cancelled: boolean; recovering?: boolean; settled?: Extract<AgentEvent, { type: "settled" }> };
+type WaitingInput = { text?: string; resume: () => void; reject: (e: Error) => void; recall?: () => void };
+type Run = { started?: boolean; waiting?: Set<WaitingInput>; cancelled: boolean; recovering?: boolean; settled?: Extract<AgentEvent, { type: "settled" }> };
 const runs = new WeakMap<AgentSession, Run>();
 /** 包括 SDK 尚未进入 isStreaming 的异步 preflight / 准入 / 恢复窗口。 */
 export function hasActiveContextRun(s: AgentSession): boolean { return runs.has(s); }
@@ -41,9 +42,84 @@ export function subscribeContextSession(s: AgentSession, fn: (event: AgentEvent)
 	});
 	return () => { off(); callbacks.delete(fn); };
 }
-export function cancelContextRecovery(s: AgentSession) {
+// SDK 在异步预检、整理恢复和 settled 回调之间可能既不 streaming 也未释放本轮。
+// 这些窗口直接入 SDK 队列会无人消费。等公开消息开始事件或本轮真正释放，再同步重判。
+const lifetimes = new WeakMap<AgentSession, AbortController>();
+const stopped = () => new DOMException("会话已停止", "AbortError");
+export function sessionStopSignal(s: AgentSession) {
+	let controller = lifetimes.get(s);
+	if (!controller) lifetimes.set(s, controller = new AbortController());
+	return controller.signal;
+}
+function releaseInputs(run: Run, error?: Error) {
+	const waiting = run.waiting;
+	run.waiting = undefined;
+	for (const input of waiting ?? []) {
+		if (error) input.reject(error);
+		else input.resume();
+	}
+}
+
+export function whenSessionReady<T>(s: AgentSession, send: () => Promise<T>, steer?: { text: string; recalled: T }): Promise<T> {
 	const run = runs.get(s);
-	if (run) run.cancelled = true;
+	if (run?.cancelled || lifetimes.get(s)?.signal.aborted) return Promise.reject(stopped());
+	if (run && (!run.started || !s.isStreaming)) {
+		const waiting = run.waiting ??= new Set();
+		return new Promise<T>((resolve, reject) => {
+			const input: WaitingInput = {
+				text: steer?.text, reject,
+				resume: () => resolve(whenSessionReady(s, send, steer)),
+				recall: steer && (() => { waiting.delete(input); resolve(steer.recalled); }),
+			};
+			waiting.add(input);
+		});
+	}
+	const pending = !run && pendingCompaction(s);
+	if (pending) {
+		// SDK 可能仍在等待上一轮退出，还没有建立可取消的整理控制器。
+		const signal = sessionStopSignal(s);
+		return new Promise<void>((resolve, reject) => {
+			const cancel = () => reject(signal.reason);
+			signal.addEventListener("abort", cancel, { once: true });
+			void pending.then(() => resolve(), reject).finally(() => signal.removeEventListener("abort", cancel));
+		}).then(() => { signal.throwIfAborted(); return whenSessionReady(s, send, steer); });
+	}
+	return send();
+}
+
+/** 尚未交给 SDK 的用户输入也必须能精确撤回；通知不占用户的 FIFO 序号。 */
+export function recallWaitingInput(s: AgentSession, text: string, position?: { index: number; count: number }) {
+	const users = [...runs.get(s)?.waiting ?? []].filter(input => input.recall);
+	if (!users.length) return undefined;
+	const input = position ? users.length === position.count && users[position.index] : users.find(x => x.text === text);
+	if (!input || input.text !== text) return false;
+	input.recall!();
+	return true;
+}
+
+export function cancelContextRecovery(s: AgentSession, dispose = false) {
+	const run = runs.get(s);
+	if (run) {
+		run.cancelled = true;
+		releaseInputs(run, stopped());
+	}
+	if (dispose) sessionStopSignal(s);
+	const lifetime = lifetimes.get(s);
+	if (!lifetime || lifetime.signal.aborted) return;
+	if (!dispose) lifetimes.delete(s);
+	lifetime.abort(stopped());
+}
+
+/** 忙时使用 SDK 公开队列，空闲才新开轮。准入未通过不能把空返回当成投递成功。 */
+export async function sendContextMessage(s: AgentSession, customType: string, text: string, deliverAs: "followUp" | "steer") {
+	const message = { customType, content: text, display: false };
+	if (s.isStreaming) return s.sendCustomMessage(message, { triggerTurn: true, deliverAs });
+	let submitted = false;
+	await runWithContextRecovery(s, () => {
+		submitted = true;
+		return s.sendCustomMessage(message, { triggerTurn: true });
+	}, { text, customType });
+	if (!submitted) throw new Error("会话未通过发送前检查，消息未送达");
 }
 
 /** 当前模型最后一次有效工具回报；没有回报就未知，绝不估算 Pi 历史或借用别的模型。 */
@@ -75,6 +151,11 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		s.sessionManager.appendContextEdit(entryId, null);
 	};
 	const offEntry = subscribeSession(s, event => {
+		if (event.type === "settled") run.started = false;
+		if (!run.started && s.isStreaming && (event.type === "user_start" || event.type === "custom_start" || event.type === "assistant_start")) {
+			run.started = true;
+			if (run.waiting) releaseInputs(run);
+		}
 		if (event.type === "entry_id" && event.role === "assistant") lastAssistantEntry = event.entryId;
 		// SDK 自行接管 overflow 时也使用同一状态契约，不等 submit 返回后再标记。
 		if (event.type === "compaction_start" && event.reason === "overflow" && lastAssistantEntry) {
@@ -129,6 +210,10 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		if (admitted ? run.settled : !rejection || run.cancelled) {
 			const aborted = run.cancelled || !!run.settled?.aborted;
 			emit(s, { type: "settled", aborted, ...(rejection && !aborted ? { error: rejection } : {}) });
+		}
+		if (run.waiting) {
+			const failed = !admitted || rejection || run.cancelled || run.settled?.aborted;
+			releaseInputs(run, failed ? new Error(rejection || "上一轮未启动或已停止，消息未送达") : undefined);
 		}
 	}
 }

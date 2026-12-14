@@ -1,6 +1,6 @@
 /** 群聊输入框：@ 成员选择（桌面弹出层 / 手机底部面板）、附件上传、引用条、语音输入与 FIFO 串行发送 */
 import { ArrowUp, AtSign, Square, Users } from "lucide-react";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, uploadRoom } from "../api";
 import { COMPOSER_LABEL, isImeComposing, useComposerKeys, useQueuedComposerSend } from "../composer";
 import { setComposerDraft, useComposerDrafts } from "../composerDrafts";
@@ -10,7 +10,7 @@ import { useStore } from "../store";
 import type { Message, Room, RoomMember } from "../types";
 import { AttachButton, AttachTray, pasteFiles, useAttachUploader } from "./Attachments";
 import { HistorySendNotice, ReplyBar } from "./MessageReply";
-import { Avatar, Help, cx } from "./ui";
+import { Avatar, Help, cx, useEscLayer } from "./ui";
 import { VoiceInput } from "./VoiceInput";
 
 const ALL = { agentId: "__all", name: "所有人" } as const;
@@ -62,7 +62,20 @@ export function RoomComposer({
 	const [hi, setHi] = useState(0);
 	const [sheet, setSheet] = useState(false);
 	const [err, setErr] = useState("");
-	const narrow = typeof window !== "undefined" && window.innerWidth < 640;
+	const replyKeyRef = useRef(replyKey);
+	replyKeyRef.current = replyKey;
+	useEffect(() => {
+		setPicked([]);
+		setQ(null);
+		setHi(0);
+		setSheet(false);
+		setErr("");
+	}, [room.id, replyKey]);
+	useEscLayer(!!(sheet && q), () => {
+		setSheet(false);
+		setQ(null);
+	});
+	const isNarrow = () => typeof window !== "undefined" && window.innerWidth < 640;
 	const members = room.members.filter((m) => !m.left && !m.deleted);
 	// 引用 + @ 的目标标签（展示用；最终由后端裁定）
 	const liveMentionIds = liveMentions(picked, text, (id) => members.find((m) => m.agentId === id)?.name);
@@ -83,13 +96,16 @@ export function RoomComposer({
 		const s = (q?.query ?? "").toLowerCase();
 		return list.filter((o) => !s || o.name.toLowerCase().includes(s));
 	}, [members, q]);
+	useEffect(() => {
+		setHi((cur) => (cur >= options.length ? 0 : cur));
+	}, [options.length]);
 	const detect = (value: string, caret: number) => {
 		const before = value.slice(0, caret);
 		const m = before.match(/(^|[^A-Za-z0-9_])[@＠]([^\s@＠]{0,20})$/);
 		if (m) {
 			setQ({ at: caret - m[2].length - 1, query: m[2] });
 			setHi(0);
-			if (narrow || isTouch) setSheet(true);
+			if (isNarrow() || isTouch) setSheet(true);
 		} else {
 			setQ(null);
 			setSheet(false);
@@ -148,7 +164,12 @@ export function RoomComposer({
 			if (q && !sheet && options.length) {
 				if (e.key === "ArrowDown") return (e.preventDefault(), setHi((hi + 1) % options.length), true);
 				if (e.key === "ArrowUp") return (e.preventDefault(), setHi((hi - 1 + options.length) % options.length), true);
-				if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !isImeComposing(e)) return (e.preventDefault(), choose(options[hi]), true);
+				if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !isImeComposing(e)) {
+					e.preventDefault();
+					const chosen = options[hi];
+					if (chosen) choose(chosen);
+					return true;
+				}
 			}
 			if (e.key === "Escape" && q) return (setQ(null), setSheet(false), true);
 			if (e.key === "Escape" && quote) return (e.preventDefault(), clearReplyDraft(replyKey), true);
@@ -205,14 +226,17 @@ export function RoomComposer({
 				)}
 				{historySend && <HistorySendNotice state={historySend} onViewLatest={onViewLatest} onDismiss={onDismissHistorySend} />}
 				<AttachTray files={files} pending={pending} uploading={uploading} error={upErr} onRemove={(id) => setFiles((x) => x.filter((y) => y.fileId !== id))} onRemovePending={removePending} />
-				{err && <div className="pb-2 text-xs text-red-600 dark:text-red-400">{err}</div>}
+				{err && <div className="pb-2 text-xs text-red-600 dark:text-red-400" role="alert" data-testid="room-send-error">{err}</div>}
 				<textarea
 					ref={ta}
 					rows={1}
 					value={text}
 					data-testid="room-input"
 					onChange={(e) => (setText(e.target.value), detect(e.target.value, e.target.selectionStart ?? e.target.value.length))}
-					onPaste={(e) => void pasteFiles(e, (fs) => void addFiles(fs), setUpErr)}
+					onPaste={(e) => {
+						const pasteKey = replyKeyRef.current;
+						void pasteFiles(e, (fs) => { if (replyKeyRef.current === pasteKey) void addFiles(fs); }, { onError: (msg) => { if (replyKeyRef.current === pasteKey) setUpErr(msg); }, shouldAccept: () => replyKeyRef.current === pasteKey });
+					}}
 					{...keys.handlers}
 					onBlur={() => !sheet && setTimeout(() => setQ(null), 120)}
 					placeholder={running ? "可以随时插话，说「停」全群停下" : `发到群里… 输入 @ 指定助理`}
@@ -232,7 +256,7 @@ export function RoomComposer({
 								setHi(0);
 								// 按钮打开时没有输入 @：选中后补上
 								setText(text.slice(0, at) + "@" + text.slice(at));
-								if (narrow || isTouch) setSheet(true);
+								if (isNarrow() || isTouch) setSheet(true);
 								requestAnimationFrame(() => (el?.focus(), el?.setSelectionRange(at + 1, at + 1)));
 							}}
 						>

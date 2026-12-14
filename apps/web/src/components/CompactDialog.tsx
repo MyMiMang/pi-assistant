@@ -18,12 +18,14 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 	const [text, setText] = useState("");
 	const [operation, setOperation] = useState<{ id: string; conversationId: string } | null>(null);
 	const active = useRef<typeof operation>(null);
-	const busy = operation !== null;
+	const convRef = useRef(conversationId);
+	convRef.current = conversationId;
+	const busy = operation !== null && operation.conversationId === conversationId;
 	const reads = useRef<AbortController | null>(null);
 	const [lookup, setLookup] = useState<{ id: string; progress?: Message | null; error?: string } | null>(null);
 	const currentLookup = operation && lookup?.id === operation.id ? lookup : null;
 	useEffect(() => {
-		if (!operation) return;
+		if (!open || !operation) return;
 		const controller = new AbortController();
 		reads.current = controller;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -42,19 +44,35 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 		};
 		void read();
 		return () => { controller.abort(); clearTimeout(timer); };
-	}, [operation]);
+	}, [open, operation]);
 	const [err, setErr] = useState("");
 	const [cancelling, setCancelling] = useState(false);
 	const [done, setDone] = useState<(() => void) | null>(null);
-	const show = (onDone?: () => void) => {
+	useEffect(() => {
+		reads.current?.abort();
+		reads.current = null;
+		setOpen(false);
 		setText("");
 		setErr("");
 		setLookup(null);
+		setDone(null);
+		setCancelling(false);
+		if (active.current && active.current.conversationId !== conversationId) {
+			active.current = null;
+			setOperation(null);
+		}
+	}, [conversationId]);
+	const show = (onDone?: () => void) => {
+		if (!active.current || active.current.conversationId !== conversationId) {
+			setText("");
+			setLookup(null);
+		}
+		setErr("");
 		setDone(() => onDone ?? null);
 		setOpen(true);
 	};
 	const close = () => {
-		if (!busy) setOpen(false);
+		setOpen(false);
 	};
 	const cancel = async () => {
 		if (!busy) return close();
@@ -67,30 +85,39 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 				reads.current?.abort();
 				setLookup(null);
 			}
+		} catch (e) {
+			if (convRef.current === current.conversationId) setErr(`取消失败：${e instanceof Error ? e.message : String(e)}`);
+		} finally {
+			setCancelling(false);
 		}
-		catch (e) { setErr(`取消失败：${e instanceof Error ? e.message : String(e)}`); }
-		finally { setCancelling(false); }
 	};
 	const submit = async (instructions: string) => {
 		if (!conversationId || active.current) return;
-		const current = { conversationId, id: newClientId() };
+		const targetConvId = conversationId;
+		const current = { conversationId: targetConvId, id: newClientId() };
 		active.current = current;
 		setOperation(current);
 		setErr("");
 		try {
-			await api(`/api/conversations/${conversationId}/compact`, { method: "POST", json: { operationId: current.id, ...(instructions ? { instructions } : {}) } });
-			setOpen(false);
-			done?.();
+			await api(`/api/conversations/${targetConvId}/compact`, { method: "POST", json: { operationId: current.id, ...(instructions ? { instructions } : {}) } });
+			if (active.current === current && convRef.current === targetConvId) {
+				setOpen(false);
+				done?.();
+			}
 		} catch (e) {
-			setErr(`整理失败：${e instanceof Error ? e.message : String(e)}`);
+			if (active.current === current && convRef.current === targetConvId) {
+				setErr(`整理失败：${e instanceof Error ? e.message : String(e)}`);
+			}
 		} finally {
-			reads.current?.abort();
-			active.current = null;
-			setOperation(null);
+			if (active.current === current) {
+				reads.current?.abort();
+				active.current = null;
+				setOperation(null);
+			}
 		}
 	};
 	const openModels = () => {
-		if (!busy) setOpen(false);
+		setOpen(false);
 		useStore.getState().set({ settings: "models" });
 	};
 	const focus = text.trim();
@@ -108,6 +135,7 @@ export function useCompactDialog(conversationId: string | null): readonly [React
 					autoFocus
 					data-testid="compact-instructions"
 				/>
+				{busy && <p className="text-xs text-mut" data-testid="compact-bg-hint">可关闭弹窗，整理会在对话中继续。</p>}
 				{currentLookup?.progress && <CompactionProgress m={currentLookup.progress} showCancel={false} onSwitchModel={openModels} />}
 				{currentLookup?.error && <p role="status" className="text-sm text-red-500 [overflow-wrap:anywhere]">{currentLookup.error}</p>}
 				{err && (

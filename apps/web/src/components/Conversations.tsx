@@ -25,6 +25,12 @@ export function ConversationMenu({ agentId }: { agentId: string }) {
 	const running = useStore((s) => s.agents.find((a) => a.id === agentId)?.status === "running");
 	const [compactNode, openCompact] = useCompactDialog(conv?.current ?? null);
 	useEffect(() => {
+		setOpen(false);
+		setErr("");
+		setRenaming(null);
+		setRenameErr("");
+	}, [agentId]);
+	useEffect(() => {
 		if (!open) return;
 		const r = btn.current!.getBoundingClientRect();
 		setPos({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });

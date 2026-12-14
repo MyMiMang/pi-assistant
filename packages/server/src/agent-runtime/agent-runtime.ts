@@ -27,7 +27,7 @@ import { forgetRoomConversation, insertMessage, updateMessage } from "../message
 import { cliServiceFor } from "../cli-services.ts";
 import { defaultModelSetting, models } from "../models.ts";
 import { composeQuotedInput } from "../replies.ts";
-import { trimOversizedSessionFile, abortSession, clearQueued, type AgentSession, type SkillInvocationInput, compactSession, triggerHidden, applyModelSettings, disposeSession, injectContext, isSessionBusy, lastAssistantText, modelErrorMessage, promptSession, skillCommand, sessionFileOf, sessionStats, subscribeSession } from "../pi-adapter/index.ts";
+import { trimOversizedSessionFile, abortSession, clearQueued, type AgentSession, type SkillInvocationInput, compactSession, triggerHidden, whenSessionReady, checkUndelivered, stopPendingInputs, applyModelSettings, disposeSession, injectContext, isSessionBusy, lastAssistantText, modelErrorMessage, promptSession, skillCommand, sessionFileOf, sessionStats, subscribeSession } from "../pi-adapter/index.ts";
 import { attachFastMode } from "../pi-adapter/fast-mode.ts";
 import { requests } from "../requests.ts";
 import { computerFor, desktopStatus } from "../desktop.ts";
@@ -90,6 +90,24 @@ export class AgentRuntime extends AgentModelSelection {
 		}
 	}
 
+	/** 等前一轮的准入/结算结束后才登记回执，避免旧轮清理新回执。只有 custom_start 算送达。 */
+	private sendHidden(s: AgentSession, text: string, source: string | undefined, send: () => Promise<void>, earlyAck: boolean) {
+		return whenSessionReady(s, async () => {
+			const ack = this.inputs.expect(text, source);
+			if (!ack) return false;
+			setAgentStatus(this.id, "running");
+			const missed = () => this.inputs.ack(text, false, ack);
+			const submission = send().then(() => checkUndelivered(s, missed), error => {
+				missed();
+				throw error;
+			});
+			// 回执唤醒只等真正进入上下文，不等待后续可能很长的模型执行。
+			if (earlyAck) void submission.catch(() => settleAgent(this.id));
+			else await submission;
+			return ack;
+		});
+	}
+
 	/** 后台命令结束了：这一轮还在跑 → 插话（steer）；已空闲 → 开新一轮接着处理（Pi sendCustomMessage 公开接口） */
 	async deliverBgResult(text: string, source?:string) {
 		const s = await this.ensure();
@@ -97,16 +115,12 @@ export class AgentRuntime extends AgentModelSelection {
 			if (source) onReceiptTargetError(this.id,this.conversationId,this.unavailableModel(),source);
 			return;
 		}
-		const ack = source ? this.inputs.expect(text,source) : undefined;
-		setAgentStatus(this.id, "running");
 		try {
-			await sendBgResult(s, text);
-			if (ack && !isSessionBusy(s)) this.inputs.ack(text,false);
-			if (ack && !await ack) throw new Error("后台任务结果没有进入会话");
+			if (!await this.sendHidden(s, text, source, () => sendBgResult(s, text), false))
+				throw new Error("后台任务结果没有进入会话");
 		} catch (e) {
 			const error = modelErrorMessage(e);
 			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error,turnSource:source } });
-			this.inputs.ack(text,false);
 			onReceiptTargetError(this.id,this.conversationId,error,source ?? null);
 			if (!isSessionBusy(s)) { this.touch(); settleAgent(this.id); }
 		}
@@ -297,6 +311,7 @@ export class AgentRuntime extends AgentModelSelection {
 			return "none";
 		}
 		setAgentStatus(this.id, "running");
+		const revision = this.sessionRevision;
 		const queued = isSessionBusy(s);
 		if (opts.messageId) this.inputs.stage(opts.messageId,input.text,queued,opts.receiptSource);
 		else if (opts.receiptSource) this.inputs.continueSource(opts.receiptSource);
@@ -306,6 +321,7 @@ export class AgentRuntime extends AgentModelSelection {
 		promptSession(s, input.text, input.images, skillCmd, input.once).catch((e: unknown) => {
 			if ("cancel" in input) input.cancel?.();
 			if (this.session !== s) { onReceiptTargetError(this.id,this.conversationId,e,opts.receiptSource ?? opts.messageId ?? null); return; }
+			if (queued && revision !== this.sessionRevision) return; // 只有主动停止才统一清队；渠道也可能抛 AbortError
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "failed" } });
 			if (opts.messageId) {
 				this.inputs.forget(opts.messageId);
@@ -313,7 +329,8 @@ export class AgentRuntime extends AgentModelSelection {
 			const error = modelErrorMessage(e);
 			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error, turnSource:opts.receiptSource ?? opts.messageId } });
 			onReceiptTargetError(this.id,this.conversationId,error,opts.receiptSource ?? opts.messageId ?? null);
-			if (!isSessionBusy(s)) {
+			// 预检同时拒绝首条和排队项时，后者的 catch 可能更早执行。只有首条能收尾整轮。
+			if (!queued && !isSessionBusy(s)) {
 				clearQueued(s);
 				this.inputs.settle(this.id,false,true);
 				this.delegated = false; this.touch(); settleAgent(this.id);
@@ -399,6 +416,7 @@ export class AgentRuntime extends AgentModelSelection {
 	async abort(opts: { scope?: "agent" | "conversation" } = {}) {
 		this.sessionRevision++;
 		this.inputs.stop();
+		if (this.session) stopPendingInputs(this.session); // 不等帮手退出才撤掉待唤醒消息
 		// 先同步失效推进队列与在飞回调，不能等模型abort异步完成再取消。
 		cancelAdvances(this.id, this.conversationId);
 		// 用户说停：这个对话登记中的任务等待一并取消，避免停下后又被唤醒
@@ -451,28 +469,17 @@ export class AgentRuntime extends AgentModelSelection {
 	async nudge(text: string, opts: { onlyIdle?: boolean; allowEmpty?: boolean; confirmDelivery?: boolean; receiptSource?:string } = {}): Promise<boolean> {
 		const s = await this.ensure();
 		if (!s || (opts.onlyIdle && isSessionBusy(s))) return false;
-		if (opts.confirmDelivery) {
-			const ack = this.inputs.expect(text,opts.receiptSource);
-			setAgentStatus(this.id,"running");
-			void triggerHidden(s,NUDGE_TYPE,text).then(() => {
-				if (!isSessionBusy(s)) this.inputs.ack(text,false);
-			}, () => {
-				this.inputs.ack(text,false);
-				this.touch(); settleAgent(this.id);
-			});
-			return ack;
-		}
-		this.allowEmptyNudge = !!opts.allowEmpty && !!opts.onlyIdle;
-		setAgentStatus(this.id, "running");
+		const allowEmpty = !!opts.allowEmpty && !!opts.onlyIdle;
+		if (allowEmpty) this.allowEmptyNudge = true;
+		let delivered = false;
 		try {
-			await triggerHidden(s, NUDGE_TYPE, text);
-			return true;
+			delivered = await this.sendHidden(s, text, opts.receiptSource, () => triggerHidden(s, NUDGE_TYPE, text), !!opts.confirmDelivery);
+			return delivered;
 		} catch {
-			this.touch();
-			settleAgent(this.id);
 			return false;
 		} finally {
-			this.allowEmptyNudge = false;
+			if (allowEmpty) this.allowEmptyNudge = false;
+			if (!delivered && !isSessionBusy(s)) { this.touch(); settleAgent(this.id); }
 		}
 	}
 

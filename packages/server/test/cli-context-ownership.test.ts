@@ -491,3 +491,40 @@ test("CLI 本地超限按结构化资格恢复，不依赖英文提示，恢复�
   assert.equal(f.s.sessionManager.getBranch().filter(e=>e.type==="compaction").length,recoverable?1:0);
  }
 });
+
+for (const change of ["扩大窗口", "另一模型校准", "缩小窗口", "缩小输出", "更换发送函数", "移除渠道"] as const) {
+	test("分段整理中的 CLI 重新注册：" + change, async t => {
+		const { registerCliProvider } = await import("../src/pi-adapter/cli-models/provider.ts");
+		const { observeCliModelLimit } = await import("../src/cli-model-limits.ts");
+		const { getSetting, setSetting } = await import("../src/db.ts");
+		const key = "cliModelLimitsLearned";
+		const saved = getSetting(key, {});
+		t.after(() => { setSetting(key, saved); });
+		const f = await fixture(t, { provider: "codex", defaultSummary: true, splitFixture: true, recentChars: 3000 });
+		const m = f.faux.getModel();
+		const spec = { id: m.provider, name: "Mock CLI", api: m.api, baseUrl: m.baseUrl, streamSimple: f.streamSimple,
+			models: [m.id, "other"].map(id => ({ ...m, id, image: true })) };
+		await registerCliProvider(f.models, spec);
+		await f.seed();
+		f.faux.setResponses([async () => {
+			if (change === "移除渠道") f.models.unregisterProvider(m.provider);
+			else if (change === "更换发送函数") await registerCliProvider(f.models, { ...spec, streamSimple: f.streamSimple.bind(null) });
+			else {
+				const id = change === "另一模型校准" ? "other" : m.id;
+				const contextWindow = change === "缩小窗口" ? 32000 : 128000;
+				observeCliModelLimit(f.models, m.provider, id, { contextWindow, maxTokens: change === "缩小输出" ? 512 : 1000 });
+				assert.equal(f.models.getModel(m.provider, id)?.contextWindow, contextWindow);
+			}
+			return f.reply("首段摘要");
+		}, ...Array.from({ length: 20 }, () => f.reply("保留待办和停止要求"))]);
+		const allowed = change === "扩大窗口" || change === "另一模型校准";
+		if (allowed) {
+			await compactSession(f.s);
+			assert.ok(f.requestedProviders.length > 1);
+		} else {
+			await assert.rejects(compactSession(f.s), /线路已变化/);
+			assert.equal(f.requestedProviders.length, 1);
+		}
+		assert.equal(f.s.sessionManager.getEntries().filter(e => e.type === "compaction").length, Number(allowed));
+	});
+}

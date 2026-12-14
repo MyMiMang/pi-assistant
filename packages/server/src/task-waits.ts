@@ -211,7 +211,7 @@ export function registerWait(agentId: string, conversationId: string | null, inp
 	const id = uid("tw");
 	db.prepare(
 		"INSERT INTO task_waits(id, agent_id, conversation_id, target_kind, target_ref, reason, status, check_interval_ms, next_check_at, due_at, check_count, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?)",
-	).run(id, agentId, conversationId, kind, ref, reason.slice(0, 2000), "waiting", interval, Math.min(dueAt, t + interval), dueAt, t, t);
+	).run(id, agentId, conversationId, kind, ref, reason.slice(0, 2000), "waiting", interval, nextCheck, dueAt, t, t);
 	changed(agentId);
 	return getWait(id)!;
 }

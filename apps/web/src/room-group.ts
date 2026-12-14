@@ -7,7 +7,7 @@ import type { Message } from "./types.ts";
 import { fmtClock } from "./clock.ts";
 
 /** 和 ChatMessages.tsx 的 Part 同形（这里不 import 它：它是 tsx，服务端单测的类型检查不认） */
-export type Part = { kind: "msg"; m: Message } | { kind: "steps"; items: Message[] };
+export type Part = { kind: "msg"; m: Message; supersededCompaction?: boolean } | { kind: "steps"; items: Message[] };
 export type RRow = { kind: "user"; m: Message } | { kind: "system"; m: Message } | { kind: "bot"; id: string; agentId: string; parts: Part[] } | { kind: "day"; label: string; id: string };
 
 /** 长对话仅对远离底部、非流式、非最后 N 行的历史消息启用屏幕外延迟渲染。 */
@@ -39,10 +39,16 @@ export const isProcess = (m: Message) => m.role === "tool" || (m.role === "assis
 
 export function groupRoom(list: Message[], liveAgent: string | null = null): RRow[] {
 	const rows: RRow[] = [];
+	const lastCompaction = new Map<string, number>();
+	for (let i = 0; i < list.length; i++) {
+		const m = list[i]!;
+		if (m.role === "card" && m.meta.kind === "compaction-progress") lastCompaction.set(m.conversation_id || m.agent_id || "", i);
+	}
 	const held = new Map<string, Message[]>(); // 每位成员还没说话时攒下的工具步骤
 	const solid = new Set<RRow>(); // 已经有「真内容」（不是只有过程）的行
 	let lastTs = 0;
-	for (const m of list) {
+	for (let i = 0; i < list.length; i++) {
+		const m = list[i]!;
 		const hide = isProcess(m) && m.agent_id !== liveAgent && m.role !== "system" && m.role !== "user";
 		if (hide) {
 			if (m.role === "tool") held.set(m.agent_id, [...(held.get(m.agent_id) ?? []), m]);
@@ -74,7 +80,10 @@ export function groupRoom(list: Message[], liveAgent: string | null = null): RRo
 			const last = bot.parts[bot.parts.length - 1];
 			if (last?.kind === "steps") last.items.push(m);
 			else bot.parts.push({ kind: "steps", items: [m] });
-		} else bot.parts.push({ kind: "msg", m });
+		} else {
+			const superseded = m.role === "card" && m.meta.kind === "compaction-progress" && i < (lastCompaction.get(m.conversation_id || m.agent_id || "") ?? -1);
+			bot.parts.push(superseded ? { kind: "msg", m, supersededCompaction: true } : { kind: "msg", m });
+		}
 	}
 	return rows;
 }

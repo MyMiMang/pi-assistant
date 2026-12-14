@@ -76,6 +76,8 @@ export function VoiceInput({ agentId, conversationId, textareaRef, value, onChan
 		valueRef.current = text;
 		onChange(text, cursor);
 	};
+	const flushRef = useRef({ apply, appendSegments });
+	flushRef.current = { apply, appendSegments };
 
 	const onResult = (r: VoiceResult) => {
 		if (!shouldInsert({ agentId: r.agentId, conversationId: r.conversationId }, { agentId, conversationId })) return; // 切了会话：不插入
@@ -119,12 +121,12 @@ export function VoiceInput({ agentId, conversationId, textareaRef, value, onChan
 			if (pending.current !== null) {
 				const text = pending.current;
 				pending.current = null;
-				apply(text);
+				flushRef.current.apply(text);
 			}
 			if (pendingSegs.current.length) {
 				const segs = pendingSegs.current;
 				pendingSegs.current = [];
-				appendSegments(segs);
+				flushRef.current.appendSegments(segs);
 			}
 		};
 		el.addEventListener("compositionstart", onStart);
@@ -142,6 +144,8 @@ export function VoiceInput({ agentId, conversationId, textareaRef, value, onChan
 	useEffect(() => {
 		setNotice("");
 		assembler.current = null;
+		pending.current = null;
+		composing.current = false;
 		pendingSegs.current = [];
 		voice.resetContext();
 	}, [agentId, conversationId, voice.resetContext]);
@@ -182,6 +186,7 @@ export function VoiceInput({ agentId, conversationId, textareaRef, value, onChan
 	// 开始新一次录音前清掉上一轮的增量装配状态（不把上一段顺序带进来）。
 	const startFresh = () => {
 		assembler.current = null;
+		pending.current = null;
 		pendingSegs.current = [];
 		setNotice("");
 		voice.start();
@@ -197,7 +202,7 @@ export function VoiceInput({ agentId, conversationId, textareaRef, value, onChan
 						<button type="button" className="pa-icon-btn ghost pa-voice-rec" data-testid="voice-stop" aria-label="停止录音并转写" title="停止录音并转写" onClick={voice.stop}>
 							<Square size={13} fill="currentColor" />
 						</button>
-						<button type="button" className="pa-icon-btn ghost" data-testid="voice-cancel" aria-label="取消语音输入" title="取消（不发送）" onClick={() => { setNotice(""); assembler.current = null; pendingSegs.current = []; voice.cancel(); }}>
+						<button type="button" className="pa-icon-btn ghost" data-testid="voice-cancel" aria-label="取消语音输入" title="取消（不发送）" onClick={() => { setNotice(""); assembler.current = null; pending.current = null; pendingSegs.current = []; voice.cancel(); }}>
 							<X className="pa-ic" />
 						</button>
 					</>

@@ -60,12 +60,20 @@ const stepTitle = (m: Message) => m.meta.executionSource === "native-acp" ? Stri
 const secs = (ms: number) => (ms < 1000 ? "<1 秒" : ms < 60_000 ? `${(ms / 1000).toFixed(1)} 秒` : `${Math.floor(ms / 60_000)} 分 ${Math.round((ms % 60_000) / 1000)} 秒`);
 
 // ------------------------------------------------------------------ 消息分组
-export type Part = { kind: "msg"; m: Message; next?: Message } | { kind: "steps"; items: Message[] };
+export type Part = { kind: "msg"; m: Message; next?: Message; supersededCompaction?: boolean } | { kind: "steps"; items: Message[] };
 export type Row = { kind: "user"; m: Message } | { kind: "system"; m: Message } | { kind: "bot"; id: string; parts: Part[] } | { kind: "day"; label: string; id: string };
 
 /** quiet：单聊主界面不单独显示只有思考的一步；帮手详情（查看过程）传 false 看完整过程 */
 export function group(list: Message[], quiet = true): Row[] {
 	const rows: Row[] = [];
+	let lastCompactionIdx = -1;
+	for (let i = list.length - 1; i >= 0; i--) {
+		const m = list[i]!;
+		if (m.role === "card" && m.meta.kind === "compaction-progress") {
+			lastCompactionIdx = i;
+			break;
+		}
+	}
 	let lastTs = 0;
 	for (let i = 0; i < list.length; i++) {
 		const m = list[i]!;
@@ -83,7 +91,10 @@ export function group(list: Message[], quiet = true): Row[] {
 			const last = parts[parts.length - 1];
 			if (last?.kind === "steps") last.items.push(m);
 			else parts.push({ kind: "steps", items: [m] });
-		} else parts.push({ kind: "msg", m, next: list[i + 1] });
+		} else {
+			const superseded = m.role === "card" && m.meta.kind === "compaction-progress" && i < lastCompactionIdx;
+			parts.push(superseded ? { kind: "msg", m, next: list[i + 1], supersededCompaction: true } : { kind: "msg", m, next: list[i + 1] });
+		}
 	}
 	return rows;
 }
@@ -259,7 +270,10 @@ export function sameParts(a?: readonly Part[], b?: readonly Part[]): boolean {
 	for (let i = 0; i < a.length; i++) {
 		const x = a[i], y = b[i];
 		if (x.kind !== y.kind) return false;
-		if (x.kind === "msg") { if (x.m !== (y as typeof x).m) return false; }
+		if (x.kind === "msg") {
+			const ym = y as typeof x;
+			if (x.m !== ym.m || !!x.supersededCompaction !== !!ym.supersededCompaction) return false;
+		}
 		else {
 			const yi = (y as typeof x).items;
 			if (x.items !== yi && (x.items.length !== yi.length || x.items.some((m, j) => m !== yi[j]))) return false;
@@ -308,7 +322,7 @@ export const BotPart = memo(function BotPart({ p, live, busy, toolOnly, next, re
 	const split = useMemo(() => (rawContent ? splitThinking(rawContent) : EMPTY_SPLIT), [rawContent]);
 	if (p.kind === "steps") return <Steps items={p.items} live={live} busy={busy} />;
 	const m = p.m;
-	if (m.role === "card" && m.meta.kind === "compaction-progress") return <CompactionProgress m={m} />;
+	if (m.role === "card" && m.meta.kind === "compaction-progress") return <CompactionProgress m={m} superseded={p.supersededCompaction} />;
 	if (m.role === "card")
 		return m.meta.kind === "subagent" ? renderSubagent?.(m) ?? null : m.meta.kind === "approval" || m.meta.kind === "question" ? <div data-mid={m.id} className="pa-card-anchor">{m.meta.kind === "approval" ? <ApprovalCard m={m} /> : <QuestionCard m={m} />}</div> : m.meta.kind === "work-result" ? <WorkResultCard meta={{ ...m.meta, roomId: (m.meta.roomId as string) ?? undefined }} /> : m.meta.kind === "room-plan" ? <RoomPlanCard m={m} /> : m.meta.kind === "project-delivery" ? <ProjectDeliveryCard m={m} /> : m.meta.kind === "room-goal" ? <RoomGoalCard m={m} /> : m.meta.kind === "room-proposal" || m.meta.kind === "member-proposal" ? <ProposalCard m={m} /> : <TaskCard m={m} />;
 	// 思考：原生 reasoning（meta.thinking）+ 正文里的 <think>…</think>（旧消息 / 流式中），折叠显示，不当正文

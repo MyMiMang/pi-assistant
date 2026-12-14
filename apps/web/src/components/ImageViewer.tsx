@@ -144,8 +144,18 @@ function Viewer({ item, onClose }: { item: ViewerImage; onClose: () => void }) {
 
 	// 拖动 / 双指缩放：监听挂 window，指针移出窗口也不丢
 	useEffect(() => {
+		const clearGestures = () => {
+			pointers.current.clear();
+			drag.current = null;
+			pinch.current = null;
+			moved.current = false;
+		};
 		const onMove = (e: PointerEvent) => {
 			if (!pointers.current.has(e.pointerId)) return;
+			if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+				clearGestures();
+				return;
+			}
 			pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 			if (pointers.current.size >= 2) {
 				const [a, b] = [...pointers.current.values()];
@@ -194,15 +204,24 @@ function Viewer({ item, onClose }: { item: ViewerImage; onClose: () => void }) {
 			if (!pointers.current.size) {
 				drag.current = null;
 				pinch.current = null;
+				moved.current = false;
 			}
+		};
+		const onMouseUp = (e: MouseEvent) => {
+			// 仅在 pointerup 丢失、手势仍悬挂时兜底清零；正常 pointerup 后不提前重置 moved，免得拖动松手误关背景
+			if (e.button === 0 && (pointers.current.size > 0 || drag.current || pinch.current)) clearGestures();
 		};
 		addEventListener("pointermove", onMove);
 		addEventListener("pointerup", onUp);
 		addEventListener("pointercancel", onCancel);
+		addEventListener("mouseup", onMouseUp);
+		addEventListener("blur", clearGestures);
 		return () => {
 			removeEventListener("pointermove", onMove);
 			removeEventListener("pointerup", onUp);
 			removeEventListener("pointercancel", onCancel);
+			removeEventListener("mouseup", onMouseUp);
+			removeEventListener("blur", clearGestures);
 		};
 	}, []);
 

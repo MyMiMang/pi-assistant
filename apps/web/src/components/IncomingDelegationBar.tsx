@@ -243,12 +243,19 @@ export function IncomingDelegationBar({
 	const [attachError, setAttachError] = useState<string | null>(null);
 	const [now, setNow] = useState(() => Date.now());
 	const navGenRef = useRef(0);
+	const pendingNavAgentRef = useRef<string | null>(null);
 	const checkedSeqRef = useRef(0);
 
+	useEffect(() => () => { navGenRef.current++; pendingNavAgentRef.current = null; }, []);
+
 	useEffect(() => {
+		if (pendingNavAgentRef.current !== agentId) {
+			navGenRef.current++;
+			pendingNavAgentRef.current = null;
+		}
 		setExpanded(false); setBusyIds({}); setActionErrors({});
 		setAttachPrompt(null); setAttaching(false); setAttachError(null);
-	}, [scopeKey]);
+	}, [scopeKey, agentId]);
 
 	const { active, abnormal } = useMemo(
 		() => partitionIncomingDelegations(items, { agentId, conversationId, now }),
@@ -288,7 +295,10 @@ export function IncomingDelegationBar({
 
 	const handleJumpCaller = (item: DelegationItem) => {
 		const navGen = ++navGenRef.current;
-		void jumpToDelegationCaller(item, useStore, () => navGen === navGenRef.current);
+		pendingNavAgentRef.current = item.callerAgentId;
+		void jumpToDelegationCaller(item, useStore, () => navGen === navGenRef.current).finally(() => {
+			if (navGen === navGenRef.current) pendingNavAgentRef.current = null;
+		});
 	};
 
 	const handleMarkHandled = async (item: DelegationItem) => {

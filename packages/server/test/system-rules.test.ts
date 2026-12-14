@@ -26,3 +26,11 @@ test("功能地图：已注入系统规则，按设置里的真实入口指路�
 	// 精简：控制在 600 字以内
 	assert.ok(APP_CAPABILITIES_MAP.length <= 600, `功能地图过长：${APP_CAPABILITIES_MAP.length} 字`);
 });
+
+test("自动继续不能空口承诺；持久等待不受免打扰限制", () => {
+	for (const full of [false, true]) {
+		const rules = SYSTEM_RULES("小助", "/tmp/ws", "", full).join("\n");
+		assert.match(rules, /spawn_subagent.*agent_delegate.*task_wait.*严禁声称.*已安排自动继续.*后台在开发.*不用再提醒我/);
+		assert.match(rules, /task_wait，不受免打扰限制.*followup_schedule 受主动性和免打扰限制/);
+	}
+});

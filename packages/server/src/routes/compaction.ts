@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import type { Env } from "./common.ts";
 import { getConversation } from "../conversations.ts";
+import { cancelCompaction } from "../pi-adapter/index.ts";
 import { runtime } from "../runtime.ts";
 import { compactionProgressMessage } from "../agent-runtime/compaction-effects.ts";
 
@@ -12,7 +13,8 @@ export function mountCompactionRoutes(app: Hono<Env>) {
 	app.post("/api/conversations/:cid/compact/cancel", (c) => {
 		const conv = getConversation(c.req.param("cid"));
 		if (!conv) return c.json({ error: "not_found" }, 404);
-		runtime(conv.agent_id, conv.id).session?.abortCompaction();
+		const session = runtime(conv.agent_id, conv.id).session;
+		if (session) cancelCompaction(session);
 		return c.json({ ok: true });
 	});
 	app.get("/api/conversations/:cid/compact/progress", (c) => {

@@ -305,6 +305,10 @@ export function tickRoutines(at = now()) {
 }
 export function startScheduler() {
 	if (timer) return;
+	// 先清理中断遗留的占位，否则第一轮补跑也会被上次的 running 永久挡住。
+	db.prepare(`UPDATE routine_runs SET status = 'failed', finished_at = ?, error = '服务重启，原执行已中断，请核验结果'
+		WHERE status = 'running' AND NOT EXISTS (SELECT 1 FROM subagents s WHERE s.id = routine_runs.task_id
+			AND s.status IN ('queued','running','stalled'))`).run(now());
 	tickRoutines();
 	timer = setInterval(() => tickRoutines(), 20_000);
 	timer.unref();

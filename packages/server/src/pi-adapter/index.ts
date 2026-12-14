@@ -33,10 +33,10 @@ import { refreshResumedTools } from "./session-tools.ts";
 import { guardTools } from "./tool-guard.ts";
 import { releaseNativeSessionContext } from "./cli-models/session-context.ts";
 
-import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, hasActiveContextRun, runWithContextRecovery, syncContextOwnership } from "./context-ownership.ts";
+import { cancelContextRecovery, cliOwnsContext, contextOwnershipExtension, hasActiveContextRun, runWithContextRecovery, syncContextOwnership, whenSessionReady, sendContextMessage } from "./context-ownership.ts";
 import { pendingCompaction, cancelCompaction } from "./compaction-fallback.ts";
 import { attachContextSendBudget } from "./context-send-budget.ts";
-export { subscribeContextSession as subscribeSession, contextUsage, sessionStats } from "./context-ownership.ts";
+export { cancelContextRecovery as stopPendingInputs, sessionStopSignal, whenSessionReady, subscribeContextSession as subscribeSession, contextUsage, sessionStats } from "./context-ownership.ts";
 export type { AgentEvent, NativeToolEvent } from "./session-events.ts";
 export { recallQueuedSteer } from "./queue-recall.ts";
 export { activateNewExtensionTools, loadedResources } from "./session-tools.ts";
@@ -246,17 +246,19 @@ export { INTERJECTION_PREFIX, isAbortedMessage, lastAssistantError } from "./run
  * 模型能马上读到（而不是等整轮做完才看到，followUp 的旧行为）。
  */
 export function promptSession(session: AgentSession, text: string, images?: { type: "image"; data: string; mimeType: string }[], leading?: string, once = false): Promise<void> {
-	const compacting = !hasActiveContextRun(session) && pendingCompaction(session);
-	if (compacting) return compacting.then(() => promptSession(session, text, images, leading, once));
-	const img = images?.length ? { images } : {};
-	// leading 放在最前面（如 Pi 原生 `/skill:name`），保证 Pi 的 skill 命令展开能命中；插话前缀随后
-	const cmd = leading ? `${leading} ` : "";
-	if (isSessionBusy(session)) {
-		const steered = `${cmd}${INTERJECTION_PREFIX}\n${text}`;
-		// Pi 1.10 的 prompt 在异步预检后才判断是否排队；忙时直接用公开 steer，避免跨过工具边界误开新轮。
-		return session.steer(steered, images).then(() => {});
-	}
-	return runWithContextRecovery(session, () => session.prompt(`${cmd}${text}`, img), { text: `${cmd}${text}`, images }, once);
+	// 收尾时排队的插话可能成为下一轮首条输入，仍须保留前缀，供 user_start 按 FIFO 确认。
+	const queued = hasActiveContextRun(session);
+	return whenSessionReady(session, async () => {
+		// leading 放在最前面，让 Pi 的原生技能展开先于插话前缀。
+		const cmd = leading ? `${leading} ` : "";
+		const content = queued || session.isStreaming ? `${cmd}${INTERJECTION_PREFIX}\n${text}` : `${cmd}${text}`;
+		if (session.isStreaming) {
+			await session.steer(content, images);
+			return;
+		}
+		const input = { text: content, images };
+		return runWithContextRecovery(session, () => session.prompt(input.text, images?.length ? { images } : {}), input, once);
+	}, { text, recalled: undefined });
 }
 /** 停止时清掉还没送达的插话 / 排队消息，免得停下后又被它们重新启动 */
 export function clearQueued(s: AgentSession) {
@@ -266,9 +268,10 @@ export function clearQueued(s: AgentSession) {
 		/* 旧版 SDK 没有 */
 	}
 }
-export const isSessionBusy = (s: AgentSession) => s.isStreaming || s.isCompacting || !!pendingCompaction(s) || hasActiveContextRun(s);
+export const isSessionCompacting = (s?: AgentSession | null) => !!s && (s.isCompacting || !!pendingCompaction(s));
+export const isSessionBusy = (s: AgentSession) => s.isStreaming || isSessionCompacting(s) || hasActiveContextRun(s);
 /** 手动“整理上下文”：让 Pi 把较早的对话压缩成摘要（Pi 原生 compaction）。 */
-export { compactSession } from "./compaction-fallback.ts";
+export { cancelCompaction, compactSession } from "./compaction-fallback.ts";
 
 /** 本次要用的技能（canonical id + 库存里解析出的名字 / SKILL.md 路径）。服务端已按分配表校验。 */
 export interface SkillInvocationInput {
@@ -296,7 +299,7 @@ export function skillCommand(session: AgentSession, skills: SkillInvocationInput
 export const abortSession = (s: AgentSession) => (cancelContextRecovery(s), cancelCompaction(s), clearQueued(s), s.abort());
 /** 结束会话：先发 session_shutdown（让 MCP 等扩展关闭子进程/连接），再释放 */
 export async function disposeSession(s: AgentSession) {
-	cancelContextRecovery(s); cancelCompaction(s);
+	cancelContextRecovery(s, true); cancelCompaction(s);
 	try {
 		const runner = s.extensionRunner;
 		if (runner?.hasHandlers("session_shutdown")) await runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -307,14 +310,13 @@ export async function disposeSession(s: AgentSession) {
 }
 /** 往上下文注入一条不显示给用户的信息（例如后台任务结果），在下一轮对话时生效。 */
 /** 发一条模型可见、聊天里不显示的消息并立刻开始一轮（忙时排在当前轮之后） */
-export async function triggerHidden(session: AgentSession, customType: string, text: string) {
-	const compacting = !hasActiveContextRun(session) && pendingCompaction(session);
-	if (compacting) { await compacting; return triggerHidden(session, customType, text); }
-	if (!session.isStreaming && hasActiveContextRun(session)) {
-		session.agent.followUp({ role: "custom", customType, content: text, display: false, timestamp: Date.now() });
-		return;
-	}
-	return runWithContextRecovery(session, () => session.sendCustomMessage({ customType, content: text, display: false }, { triggerTurn: true, deliverAs: session.isStreaming ? "followUp" : undefined }), { text, customType });
+export function triggerHidden(session: AgentSession, customType: string, text: string) {
+	return whenSessionReady(session, () => sendContextMessage(session, customType, text, "followUp"));
+}
+
+/** Pi 在 agent_settled 内可能先返回、退出该回调才开始下一轮。不要在同一微任务误判漏投。 */
+export function checkUndelivered(session: AgentSession, missed: () => void) {
+	if (!isSessionBusy(session)) setImmediate(() => { if (!isSessionBusy(session)) missed(); });
 }
 
 export function injectContext(session: AgentSession, customType: string, text: string) {

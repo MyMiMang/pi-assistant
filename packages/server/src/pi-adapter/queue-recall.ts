@@ -9,7 +9,7 @@
  * （包括我们用 sendCustomMessage 排进去的后台命令结果、唤醒，不需要另外记账）。
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { hasActiveContextRun } from "./context-ownership.ts";
+import { hasActiveContextRun, recallWaitingInput } from "./context-ownership.ts";
 
 type Msg = { role?: string; content?: unknown };
 const textOf = (m: Msg): string => (Array.isArray(m.content) ? (m.content as { type?: string; text?: string }[]).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") : typeof m.content === "string" ? m.content : "");
@@ -25,6 +25,8 @@ const matches = (m: Msg, text: string) => {
  */
 export function recallQueuedSteer(session: AgentSession, text: string, position?: { index:number; count:number }): boolean {
 	if (!session.isStreaming && !hasActiveContextRun(session)) return false;
+	const waiting = recallWaitingInput(session, text, position);
+	if (waiting !== undefined) return waiting;
 	const agent = session.agent;
 	const steerMode = agent.steeringMode;
 	const followMode = agent.followUpMode;

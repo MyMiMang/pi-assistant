@@ -152,10 +152,10 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `pi-adapter/tool-guard.ts` | 扩展 factory 统一代理 registerTool：停止立即返回、累计执行十分钟放弃；等待用户不累计；单测 `test/tool-guard.test.ts` |
 | `test/conversation-lifecycle.test.ts` | 真实运行时并发创建、失败重试及停止/释放中加载失效的临时 Mock 回归 |
 | `pi-adapter/context-rejection.ts` | 本地发送容量拒绝的结构化原因与恢复资格，消息弱引用传递，不靠展示文字决定恢复 |
-| `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；active run 同步占位覆盖 Pi 异步 preflight/准入/恢复忙状态；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
+| `pi-adapter/context-ownership.ts` | CLI/原生 ACP 会话级关闭阈值整理；明确溢出复用公开手动整理后安全续跑，合并最终 settled；active run 同步占位覆盖 Pi 异步 preflight/准入/恢复忙状态，并经 `whenSessionReady`/`recallWaitingInput`/`sendContextMessage` 排队协调避免预检窗孤悬或提前死锁；上下文圆环只用当前工具报告用量。测试 `test/cli-context-ownership.test.ts` |
 | `test/prompt-preflight.test.ts`、`test/cache-warming.test.ts` | Pi 1.7 离线回归：发送即忙、preflight 插话 FIFO/撤回与隐藏/后台队列；主/群对话 idle 保活、其他默认 streaming，公开 usage 事件经既有账本落账且不延长空闲寿命 |
 | `pi-adapter/context-send-budget.ts` | 普通 API 发送沿用 Pi SDK 的估算与上游溢出处理；保留发送回调、取消与限额观察。CLI 发送与准入预测共用 sessionCodexSandbox 与完整延迟工具集合（`piaDeferredTools`），并在字符受限渠道提供仅作用于内存的 fresh `tight` 工作视图折叠回调（不改写 JSONL），权限参与线程指纹，变更即重开；单次摘要保持只读，适配层不反向依赖宿主权限模块。摘要独立使用保守 UTF-8 预算，不把字节当成普通消息的 token。原生渠道仍约束自己的字符或帧上限。 |
-| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
+| `pi-adapter/compaction-fallback.ts` | 四类整理入口共用的当前模型摘要 hook（文件名沿用历史）：无工具分段、取消/切换保护、一次提交；校验真实线路与非缩窗容量，兼容运行期 CLI 扩窗校准/他模型重注册而不中断本轮整理；SDK 准备与摘要 hook 共用持久化尾部预算，通过公开设置临时适配小历史或超限长工具尾轮并最终恢复；无备用模型选择与重试，兼容 Codex 登录协议 |
 | `test/fixtures/compaction-archived-history.ts`、`test/compaction-adaptive.test.ts`、`e2e/compaction-archived-tail.mjs` | 已归档长工具轮中断与 20,033 token 空前缀边界的合成夹具；真实 SDK 三种整理入口、页面整理（--cut-boundary 为发送前自动整理）与重启续聊共用，验证投影切点、原文保留和配置恢复 |
 | `pi-adapter/channel-capabilities.ts` | 共用渠道上下文归属、原生能力、单聊/群聊容量与整理阈值、线路限额 |
 | `pi-adapter/working-context.ts`、`working-context-extension.ts`、`ext-delivery/src/history.ts` | 结算水位归档（单次投影复用与已触发短路估算）、超限发送前 tight 免费紧缩（保护最近四组/锚点/新输入）、compact 全量折叠、当前分支按 ID 回查原文 |
@@ -235,13 +235,13 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `bg-jobs.ts` | 长命令转后台的纯逻辑：5 秒门槛、作业缓冲（末尾 128KB）、30 分钟上限、按所有者整批结束、withBackground 包 BashOperations |
 | `agent-runtime/bg-wiring.ts`、`test/bg-jobs.test.ts` | summarizeBgCommand 跳过前置环境行；回归消息摘要与原通知前缀 |
 | `recall.ts` | 撤回还没送达的消息的统一入口（单聊走 pi-adapter/queue-recall.ts，群走 rooms/recall.ts），撤回后消息改 system + meta.recalled；e2e `e2e/bg-recall-ui.mjs`（长命令转后台 + 撤回，独立脚本 `node e2e/bg-recall-ui.mjs`，不在 run.mjs 的步骤里） |
-| `proactive.ts`、`proactive-policy.ts` | 主动巡检、群跟进及稳定入口；策略模块负责等级、时间窗口、预算和提醒投递 |
+| `proactive.ts`、`proactive-policy.ts` | 主动巡检、群跟进及稳定入口（关闭拒登、免打扰顺延如实返回、启动确认后再标 `fired` 与退避、重启清理孤儿 `running`）；策略模块负责等级、时间窗口、预算和提醒投递；回归见 `test/proactive.test.ts`、`test/routines.test.ts` |
 | `proactive-rules.ts` | 主动做事的纯逻辑：模式 auto / trial / off、「可以放心做的事」规则清单、研判校验 judgeRules、放行 gate（明确交代 / 已有事情里能帮上 helpful / 命中规则）、提示词里「做事 vs 打扰」advanceRules（决策 0025） |
 | `proactive-judge.ts` | proactive_advance 的研判入口：模式、规则校验、放行或转提醒、记判断；试运行卡片「就这么做」confirmTrial /「这类以后别做」vetoTrial |
 | `proactive-advance.ts` | 主动推进：单聊 advanceConversation（队列、持久记录、停止、恢复）、群里 advanceRoom |
 | `proactive-log.ts` | 判断记录表 proactive_judgments、用户否掉的做法清单 |
 | `proactive-room.ts` | 巡检里的群：「你在的群」摘要（有字数上限）、群成员算巡检对象、RoomHandler 注册点（rooms/followup.ts 注册） |
-| `routines.ts` | 定时与 Webhook 触发 |
+| `routines.ts` | 定时与 Webhook 触发（启动清理孤儿 `running` 占位）；单测 `test/routines.test.ts` |
 | `chat-projects/` | 单聊也走方案流程（docs/design/group-team.md §13）：store（表 chat_projects，字段和 room_projects 对齐、用 conversation_id；propose / confirm / dismiss / stop / 标阶段完成 / 交付，方案卡沿用 room-plan + conversationId、交付卡沿用 project-delivery）、progress（纯逻辑：已完成阶段名 → 和群聊同形状的 ProjectProgress、findStage、阶段进度文字）、rules（CHAT_PLAN_RULE 大事门槛与流程 + 这个对话里的方案 / 进度，agent-runtime 建单聊会话时拼进系统提示；confirmWakeText 点按钮确认后叫醒助理）、tools（chat_plan / chat_project_start / chat_stage_done / chat_project_done，只挂在用户可见的单聊主会话，免审批） |
 | `rooms/` | 群聊：ask-logic（可追踪提问的纯逻辑：askStep / MAX_ASK_ROUNDS / ASK_TIMEOUT_MS / findByName / askIntro）、asks（表 room_asks、asksOfItem 给任务详情）、ask-flow（发问 / 追问 / 回答 / 上游有问题 / 交给管理者 / 超时检查 / 提问回合里用工具回答过就不再把结尾短话发群 dropAnsweredTail）、ask-tools（ask_colleague / answer_colleague / report_upstream / work_rework，任务会话和群会话共用）、logic（@ 解析、发言规则、只聊不干活检测，纯逻辑；INTENT_PLAN_RULE / PROJECT_NEXT_STEP / MANAGER_WAKE_RULE / PROJECT_IDLE_WAKE / WORK_IDLE_WAKE；进展指纹 progressSig、到上限停不停 capOrProgress（决策 0029）；交付记忆内容 deliveryMemory、整理要求 tidyInstructions；让位规则 DETACH_TOOL_STEPS / DETACH_MS / shouldDetach / interjectsCurrent）、plan（ProjectPlan 规范化 / 校验 checkPlan（solo = 单聊，分工可不写）/ 渲染 planText、ProjectError，纯逻辑；单聊项目共用）、plan-schema（出方案卡的工具参数 PLAN_FIELDS，room_plan / chat_plan 共用）、file-refs（文件引用解析 resolveFileRefs / findRoomFile，群聊关键点 / 交付卡和单聊交付卡共用）、progress（项目进度清单纯逻辑：projectProgress 按阶段分组 / renderProgress 渲染文字 / projectSig 进展指纹 / projectStallStep 卡住阶梯 / newlyDoneStages 刚完成的阶段 / stageDoneReason 阶段通知原因）、after-delivery（项目交付后：用户原话 + 交付摘要写进管理者记忆、群空闲且没有别的项目时按 provider 串行与全局上限 2 有界并发整理成员群会话，整理期间下一轮先等 tidyingOf；决策 0022；成员回合结束后 maybeTidyMember 按大小只整理这一位，决策 0026）、followup（在群里叫醒成员发言 wakeInRoom：跟进到点 fireRoomFollowup reason=timer、主动推进 fireRoomAdvance reason=proactive，都先插可见提示，群已停止只留说明，成员离开返回 null 退回后台巡检；roomMemberOfConversation / followupNotice；经 proactive-room.ts 的 setRoomHandler 接入）、stages（阶段完成通知：任务核验通过后 stageMaybeDone，每阶段只通知一次）、checkpoint（关键点确认：room_checkpoint 复用提问卡，项目表 waiting；用户答复发回群里）、hold-logic（关键点前暂缓的纯逻辑：shouldHold 阶段刚完成且方案有关键点时别的阶段下游暂缓 / splitHeld 放行时分出该开始的）、hold（暂缓的落地：RoomPort.holdForCheckpoint 记 room_projects.held、管理者回合结束 / 服务重启后放行，调 work-items 的 startReleased）、deliver（resolveFiles 在群附件里找、找不到按管理者工作区路径登记（实现在 file-refs.ts），postFiles 发到群里，关键点和交付卡共用）、projects（表 room_projects：propose / confirm / dismiss / stop / resume / finish / replan，项目级卡住计数 checkProjectStall，迁移旧 rooms.autonomy）、store（群/成员读写）、scheduler（调度/停止/恢复；成员回合做完 3 步 / 跑满 60 秒 / 没 @ 人要交给管理者就让出发言位在后台跑完再收尾 finishTurn，同一成员排到时改插话，停止一起中止，决策 0026；有 active 项目时不按每轮发言次数暂停；没有项目时到上限先比进展指纹，有进展清零接着跑，决策 0029）、queue（发言队列与状态：RoomState / states / enqueue 去重认领 / 撤回排队；已让出发言位转后台的回合 bgOf / setBg / clearBg，stateOf.background 给前端）、recall（群里撤回还没被读到的用户消息：取消排队回合、从正在发言成员的插话队列拿掉）、turn-prompt（群回合给模型的提示：按原因的说明 REASON_LINE、群附件 roomFiles、群进展指纹 roomProgressSig（上限和兜底共用）、没看过的群消息转录）、collab（唤醒管理者（暂停中也唤醒）、兜底唤醒 idleWake（有项目，或没有项目但用户上次发话以来成员交回过活）、项目级进度检查、定时巡检、成员互相 @）、crud（建群/改群/删群）、proposals（建群/加成员提议）、tools（room_assign 含附件交给负责人 findRoomFile / handOverFiles、room_propose_member）、project-tools（room_plan / room_project_start / room_project_resume / room_project_replan / room_checkpoint / room_project_done 发交付卡）、index（入口、群规则、钩子）、copy、model-pick、permissions |
 | `channels/` | 渠道：index（入站、镜像、卡片转发）、media、caps、types、飞书/钉钉/企微/ClawBot 各自实现 |
@@ -415,11 +415,11 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `WorkItemDetail.tsx` | 任务详情、新建任务、等你决定回答框 |
 | `Sidebar.tsx` | 侧边栏，复用个人助理行、更多菜单和新建助理入口 |
 | `SidebarPersonalFolders.tsx` | 个人助理文件夹展示、设备内折叠、批量整理与文件夹操作；拖放复用现有移动接口 |
-| `useAgentFolderDrag.ts` | 个人助理拖放手势、高亮、边缘滚动及取消，不负责保存 |
+| `useAgentFolderDrag.ts` | 个人助理拖放手势、高亮、边缘滚动及取消（桌面鼠标不抢 pointer capture，含 `buttons===0`/blur/contextmenu/mouseup/visibility 兜底与点击抑制自动清零），不负责保存；回归见 `apps/web/test/gesture-and-scope-isolation.test.ts` |
 | `SidebarRoomSection.tsx` | 群聊列表的独立展开状态与新建按钮；折叠不切换会话 |
 | `Conversations.tsx` | 对话菜单 |
-| `CompactDialog.tsx` | 整理上下文弹窗 |
-| `CompactionProgress.tsx` | 聊天与整理弹窗共用进度卡：已完成/总段数、恢复段数、暂停和完成；刷新/重启复用持久消息状态 |
+| `CompactDialog.tsx` | 整理上下文弹窗（整理中允许关闭回后台继续，切对话自动清理旧态） |
+| `CompactionProgress.tsx` | 聊天与整理弹窗共用进度卡：已完成/总段数、恢复段数、暂停和完成；刷新/重启复用持久消息状态，存在更新整理卡时旧暂停卡自动隐藏「继续整理」 |
 | `ContextRing.tsx` | 上下文圆环；ContextDetails 共用用量详情与整理入口（圆环、助理模型页）；e2e `member-context-ui.mjs` 覆盖群 / 单聊模型页 |
 | `ModelPicker.tsx` | 模型 + 思考 + Fast 选择（全应用唯一一套） |
 | `ModelPoolPicker.tsx` | 模型候选池多选与管理弹窗（从 `ModelPicker.tsx` 拆出，保持组件 ≤ 600 行） |
@@ -456,7 +456,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `DraftModelSettings.tsx` | 创建/编辑表单的模型草稿 |
 | `ModelSettingsContent.tsx` | 助理详情模型分类（ModelPicker/ContextDetails/画图/帮手），使用明确的助理身份及原即时保存队列；e2e `workspace-model-theme-ui.mjs` |
 | `ResponsiveTabs.tsx` | 自适应标签 + 更多 |
-| `Resizer.tsx` | 拖动调栏宽 |
+| `Resizer.tsx` | 拖动调栏宽（仅左键启动，全路径 `pointercancel`/`lostpointercapture`/`blur`/`buttons===0`/卸载强制清除 `body.pa-resizing`） |
 | `Settings.tsx` | 设置各页组装与远程/入口/关于面板 |
 | `RemotePeerBanner.tsx` | 控制远端电脑时的顶部常驻本机状态条（目标名称、权限徽章、快捷切换与一键切回本机） |
 | `RemotePeerSwitch.tsx` | 侧栏与状态条共用的「切换电脑」弹出面板（切本机/远端、改备注、移除、新增连接） |

@@ -44,5 +44,5 @@ export function ChatProjectsButton({ conversationId, version }: { conversationId
 		void load();
 	}, [load, version]);
 	if (!conversationId) return null;
-	return <ProjectsPanel solo base={`/api/conversations/${conversationId}`} projects={projects} refresh={load} />;
+	return <ProjectsPanel key={conversationId} solo base={`/api/conversations/${conversationId}`} projects={projects} refresh={load} />;
 }

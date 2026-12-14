@@ -322,7 +322,26 @@ export type PasteFilesOptions = {
 	onError?: (message: string) => void;
 	timeoutMs?: number;
 	maxDetachBytes?: number;
+	shouldAccept?: () => boolean;
 };
+
+/** 文件拖入激活时在 window 挂兜底清理，避免拖出窗口/取消后蒙层残留。 */
+export function useWindowDragReset(active: boolean, onReset: () => void) {
+	const fn = useRef(onReset);
+	fn.current = onReset;
+	useEffect(() => {
+		if (!active) return;
+		const clear = () => fn.current();
+		window.addEventListener("dragend", clear);
+		window.addEventListener("drop", clear);
+		window.addEventListener("blur", clear);
+		return () => {
+			window.removeEventListener("dragend", clear);
+			window.removeEventListener("drop", clear);
+			window.removeEventListener("blur", clear);
+		};
+	}, [active]);
+}
 
 function normalizePastedFileName(raw: File, index: number, now: number): string {
 	if (raw.name && raw.name !== "image.png") return raw.name;
@@ -398,6 +417,7 @@ export function pasteFiles(
 		);
 	});
 	return Promise.allSettled(tasks).then((results) => {
+		if (opts.shouldAccept && !opts.shouldAccept()) return;
 		const ready: File[] = [];
 		let failed = false;
 		for (const r of results) {

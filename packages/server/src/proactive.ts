@@ -19,7 +19,7 @@ import { db, getSetting, now, setSetting, uid } from "./db.ts";
 import { avoidedList, listJudgments } from "./proactive-log.ts";
 import { AUTONOMY_MODES, advanceRules, isMode, normalizeRules } from "./proactive-rules.ts";
 import { roomHandler, roomOpenWork, roomSituationLines, roomUserSince } from "./proactive-room.ts";
-import { agentOf, assertLevel, at, cfgOf, changed, dayKey, deliver, deliveredToday, effective, fmt, hm, inQuiet, isWeekend, lastRun, LEVELS, nextHeartbeat, parts, running, TZ, type AgentLite, type Level, type ProactiveCfg } from "./proactive-policy.ts";
+import { agentOf, assertLevel, at, cfgOf, changed, dayKey, deliver, deliveredToday, effective, fmt, hm, inQuiet, isWeekend, lastRun, levelOf, LEVELS, nextHeartbeat, parts, quietEnd, running, TZ, type AgentLite, type Level, type ProactiveCfg } from "./proactive-policy.ts";
 export { agentOf, agentQuiet, cfgOf, changed, dayKey, dayStart, DEFAULT_CFG, defaultLevel, deliver, deliveredToday, effective, evaluateSurface, FALLBACK_MIN_MS, fmt, inQuiet, levelOf, LEVELS, mirrorPref, nextHeartbeat, parseWhen, quietEnd, setDefaultLevel, surface, throttled, TZ, listItems, unseenCount, actOnItem } from "./proactive-policy.ts";
 export type { ItemRow, Level, ProactiveCfg, SurfaceInput, SurfaceDecision } from "./proactive-policy.ts";
 
@@ -115,12 +115,18 @@ export function proactiveJson(agentId: string, t = now()) {
 
 // ---------------------------------------------------------------- 跟进
 export function scheduleFollowup(agentId: string, conversationId: string | null, dueAt: number, note: string) {
+	const agent = agentOf(agentId);
+	if (!agent) throw new Error("助理不存在");
+	if (levelOf(agent) === "off") throw new Error("该助理主动性已关闭，followup_schedule 不会触发。进行中的任务请本轮直接继续、派帮手或用 task_wait 登记持久等待。");
 	const n = (db.prepare("SELECT COUNT(*) AS n FROM proactive_followups WHERE agent_id = ? AND status = 'pending'").get(agentId) as { n: number }).n;
 	if (n >= 20) throw new Error("待跟进的事太多了（最多 20 件），先取消一些");
 	if (!note.trim()) throw new Error("备注不能为空");
 	const id = uid("fu");
 	db.prepare("INSERT INTO proactive_followups(id, agent_id, conversation_id, due_at, note, status, created_at) VALUES(?,?,?,?,?,?,?)").run(id, agentId, conversationId, dueAt, note.trim().slice(0, 1000), "pending", now());
 	changed(agentId);
+	const { quiet } = cfgOf(agent);
+	if (quiet && inQuiet(dueAt, quiet) && !roomHandler()?.inRoom(agentId, conversationId))
+		return { id, dueAt, quiet, deferredUntil: quietEnd(dueAt, quiet) };
 	return { id, dueAt };
 }
 export const listFollowups = (agentId: string) =>
@@ -290,6 +296,13 @@ function hasUnclosed(agentId: string, t: number) {
 	return roomUserSince(agentId, t - 3 * 86400_000) || roomOpenWork(agentId); // 群里最近有用户说话 / 有自己负责没做完的任务
 }
 
+// 派发失败保留原约定；沿用巡检时钟，短暂退避，避免无可用模型时每分钟空转。
+function spawnCoolingDown(agentId: string, reason: "brief" | "followup", t: number) {
+	return !!db.prepare(`SELECT 1 FROM proactive_runs WHERE agent_id = ? AND reason = ?
+		AND status = 'failed' AND task_id IS NULL AND started_at > ? AND started_at <= ? LIMIT 1`)
+		.get(agentId, reason, t - 5 * 60_000, t);
+}
+
 export function tickProactive(t = now()) {
 	const fired: string[] = [];
 	// 1. 等待推送的提醒（免打扰结束 / 稍后提醒到点）
@@ -312,8 +325,15 @@ export function tickProactive(t = now()) {
 		// 2. 到点的跟进（免打扰时段顺延；群里约的不顺延：用户在群里明确约的，到点就在群里执行）
 		const fu = (db.prepare("SELECT * FROM proactive_followups WHERE agent_id = ? AND status = 'pending' AND due_at <= ? ORDER BY due_at LIMIT 20").all(a.id, t) as { id: string; note: string; conversation_id: string | null; created_at: number }[]).find((f) => !inQuiet(t, e.cfg.quiet) || !!roomHandler()?.inRoom(a.id, f.conversation_id));
 		if (fu) {
-			db.prepare("UPDATE proactive_followups SET status = 'fired' WHERE id = ?").run(fu.id);
-			if (roomHandler()?.fire(a.id, fu) || runHeartbeat(a.id, "followup", { followup: { note: fu.note, conversationId: fu.conversation_id, createdAt: fu.created_at } }, t)) fired.push(`${a.id}:followup`); // 群里约的在群里叫醒
+			// 已停止的群由群处理器留说明并收口，不退回单聊，也不再次叫醒。
+			const room = roomHandler()?.fire(a.id, fu);
+			if (room || (!spawnCoolingDown(a.id, "followup", t) && runHeartbeat(a.id, "followup", {
+				followup: { note: fu.note, conversationId: fu.conversation_id, createdAt: fu.created_at },
+			}, t))) {
+				db.prepare("UPDATE proactive_followups SET status = 'fired' WHERE id = ? AND status = 'pending'").run(fu.id);
+				changed(a.id);
+				fired.push(`${a.id}:followup`);
+			}
 			continue;
 		}
 		// 3. 每日简报（用户自己选的时间，不受免打扰限制）
@@ -323,8 +343,10 @@ export function tickProactive(t = now()) {
 			const due = at(p.y, p.mo, p.d, h, mi);
 			const k = `proactive.brief.${a.id}`;
 			if (t >= due && t - due < 3 * 3600_000 && getSetting<string>(k, "") !== dayKey(t) && !(e.cfg.weekdaysOnly && isWeekend(t))) {
-				setSetting(k, dayKey(t));
-				if (runHeartbeat(a.id, "brief", undefined, t)) fired.push(`${a.id}:brief`);
+				if (!spawnCoolingDown(a.id, "brief", t) && runHeartbeat(a.id, "brief", undefined, t)) {
+					setSetting(k, dayKey(t));
+					fired.push(`${a.id}:brief`);
+				}
 				continue;
 			}
 		}
@@ -349,6 +371,9 @@ export function tickProactive(t = now()) {
 let timer: NodeJS.Timeout | null = null;
 export function startProactive() {
 	if (timer) return;
+	// 重启恢复后，只释放已没有活跃帮手的占位；不重放旧任务。
+	db.prepare(`UPDATE proactive_runs SET status = 'failed', finished_at = ? WHERE status = 'running'
+		AND NOT EXISTS (SELECT 1 FROM subagents s WHERE s.id = proactive_runs.task_id AND s.status IN ('queued','running','stalled'))`).run(now());
 	timer = setInterval(() => {
 		try {
 			tickProactive();

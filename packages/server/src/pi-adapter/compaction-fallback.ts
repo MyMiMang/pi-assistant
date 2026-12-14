@@ -1,7 +1,7 @@
 /** The SDK owns the single compaction commit. This hook owns all summary calls. */
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { SessionManager, estimateTokens, convertToLlm, findCutPoint, type AgentSession, type ExtensionFactory, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { SessionManager, estimateTokens, convertToLlm, findCutPoint, type AgentSession, type ExtensionContext, type ExtensionFactory, type ProjectedSessionEntry, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens } from "./budget-meter.ts";
 import { channelCapabilities, channelCapacity } from "./channel-capabilities.ts";
 import { planCompactionSlice, verifyCompactedContextFit } from "./compaction-tail.ts";
@@ -55,6 +55,32 @@ function planTail(model: Model<string>, entries: readonly ProjectedSessionEntry[
 	}, tailLimitFor(model), model);
 }
 
+/** 校准会重建整个渠道，Pi 还会重新包装 streamSimple。比较实际注册的发送函数和线路，
+ * 不比较包装对象、模型目录或展示名；不解析凭据，也不把请求头写入检查点/错误。 */
+function transportOf(registry: ExtensionContext["modelRegistry"], model: ModelRef, registered?: Pick<Model<string>, "headers">) {
+	const id = model.provider;
+	const provider = registry.getProvider?.(id);
+	const config = registry.getRegisteredProviderConfig?.(id);
+	const auth = registry.getProviderAuthStatus?.(id);
+	const headers = (h?: object) => Object.entries(h ?? {}).sort(([a], [b]) => a.localeCompare(b));
+	const selected = config?.models?.find(m => m.id === model.id);
+	return {
+		stream: config?.streamSimple ?? registry.getRegisteredNativeProvider?.(id)?.streamSimple ?? provider?.streamSimple,
+		route: JSON.stringify([!!provider, provider?.id, provider?.baseUrl, headers(provider?.headers), headers(registered?.headers),
+			provider && "api" in provider ? provider.api : undefined, provider && "authHeader" in provider ? provider.authHeader : undefined,
+			!!config, config?.api, config?.baseUrl, config?.authHeader, headers(config?.headers), headers(selected?.headers),
+			auth?.source, auth?.configured]),
+	};
+}
+
+/** 只允许同一路线维持或放宽本次计划依据的容量；从注册表拷贝数值以防就地修改。 */
+type RouteBudget = Pick<Model<string>, "provider" | "id" | "api" | "baseUrl" | "contextWindow" | "maxTokens">;
+function fitsRoute(original: RouteBudget, current?: RouteBudget) {
+	return !!current && current.provider === original.provider && current.id === original.id &&
+		current.api === original.api && current.baseUrl === original.baseUrl &&
+		current.contextWindow >= original.contextWindow && current.maxTokens >= original.maxTokens;
+}
+
 export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactory => pi => {
 	let active: AbortController | undefined;
 	let progress: CompactionProgress | undefined;
@@ -104,8 +130,10 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error("当前模型尚未登录或配置，原对话已保留。");
 			const anchor = compactionAnchor(manager.getBranch?.() ?? []);
 			const registry = ctx.modelRegistry;
-			const registeredRoute = route(registry.find(model.provider, model.id));
-			const provider = registry.getProvider?.(model.provider);
+			const registered = registry.find(model.provider, model.id);
+			if (!registered) throw new Error("整理期间会话或模型线路已变化，请重新整理。");
+			const initial = { ...registered };
+			const transport = transportOf(registry, model, initial);
 			const entries = manager.buildSessionProjection().entries;
 			const systemPrompt = ctx.getSystemPrompt();
 			const activeTools = new Set(pi.getActiveTools?.() ?? []);
@@ -124,7 +152,10 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 			};
 			const validate = () => {
 				signal.throwIfAborted(); validateHistory();
-				if (route(ctx.model) !== selectedRoute || route(registry.find(model.provider, model.id)) !== registeredRoute || registry.getProvider?.(model.provider) !== provider)
+				const latest = registry.find(model.provider, model.id);
+				const current = transportOf(registry, model, latest);
+				if (route(ctx.model) !== selectedRoute || !fitsRoute(initial, latest) ||
+					current.stream !== transport.stream || current.route !== transport.route || !registry.hasConfiguredAuth(model))
 					throw new Error("整理期间会话或模型线路已变化，请重新整理。");
 			};
 			validate();
@@ -137,7 +168,7 @@ export const boundedCompaction = (options: SummaryOptions = {}): ExtensionFactor
 						onPayload: (payload: unknown, actual: typeof model) => {
 							validate();
 							requireSummaryOutputCap(actual, payload, maxTokens);
-							if (route(actual) !== route(model) || finalPayloadOverBudget(actual, payload, maxTokens)) throw new Error(SUMMARY_INPUT_TOO_LARGE);
+							if (!fitsRoute(model, actual) || finalPayloadOverBudget(model, payload, maxTokens)) throw new Error(SUMMARY_INPUT_TOO_LARGE);
 							return payload;
 						} };
 					return ctx.modelRegistry.streamSimple(model, context, streamOptions).result();

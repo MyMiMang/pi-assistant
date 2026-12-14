@@ -101,8 +101,10 @@ test("免打扰时段（默认 22:00–08:00）：群里约的照常到点执行
 	reset();
 	const NIGHT = T(12, 23, 30);
 	const room = rooms.createRoom({ name: "夜里跟进群", memberIds: ["fm", "fa"], managerId: "fm" });
-	P.scheduleFollowup("fa", "c-single-night", NIGHT - 2000, "单聊夜里的跟进");
-	P.scheduleFollowup("fa", memberConversation(room.id, "fa"), NIGHT - 1000, "群里夜里的跟进");
+	const single = P.scheduleFollowup("fa", "c-single-night", NIGHT - 2000, "单聊夜里的跟进");
+	const group = P.scheduleFollowup("fa", memberConversation(room.id, "fa"), NIGHT - 1000, "群里夜里的跟进");
+	assert.equal(P.fmt(single.deferredUntil!).endsWith("08:00"), true);
+	assert.equal(group.deferredUntil, undefined);
 	assert.deepEqual(P.tickProactive(NIGHT), ["fa:followup"]);
 	assert.deepEqual(spawned, [], "单聊的没有在免打扰时段派后台巡检");
 	assert.ok(sysMsgs(room.id).some((c) => /群里夜里的跟进/.test(c)), "群里的跳过了排在前面的单聊跟进，到点执行");

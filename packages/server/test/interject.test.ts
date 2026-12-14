@@ -62,7 +62,8 @@ test("等待审批卡时，文字仍然走插话，不回答审批", async () =>
 	const r = runtime(AGENT, conv.id);
 	try {
 		assert.equal(await r.send("慢慢数"), "started");
-		await waitFor(() => r.busy);
+		// 预检时宿主已经 busy，但 Pi 还不能接收插话；此处验证真正执行时的审批分流。
+		await waitFor(() => r.busy && !!r.session?.isStreaming);
 		// 复用 Mock 的慢任务制造忙会话，直接插入审批记录，不修改 Mock。
 		const id = "interject-approval";
 		db.prepare("INSERT INTO requests(id, agent_id, conversation_id, task_id, kind, payload, status, created_at) VALUES(?,?,?,NULL,'approval',?,'pending',?)")

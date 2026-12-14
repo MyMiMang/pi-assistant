@@ -18,7 +18,7 @@ async function fixture(initial = false) {
   getAllTools:()=>[...definitions.values()], getActiveTools:()=>active,
   setActiveTools:(names:string[])=>{active=names;},
  } as unknown as ExtensionAPI;
- await toolPacksExtension(["browser"],initial?["browser"]:[])(pi);
+ await toolPacksExtension(["browser", "automation"],initial?["browser"]:[])(pi);
  const ctx = {model:{provider:"codex",api:"codex-app-server"}};
  const emit = async (name:string,event:any={},context=ctx) => {
   const values=[]; for(const fn of hooks.get(name)??[]) values.push(await fn(event,context)); return values;
@@ -101,4 +101,9 @@ test("仅 CLI 附目录与稳定预置提示，必填标记及隐藏工具隔离
  assert.doesNotMatch(JSON.stringify(await f.activate()),/run_pack_tool/);
  f.ctx.model.provider="fixture"; f.ctx.model.api="fixture-acp-native";
  assert.doesNotMatch(JSON.stringify(await f.activate()),/run_pack_tool/);
+});
+
+test("启用前的自动化提示区分主动跟进和不受免打扰限制的持久等待", async () => {
+ const f = await fixture();
+ assert.match(f.definitions.get("activate_tools")!.description, /followup_schedule.*主动性.*免打扰.*task_wait.*不受免打扰/);
 });

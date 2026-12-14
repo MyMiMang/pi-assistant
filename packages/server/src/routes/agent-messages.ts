@@ -5,6 +5,7 @@ import { validateReceipt, validVersion } from "./agent-receipts.ts";
 import { withReceipt } from "../agent-receipts.ts";
 import { createDispatch, resumeDispatch, sendUserInput } from "../agent-runtime/delegation-actions.ts";
 import { DelegationConflict } from "../agent-runtime/delegation-store.ts";
+import { isSessionCompacting } from "../pi-adapter/index.ts";
 import { isStopCommand } from "../interject.ts";
 import { attachmentInputFor, fileInfo, getFile } from "../files.ts";
 import { getMessageByClientId, insertMessage, listMessages } from "../messages.ts";
@@ -80,7 +81,7 @@ export function mountAgentMessageRoutes(app: Hono<Env>) {
 		if (files.length !== (b.attachments?.length ?? 0)) return c.json({ error: "部分附件已不可用；本次未送达。" }, 400);
 		const text = (b.text ?? "").slice(0, 100_000);
 		if (!text.trim() && !files.length) return c.json({ error: "empty" }, 400);
-		if (runtime(id, conv).session?.isCompacting && (!isStopCommand(text) || files.length)) return c.json({ error: "正在整理上下文，本次未发送。请等整理结束后再发送。" }, 409);
+		if (isSessionCompacting(runtime(id, conv).session) && (!isStopCommand(text) || files.length)) return c.json({ error: "正在整理上下文，本次未发送。请等整理结束后再发送。" }, 409);
 		if (link && !files.length && isStopCommand(text)) return c.json({error:"停止指令不能用于续跑"},400);
 		const delegated = !!(receipt || link || (b.delegated ?? /^【[^】]*(?:总管|派单|审查|整改)[^】]*】/.test(text.trimStart())));
 		const input = { agentId:id, conversationId:conv, role:"user" as const, content:text, replyToId:b.replyToId ?? null,

@@ -70,6 +70,7 @@ export function SidebarPersonalFolders({ agents, current, query, moveId, onClose
 		inFlight.current = true;
 		setBusy(true);
 		setError("");
+		setNotice("");
 		try {
 			await write();
 			await useStore.getState().loadAgents().catch(() => setNotice("操作已保存，但列表刷新失败，请刷新页面重试。"));
@@ -153,7 +154,12 @@ export function SidebarPersonalFolders({ agents, current, query, moveId, onClose
 					<Button size="sm" variant="primary" disabled={!pickable.length || !available} onClick={() => changeDialog({ kind: "move" })}>移动 {pickable.length} 个</Button>
 					<Button size="sm" variant="ghost" onClick={() => setSelected(null)}>取消</Button>
 				</div>}
-				{notice && <p role="status" className="px-2 text-xs text-mut">{notice}</p>}
+				{notice && (
+					<div role="status" className="flex items-start justify-between gap-1 px-2 text-xs text-mut" data-testid="folder-notice">
+						<span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{notice}</span>
+						<button type="button" className="shrink-0 leading-none text-mut2 hover:text-fg" aria-label="关闭提示" onClick={() => setNotice("")}>×</button>
+					</div>
+				)}
 				{folders?.length ? (
 				<div ref={drag.zone} onClickCapture={drag.guardClick} onPointerDownCapture={drag.resetClick}>
 					{folders.map((f) => folderRow(f.id, f.name))}{folderRow("", UNCATEGORIZED)}

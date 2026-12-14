@@ -122,13 +122,38 @@ test("外部 provider：等待未变化只在程序里检查（不唤醒），�
 	assert.equal(wakes.length, 1, "已 fired 不再重复唤醒");
 });
 
+test("初次登记与去重使用同一检查时间；本地先查一次再按间隔退避，纯到点和外部不提前查", async () => {
+	reset();
+	makeSubagent("live", "running");
+	const input = { subagentId: "live", reason: "等本地", checkIntervalMs: 60_000 };
+	const local = W.registerWait("tw-a", conv, input);
+	const dueAt = now() + 300_000;
+	const clock = W.registerWait("tw-a", conv, { reason: "等到点", dueAt });
+	const gh = W.registerWait("tw-a", conv, { reason: "等 CI", githubRun: { repo: "x/y" }, checkIntervalMs: 60_000 });
+	assert.equal(local.next_check_at, local.created_at);
+	assert.equal(clock.next_check_at, dueAt);
+	assert.equal(gh.next_check_at, gh.created_at + 60_000);
+	const t = now();
+	await W.tickWaits(t);
+	await W.tickWaits(t + 30_000);
+	assert.equal(W.getWait(local.id)?.check_count, 1);
+	assert.equal(W.getWait(local.id)?.next_check_at, t + 60_000);
+	assert.equal(W.getWait(clock.id)?.check_count, 0);
+	assert.equal(W.getWait(gh.id)?.check_count, 0);
+	assert.equal(wakes.length, 0);
+	const dup = W.registerWait("tw-a", conv, input);
+	assert.equal(dup.id, local.id);
+	assert.equal(dup.next_check_at, dup.updated_at);
+});
+
 test("兜底：事件丢了，定时检查发现任务已结束也会唤醒一次", async () => {
 	reset();
 	makeTask("t2", "failed", null, "编译报错：缺少依赖");
 	const w = W.registerWait("tw-a", conv, { taskId: "t2", reason: "等构建，失败就换依赖再试", checkIntervalMs: 60_000 });
 	const t0 = now();
-	await W.tickWaits(t0 + 30_000);
-	assert.equal(wakes.length, 0, "间隔没到不检查不唤醒");
+	assert.equal(w.next_check_at, w.created_at);
+	await W.tickWaits(t0);
+	assert.equal(wakes.length, 1, "登记前已经失败的任务首次巡检就要唤醒");
 	await W.tickWaits(t0 + 61_000);
 	assert.equal(wakes.length, 1);
 	assert.match(wakes[0].prompt, /编译报错：缺少依赖/);

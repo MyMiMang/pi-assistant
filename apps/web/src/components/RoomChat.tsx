@@ -11,6 +11,7 @@ import { mergeMessages } from "../selection";
 import { ROOM_PAGE, useStore } from "../store";
 import type { Agent, Message, Room } from "../types";
 import { Activity, BotPart, SideToggle, SystemMsg, UserMsg } from "./Chat";
+import { useWindowDragReset } from "./Attachments";
 import { ChatHistorySearch } from "./ChatHistorySearch";
 import { sameParts } from "./ChatMessages";
 import { HostControlBar } from "./HostControl";
@@ -63,6 +64,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	const stick = useRef(true);
 	const [settings, setSettings] = useState(false);
 	const [drag, setDrag] = useState(false);
+	useWindowDragReset(drag, () => setDrag(false));
 	const { older, resetOlder, loadOlder } = useRoomOlderLoader(
 		roomId,
 		scroller,
@@ -106,7 +108,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	const historySend = useHistorySendFeedback(!!win?.hasNewer, roomId, returnLatest);
 	const onRecall = useCallback((m: Message) => recallActions(cbRef.current.rKey).onRecall(m), []);
 	const onReedit = useCallback((text: string) => recallActions(cbRef.current.rKey).onReedit(text), []);
-	const replyCtx = useReplyContext(onQuote, undefined, undefined, onRecall);
+	const replyCtx = useReplyContext(onQuote, undefined, undefined, onRecall, rKey);
 	const { handleScroll, pinToBottom } = useChatScrollStick(scroller, stick, readingHistory, room ? roomId : "");
 	const scrollRaf = useRef(0);
 	useLayoutEffect(() => {
@@ -124,6 +126,8 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 	);
 	useEffect(() => {
 		stick.current = true;
+		setSettings(false);
+		setDrag(false);
 		const open = (e: Event) => (e as CustomEvent).detail === roomId && setSettings(true);
 		window.addEventListener("pia:room-settings", open);
 		return () => window.removeEventListener("pia:room-settings", open);
@@ -146,7 +150,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 			onDragOver={(e) => {
 				if (e.dataTransfer.types.includes("Files")) (e.preventDefault(), setDrag(true));
 			}}
-			onDragLeave={(e) => e.currentTarget === e.target && setDrag(false)}
+			onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDrag(false)}
 			onDrop={(e) => {
 				e.preventDefault();
 				setDrag(false);
@@ -167,7 +171,7 @@ export default function RoomChat({ roomId }: { roomId: string }) {
 					</small>
 				</div>
 				<div className="pa-head-actions">
-					<ChatHistorySearch scope={{ roomId }} onJump={searchJump} onLatest={() => void returnLatest()} onCancel={clear} />
+					<ChatHistorySearch scope={{ roomId }} inHistoryWindow={!!win} onJump={searchJump} onLatest={() => void returnLatest()} onCancel={clear} />
 					<RoomWorkButtons key={room.id} room={room} />
 					<SubagentTasks room={room.id} />
 					<button className="pa-chip" onClick={() => setSettings(true)} data-testid="room-settings-btn" title="群设置">

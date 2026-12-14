@@ -10,7 +10,7 @@ export class TurnInputs {
 	private readonly texts = new Map<string,string>();
 	private readonly consumed = new Set<string>();
 	private readonly links = new Map<string,string>();
-	private readonly hidden = new Map<string,{ source?:string; resolve:(ok:boolean)=>void }>();
+	private readonly hidden = new Map<string,{ source?:string; resolve:(ok:boolean)=>void; ack: Promise<boolean> }>();
 	private primary?: string;
 	private current?: string;
 	constructor(private readonly cid: string, private readonly steering: string[]) {}
@@ -70,14 +70,15 @@ export class TurnInputs {
 	}
 	/** 隐藏回执调用返回时可能只排了队。SDK 真正开始该条消息后才能确认投递。 */
 	expect(text: string, source?: string) {
-		return new Promise<boolean>(resolve => {
-			if (this.hidden.has(text)) return resolve(false);
-			this.hidden.set(text,{source,resolve});
-		});
+		if (this.hidden.has(text)) return;
+		let accept!: (ok: boolean) => void;
+		const ack = new Promise<boolean>(resolve => { accept = resolve; });
+		this.hidden.set(text, { source, resolve: accept, ack });
+		return ack;
 	}
-	ack(text: string, accepted: boolean) {
+	ack(text: string, accepted: boolean, expected?: Promise<boolean>) {
 		const item = this.hidden.get(text);
-		if (!item) return;
+		if (!item || (expected && item.ack !== expected)) return;
 		this.hidden.delete(text);
 		if (accepted && item.source) this.continueSource(item.source);
 		item.resolve(accepted);

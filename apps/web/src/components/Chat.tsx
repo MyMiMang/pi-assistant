@@ -17,7 +17,7 @@ import { useStore } from "../store";
 import { resolveLayout, useWindowWidth } from "../layout";
 import { useWorkspace } from "../workspace";
 import type { Agent, Attachment, Message } from "../types";
-import { AttachButton, AttachTray, pasteFiles, useAttachUploader } from "./Attachments";
+import { AttachButton, AttachTray, pasteFiles, useAttachUploader, useWindowDragReset } from "./Attachments";
 import { Avatar, Button, cx, fmtSize } from "./ui";
 import { ConversationMenu } from "./Conversations";
 import { ChatProjectsButton } from "./ChatProjects";
@@ -58,6 +58,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 	/** 上一次「贴顶部自动加载」时的滚动位置：同一次停在顶部只自动加载一页（见 onScroll）。 */
 	const lastAutoTop = useRef<number | null>(null);
 	const [drag, setDrag] = useState(false);
+	useWindowDragReset(drag, () => setDrag(false));
 	const composer = useRef<{ addFiles: (f: FileList | File[]) => void; focus: (atEnd?: boolean) => void }>(null);
 	const composerWrap = useRef<HTMLDivElement>(null);
 	// ---- 引用回复：draft 按「助理 + 对话」分桶；右键 / 长按只是辅助入口
@@ -90,7 +91,12 @@ export default function Chat({ agentId }: { agentId: string }) {
 		return ok;
 	}, [latest]);
 	const historySend = useHistorySendFeedback(!!st?.window?.hasNewer, rKey, returnLatest);
-	const [forkNotice, setForkNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+	const [forkNotice, setForkNotice] = useState<{ kind: "ok" | "error"; scope: string; text: string } | null>(null);
+	const curScope = `${agentId}:${convId ?? ""}`;
+	useEffect(() => {
+		setDrag(false);
+		setForkNotice((cur) => (cur?.scope === curScope ? cur : null));
+	}, [curScope]);
 	// 「从这条消息另开新对话」：用 Pi 公开 fork 在服务端建分支对话；切到新对话并把正文放回输入框（不自动发）。
 	const onFork = useCallback(async (m: Message) => {
 		const { convId: cid, agentId: aid } = cbRef.current;
@@ -102,21 +108,28 @@ export default function Chat({ agentId }: { agentId: string }) {
 			setComposerDraft(replyDraftKey.agent(aid, r.conversationId), r.draft ?? "");
 			await useStore.getState().loadConversations(aid);
 			await useStore.getState().switchConversation(aid, r.conversationId);
-			setForkNotice({ kind: "ok", text: r.draft ? "已从这条消息另开新对话，原文放回输入框了，改完自己发。" : "已从这条消息另开新对话。" });
+			setForkNotice({ kind: "ok", scope: `${aid}:${r.conversationId}`, text: r.draft ? "已从这条消息另开新对话，原文放回输入框了，改完自己发。" : "已从这条消息另开新对话。" });
 			composer.current?.focus(true);
 		} catch (e) {
-			setForkNotice({ kind: "error", text: forkErrorMessage(e) });
+			if (cbRef.current.agentId === aid && cbRef.current.convId === cid) {
+				setForkNotice({ kind: "error", scope: `${aid}:${cid}`, text: forkErrorMessage(e) });
+			}
 		}
 	}, []);
 	const onRecall = useCallback((m: Message) => recallActions(cbRef.current.rKey).onRecall(m), []);
 	const onReedit = useCallback((text: string) => recallActions(cbRef.current.rKey).onReedit(text), []);
-	const replyCtx = useReplyContext(onQuote, onFork, canFork, onRecall);
+	const replyCtx = useReplyContext(onQuote, onFork, canFork, onRecall, rKey);
 	const { handleScroll, pinToBottom } = useChatScrollStick(scroller, stick, readingHistory, agent ? rKey : "");
 	const running = agent?.status === "running";
+	const compacting = useMemo(() => list.some((m) => m.role === "card" && m.meta.kind === "compaction-progress" && m.status === "streaming"), [list]);
 	const isLiveTail = !!running && !st?.window;
 	const lastRow = rows[rows.length - 1];
 	const pendingTurn = isLiveTail && lastRow?.kind !== "bot"; // 刚发出、还没有任何输出：先显示“正在思考…”
 	const scrollRaf = useRef(0);
+	useLayoutEffect(() => {
+		stick.current = true;
+		lastAutoTop.current = null;
+	}, [agentId, convId]);
 	useLayoutEffect(() => {
 		if (!stick.current || !scroller.current || scrollRaf.current) return;
 		scrollRaf.current = requestAnimationFrame(() => {
@@ -146,9 +159,6 @@ export default function Chat({ agentId }: { agentId: string }) {
 			else el.scrollTop = el.scrollHeight - h;
 		});
 	};
-	useEffect(() => {
-		stick.current = true;
-	}, [agentId]);
 	const reactions = useMemo(() => computeReactions(rows, isLiveTail), [rows, isLiveTail]);
 	const projHydrate = useRef<{ convId: string | null; settled: boolean; lastSig: string; ver: number }>({ convId: null, settled: false, lastSig: "", ver: 0 });
 	const rawProjectSig = useMemo(() => {
@@ -181,7 +191,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 			onDragOver={(e) => {
 				if (e.dataTransfer.types.includes("Files")) (e.preventDefault(), setDrag(true));
 			}}
-			onDragLeave={(e) => e.currentTarget === e.target && setDrag(false)}
+			onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDrag(false)}
 			onDrop={(e) => {
 				e.preventDefault();
 				setDrag(false);
@@ -198,7 +208,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 					<AgentStatusLine agent={agent} conversation={convId ?? undefined} list={list} onJump={jump} />
 				</div>
 				<div className="pa-head-actions">
-					<ChatHistorySearch scope={{ agentId, conversationId: convId }} onJump={searchJump} onLatest={() => void returnLatest()} onCancel={clear} />
+					<ChatHistorySearch scope={{ agentId, conversationId: convId }} inHistoryWindow={!!st?.window} onJump={searchJump} onLatest={() => void returnLatest()} onCancel={clear} />
 					{agent.scope === "room" && agent.room_id && (
 						<button className="pa-chip" data-testid="back-to-room" onClick={() => void useStore.getState().selectRoom(agent.room_id!)} title="这是群专属助理，返回它所在的群">
 							<Users className="pa-ic" />
@@ -296,7 +306,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 			</div>
 			{replyCtx.menuEl}
 			{jumpState && !quote && <JumpHint s={jumpState.s} onRetry={retryJump} />}<JumpToLatest scroller={scroller} wrap={composerWrap} messages={list} scopeKey={rKey} extraCount={st?.window?.newCount ?? 0} onLatest={st?.window ? () => void returnLatest() : undefined} />
-			{forkNotice && (
+			{forkNotice && forkNotice.scope === curScope && (
 				<div className={cx("pa-fork-notice", forkNotice.kind === "error" && "error")} role="status" data-testid="fork-notice">
 					<span>{forkNotice.text}</span>
 					<button type="button" aria-label="关闭提示" onClick={() => setForkNotice(null)}>
@@ -304,7 +314,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 					</button>
 				</div>
 			)}
-			<Composer onSend={() => { if (!st?.window?.hasNewer) latest(); }} onBeforeSend={delLink.clearOrdinary} onOrdinarySent={delLink.noteOrdinarySent} onContinueConflict={delLink.refreshOnConflict} continueTarget={delLink.continueTarget} onCancelContinue={delLink.clearContinue} onSentInHistory={historySend.markSent} historySend={historySend.state} onViewLatest={() => void historySend.viewLatest()} onDismissHistorySend={historySend.dismiss} ref={composer} agentId={agentId} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
+			<Composer onSend={() => { if (!st?.window?.hasNewer) latest(); }} onBeforeSend={delLink.clearOrdinary} onOrdinarySent={delLink.noteOrdinarySent} onContinueConflict={delLink.refreshOnConflict} continueTarget={delLink.continueTarget} onCancelContinue={delLink.clearContinue} onSentInHistory={historySend.markSent} historySend={historySend.state} onViewLatest={() => void historySend.viewLatest()} onDismissHistorySend={historySend.dismiss} ref={composer} agentId={agentId} convId={convId} compacting={compacting} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
 		</div>
 	);
 }
@@ -322,11 +332,15 @@ function ThreadSkeleton() {
 }
 
 // ------------------------------------------------------------------ 悬浮输入框：拖拽文件 / 粘贴图片
-function Composer({ onSend, onBeforeSend, onOrdinarySent, onContinueConflict, continueTarget, onCancelContinue, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onBeforeSend: () => void; onOrdinarySent: (m: Message) => void; onContinueConflict: () => void; continueTarget: DelegationItem | null; onCancelContinue: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void; focus: (atEnd?: boolean) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
+function Composer({ onSend, onBeforeSend, onOrdinarySent, onContinueConflict, continueTarget, onCancelContinue, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, agentId, convId, compacting, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onBeforeSend: () => void; onOrdinarySent: (m: Message) => void; onContinueConflict: () => void; continueTarget: DelegationItem | null; onCancelContinue: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; agentId: string; convId: string | null; compacting: boolean; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void; focus: (atEnd?: boolean) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
 	const [sendErr, setSendErr] = useState("");
 	const agents = useStore((s) => s.agents);
 	// 草稿按「助理 + 对话」分桶（replyKey 复用回复草稿的键）：切对话 / fork 切换不丢字、不串对话
 	const draftKey = replyKey;
+	const draftKeyRef = useRef(draftKey);
+	draftKeyRef.current = draftKey;
+	useEffect(() => { setSendErr(""); }, [draftKey]);
+	useEffect(() => { if (!compacting) setSendErr((prev) => (prev.includes("正在整理上下文") ? "" : prev)); }, [compacting]);
 	const text = useComposerDrafts((s) => s.drafts[draftKey] ?? "");
 	const setText = (v: string) => setComposerDraft(draftKey, v);
 	const { files, setFiles, pending, uploading, error: upErr, setError: setUpErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => upload(agentId, f, progress, signal), draftKey);
@@ -412,14 +426,22 @@ function Composer({ onSend, onBeforeSend, onOrdinarySent, onContinueConflict, co
 				{quote && <ReplyBar reply={quote} quoteLabel={replyLabel} mentionLabel={null} onCancel={() => { clearReplyDraft(replyKey); focusTa(); }} onJump={onJump} jump={jumpState ? { s: jumpState.s, retry: onRetryJump } : null} />}
 				{continueTarget && <ContinueDelegationBar item={continueTarget} agents={agents} onCancel={() => { onCancelContinue(); focusTa(); }} />}
 				{historySend && <HistorySendNotice state={historySend} onViewLatest={onViewLatest} onDismiss={onDismissHistorySend} />}
-				{sendErr && <div className="pb-2 text-xs text-red-600 dark:text-red-400" data-testid="send-error">{sendErr}</div>}
+				{sendErr && (
+					<div className="flex items-start justify-between gap-2 pb-2 text-xs text-red-600 dark:text-red-400" role="alert" data-testid="send-error">
+						<span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{sendErr}</span>
+						<button type="button" className="shrink-0 leading-none text-current opacity-70 hover:opacity-100" aria-label="关闭发送错误提示" onClick={() => setSendErr("")}>×</button>
+					</div>
+				)}
 				<AttachTray files={files} pending={pending} uploading={uploading} error={upErr} onRemove={(id) => setFiles((x) => x.filter((y) => y.fileId !== id))} onRemovePending={removePending} />
 				<textarea
 					ref={ta}
 					rows={1}
 					value={text}
 					onChange={(e) => setText(e.target.value)}
-					onPaste={(e) => void pasteFiles(e, (fs) => void addFiles(fs), setUpErr)}
+					onPaste={(e) => {
+						const pasteKey = draftKeyRef.current;
+						void pasteFiles(e, (fs) => { if (draftKeyRef.current === pasteKey) void addFiles(fs); }, { onError: (msg) => { if (draftKeyRef.current === pasteKey) setUpErr(msg); }, shouldAccept: () => draftKeyRef.current === pasteKey });
+					}}
 					{...keys.handlers}
 					placeholder={running ? t("可以随时补充或改要求，说「停」就停下") : t("给 {name} 发消息…", { name })}
 				/>
@@ -434,7 +456,7 @@ function Composer({ onSend, onBeforeSend, onOrdinarySent, onContinueConflict, co
 					{/* 麦克风固定贴在发送键左侧（同一行、不换行）；提示 / 「去设置」由组件渲染到独立 status 行，不挤右组 */}
 					<VoiceInput
 						agentId={agentId}
-						conversationId={useStore.getState().convs[agentId]?.current}
+						conversationId={convId ?? undefined}
 						textareaRef={ta}
 						value={text}
 						replyTo={quote?.messageId ?? null}

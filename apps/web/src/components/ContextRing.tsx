@@ -72,6 +72,9 @@ export function ContextRing({ agentId, running }: { agentId: string; running: bo
 			});
 	}, [cid]);
 	useEffect(() => {
+		setOpen(false);
+	}, [agentId, cid]);
+	useEffect(() => {
 		load();
 	}, [load, running, modelKey]);
 	useEffect(() => {

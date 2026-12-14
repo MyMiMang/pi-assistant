@@ -343,6 +343,7 @@ export function DelegationBar({ agentId, conversationId }: { agentId: string; co
 	const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
 	const [now, setNow] = useState(() => Date.now());
 	const navGenRef = useRef(0);
+	const pendingNavAgentRef = useRef<string | null>(null);
 	const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const clearConfirmTimer = () => {
@@ -350,12 +351,16 @@ export function DelegationBar({ agentId, conversationId }: { agentId: string; co
 		clearTimeout(confirmTimerRef.current);
 		confirmTimerRef.current = null;
 	};
-	useEffect(() => () => clearConfirmTimer(), []);
+	useEffect(() => () => { clearConfirmTimer(); navGenRef.current++; pendingNavAgentRef.current = null; }, []);
 
 	useEffect(() => {
+		if (pendingNavAgentRef.current !== agentId) {
+			navGenRef.current++;
+			pendingNavAgentRef.current = null;
+		}
 		clearConfirmTimer();
 		setExpanded(false); setBusyIds({}); setConfirmCancelId(null); setActionErrors({});
-	}, [scopeKey]);
+	}, [scopeKey, agentId]);
 
 	const { visible, ended } = useMemo(
 		() => partitionDelegations(items, { agentId, conversationId, now }),
@@ -372,7 +377,10 @@ export function DelegationBar({ agentId, conversationId }: { agentId: string; co
 
 	const handleJump = (item: DelegationItem) => {
 		const navGen = ++navGenRef.current;
-		void jumpToDelegationTarget(item, useStore, () => navGen === navGenRef.current);
+		pendingNavAgentRef.current = item.targetAgentId;
+		void jumpToDelegationTarget(item, useStore, () => navGen === navGenRef.current).finally(() => {
+			if (navGen === navGenRef.current) pendingNavAgentRef.current = null;
+		});
 	};
 
 	const runAction = async (item: DelegationItem, kind: BusyKind, path: string, json: Record<string, unknown>) => {

@@ -89,11 +89,30 @@ export default function PetWindow() {
 	// 单击 / 双击 / 拖动
 	const down = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
 	const clickTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const runTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const clearDragRun = useCallback(() => {
+		down.current = null;
+		clearTimeout(runTimer.current);
+		setGreet((g) => (g === "running-left" || g === "running-right" ? null : g));
+	}, []);
+	useEffect(() => {
+		window.addEventListener("blur", clearDragRun);
+		return () => {
+			window.removeEventListener("blur", clearDragRun);
+			clearTimeout(clickTimer.current);
+			clearTimeout(runTimer.current);
+		};
+	}, [clearDragRun]);
 	const onPointerDown = (e: React.PointerEvent) => {
 		if (e.button !== 0) return;
+		clearTimeout(runTimer.current);
 		down.current = { x: e.screenX, y: e.screenY, dragged: false };
 	};
 	const onPointerMove = (e: React.PointerEvent) => {
+		if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+			if (down.current || greet === "running-left" || greet === "running-right") clearDragRun();
+			return;
+		}
 		const d = down.current;
 		if (!d || d.dragged) return;
 		if (Math.abs(e.screenX - d.x) + Math.abs(e.screenY - d.y) > 4) {
@@ -106,7 +125,11 @@ export default function PetWindow() {
 		const d = down.current;
 		down.current = null;
 		if (!d) return;
-		if (d.dragged) return setTimeout(() => setGreet(null), 600);
+		if (d.dragged) {
+			clearTimeout(runTimer.current);
+			runTimer.current = setTimeout(() => setGreet((g) => (g === "running-left" || g === "running-right" ? null : g)), 600);
+			return;
+		}
 		clearTimeout(clickTimer.current);
 		clickTimer.current = setTimeout(() => {
 			setMenu(false);
@@ -244,6 +267,7 @@ export default function PetWindow() {
 					onPointerDown={onPointerDown}
 					onPointerMove={onPointerMove}
 					onPointerUp={onPointerUp}
+					onPointerCancel={clearDragRun}
 					onDoubleClick={onDouble}
 					onContextMenu={(e) => {
 						e.preventDefault();

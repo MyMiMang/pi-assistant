@@ -14,7 +14,7 @@ type LoadedSearch = SearchPage & { query: string };
 const TITLE = "搜索聊天记录";
 const EMPTY: LoadedSearch = { items: [], nextCursor: null, query: "" };
 
-type Navigation = { onJump: (id: string) => Promise<JumpOutcome>; onLatest: () => void; onCancel: () => void };
+type Navigation = { onJump: (id: string) => Promise<JumpOutcome>; onLatest: () => void; onCancel: () => void; inHistoryWindow?: boolean };
 
 export function ChatHistorySearch({ scope, ...navigation }: { scope: Scope } & Navigation) {
 	const isRoom = "roomId" in scope;
@@ -26,7 +26,7 @@ export function ChatHistorySearch({ scope, ...navigation }: { scope: Scope } & N
 	return <SearchButton key={JSON.stringify([path, conversationId])} path={path} conversationId={conversationId} disabled={!isRoom && !conversationId} {...navigation} />;
 }
 
-function SearchButton({ path, conversationId, disabled, onJump, onLatest, onCancel }: { path: string; conversationId: string | null; disabled: boolean } & Navigation) {
+function SearchButton({ path, conversationId, disabled, onJump, onLatest, onCancel, inHistoryWindow }: { path: string; conversationId: string | null; disabled: boolean } & Navigation) {
 	const [open, setOpen] = useState(false);
 	const [started, setStarted] = useState(false);
 	const [viewing, setViewing] = useState(false);
@@ -35,6 +35,11 @@ function SearchButton({ path, conversationId, disabled, onJump, onLatest, onCanc
 	const picked = useRef<HTMLButtonElement>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const attempt = useRef(0);
+	const prevInHistory = useRef(!!inHistoryWindow);
+	useEffect(() => {
+		if (prevInHistory.current && !inHistoryWindow) setViewing(false);
+		prevInHistory.current = !!inHistoryWindow;
+	}, [inHistoryWindow]);
 	const close = useCallback(() => {
 		attempt.current++;
 		onCancel();

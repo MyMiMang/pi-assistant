@@ -16,7 +16,7 @@ export function shouldSuggestModelSwitch(status: string, reason: string): boolea
 }
 
 /** Chat and manual dialog render the same durable progress message. */
-export function CompactionProgress({ m, showCancel = true, onSwitchModel }: { m: Message; showCancel?: boolean; onSwitchModel?: () => void }) {
+export function CompactionProgress({ m, showCancel = true, superseded = false, onSwitchModel }: { m: Message; showCancel?: boolean; superseded?: boolean; onSwitchModel?: () => void }) {
 	const [cancelling, setCancelling] = useState(false);
 	const [resuming, setResuming] = useState(false);
 	const [error, setError] = useState("");
@@ -35,7 +35,7 @@ export function CompactionProgress({ m, showCancel = true, onSwitchModel }: { m:
 	const focus = typeof m.meta.focus === "string" ? m.meta.focus.trim() : "";
 	const canTarget = showCancel && !!m.conversation_id && !m.task_id && !m.subagent_id;
 	const canPause = canTarget && running;
-	const canResume = canTarget && !running && !done && m.meta.canResume !== false;
+	const canResume = canTarget && !running && !done && !superseded && m.meta.canResume !== false;
 	const suggestSwitch = shouldSuggestModelSwitch(m.status, errorReason);
 	const title = done
 		? "上下文已整理"

@@ -129,7 +129,7 @@ test("终态去重（notify 先到）：晚注册的等待不再唤醒，目的�
 		assert.equal(waked, 0);
 		// 晚注册：模型在 notify 唤醒后的这一轮才登记等待
 		const w = W.registerWait("sub-test", conv, { subagentId: r.id, reason: "等它完成后把结果汇总给用户" });
-		await W.tickWaits(Date.now() + 6 * 60_000); // 新登记的子代理等待兜底检查在 5 分钟后
+		await W.tickWaits(Date.now()); // 本地帮手已结束，首次巡检就应检查是否已经送达
 		await tick();
 		assert.equal(waked, 0, "已由 notify 送达：等待不再唤醒（不双回合）");
 		assert.equal(W.getWait(w.id)!.delivery_status, "delivered", "等待被标记已送达，终态不丢");

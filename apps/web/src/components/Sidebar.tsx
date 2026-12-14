@@ -232,6 +232,7 @@ function DeleteAgent({ id, onClose }: { id: string | null; onClose: () => void }
 	const agent = useStore((s) => s.agents.find((a) => a.id === id));
 	const [busy, setBusy] = useState(false);
 	const [err, setErr] = useState("");
+	useEffect(() => { setErr(""); }, [id]);
 	const go = async () => {
 		if (!id) return;
 		setBusy(true);

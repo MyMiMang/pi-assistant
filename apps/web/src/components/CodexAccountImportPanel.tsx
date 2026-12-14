@@ -5,6 +5,7 @@
  */
 import { AlertTriangle, CheckCircle2, FileJson, Info, Loader2, Trash2, Upload, X } from "lucide-react";
 import { useId, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
+import { useWindowDragReset } from "./Attachments";
 import {
 	CODEX_IMPORT_MAX_BYTES,
 	CODEX_IMPORT_MAX_FILES,
@@ -137,6 +138,11 @@ export function CodexAccountImportPanel({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [result, setResult] = useState<CodexImportResult | null>(null);
+
+	useWindowDragReset(dragging, () => {
+		dragDepthRef.current = 0;
+		setDragging(false);
+	});
 
 	const totalFileBytes = files.reduce((sum, f) => sum + f.bytes, 0);
 	const estimatedPayloadBytes = totalFileBytes + utf8Bytes(text);

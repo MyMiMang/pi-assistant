@@ -293,6 +293,10 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 		startDrag(e.clientX);
 		const onWinMove = (ev: PointerEvent) => {
 			if (ev.pointerId !== activePointerId.current) return;
+			if (ev.pointerType === "mouse" && (ev.buttons & 1) === 0) {
+				dragHandlersRef.current.endDrag(null, true);
+				return;
+			}
 			dragHandlersRef.current.moveDrag(ev.clientX);
 		};
 		const onWinUp = (ev: PointerEvent) => {
@@ -317,6 +321,10 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 	};
 	const onTrackPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
 		if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
+		if (dragging.current && e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+			endDrag(null, true);
+			return;
+		}
 		moveDrag(e.clientX);
 	};
 	const onTrackPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -413,7 +421,7 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 				</p>
 			)}
 
-			<div ref={trackRef} className="pa-think-track" onPointerDown={onTrackPointerDown} onPointerMove={onTrackPointerMove} onPointerUp={onTrackPointerUp} onPointerCancel={onTrackPointerCancel}>
+			<div ref={trackRef} className="pa-think-track" onPointerDown={onTrackPointerDown} onPointerMove={onTrackPointerMove} onPointerUp={onTrackPointerUp} onPointerCancel={onTrackPointerCancel} onLostPointerCapture={onTrackPointerCancel}>
 				<div ref={innerRef} className="pa-think-track-inner" style={{ "--pa-think-pos": pos, "--pa-think-n": count - 1 } as CSSProperties}>
 					<div className="pa-think-rail" />
 					<div className="pa-think-fill" />

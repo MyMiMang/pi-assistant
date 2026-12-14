@@ -228,3 +228,35 @@ test("每段摘要独立超时；前段用时和等待确认不会消耗后段�
 	assert.equal(calls, plan.parts.length);
 	assert.equal(result.summary, "已有摘要与新增待办");
 });
+
+test("重建渠道只比较实际线路：请求头次序无关，原地改地址、协议、请求头或失去授权均中止", async () => {
+	for (const mode of ["reorder", "address", "api", "header", "auth", "stream", "authHeader"] as const) {
+		const target = model("route-fixture"), registered = { ...target };
+		const manager = SessionManager.inMemory();
+		const tail = manager.appendMessage(user("最近内容"));
+		const hook = getHook(boundedCompaction(), manager);
+		let changed = false, calls = 0;
+		const stream = () => {};
+		const registry = {
+			find: () => registered, hasConfiguredAuth: () => !(changed && mode === "auth"),
+			getProvider: () => ({
+				id: target.provider, baseUrl: target.baseUrl, authHeader: changed && mode === "authHeader",
+				headers: changed ? { b: "2", a: mode === "header" ? "new" : "1" } : { a: "1", b: "2" },
+				streamSimple: changed && mode === "stream" ? () => {} : stream,
+			}),
+			streamSimple: () => ({ result: async () => {
+				calls++;
+				changed = true;
+				if (mode === "address") registered.baseUrl = "mock://another";
+				if (mode === "api") registered.api = "different-api";
+				return reply("已保存进度");
+			} }),
+		};
+		const result = await hook({ reason: "manual", signal: new AbortController().signal, preparation: {
+			messagesToSummarize: [user("历史")], turnPrefixMessages: [], firstKeptEntryId: tail, tokensBefore: 500,
+		} }, { model: target, modelRegistry: registry, sessionManager: manager, getSystemPrompt: () => "", abort() {} });
+		assert.equal(calls, 1, mode);
+		if (mode === "reorder") assert.ok((result as { compaction?: unknown }).compaction);
+		else assert.deepEqual(result, { cancel: true }, mode);
+	}
+});
