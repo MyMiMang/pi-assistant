@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { type Fx, fmtMoney, fmtPct, fmtTok, refreshFx, useFx } from "./usage-fmt";
-import { Help, cx } from "./ui";
+import { Help, Select, cx } from "./ui";
 
 type Range = "today" | "7d" | "30d";
 interface Row {
@@ -223,10 +223,17 @@ function PriceSettings({ onChanged }: { onChanged: () => void }) {
 			</div>
 			<div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
 				<span className="text-mut">显示</span>
-				<select className="pa-input !h-8 !w-auto !px-2 text-sm" value={d.fx.display} onChange={(e) => void save({ fx: { display: e.target.value } })} data-testid="usage-currency">
-					<option value="CNY">人民币 ¥</option>
-					<option value="USD">美元 $</option>
-				</select>
+				<Select
+					className="!h-8 px-2 text-sm"
+					value={d.fx.display}
+					onChange={(v) => void save({ fx: { display: v } })}
+					testId="usage-currency"
+					ariaLabel="显示币种"
+					options={[
+						{ value: "CNY", label: "人民币 ¥" },
+						{ value: "USD", label: "美元 $" },
+					]}
+				/>
 				<span className="text-mut">汇率 1 美元 =</span>
 				<input className="pa-input !h-8 !w-20 !px-2 text-sm" type="number" step="0.01" min="0.01" defaultValue={d.fx.rate} onBlur={(e) => Number(e.target.value) > 0 && Number(e.target.value) !== d.fx.rate && void save({ fx: { rate: Number(e.target.value) } })} aria-label="汇率" data-testid="usage-rate" />
 				<span className="text-mut">元</span>
@@ -271,10 +278,17 @@ function OverrideForm({ m, ov, onSave }: { m: PriceModel; ov?: Override; onSave:
 			<div className="flex flex-wrap gap-1">
 				<button className={cx("pa-chip sm", mode === "discount" && "!bg-accent-soft !text-accent")} onClick={() => setMode("discount")} disabled={!m.price && !ov}>官方价打折</button>
 				<button className={cx("pa-chip sm", mode === "price" && "!bg-accent-soft !text-accent")} onClick={() => setMode("price")}>填单价</button>
-				<select className="pa-input ml-auto !h-7 !w-auto !px-1.5 text-xs" value={scope} onChange={(e) => setScope(e.target.value as "model")} aria-label="适用范围">
-					<option value="model">只这个模型</option>
-					<option value="provider">{m.providerName} 的全部模型</option>
-				</select>
+				<Select
+					className="ml-auto !h-7 max-w-full px-2 text-xs"
+					value={scope}
+					onChange={(v) => setScope(v as "model" | "provider")}
+					ariaLabel="适用范围"
+					testId="usage-price-scope"
+					options={[
+						{ value: "model", label: "只这个模型" },
+						{ value: "provider", label: `${m.providerName} 的全部模型` },
+					]}
+				/>
 			</div>
 			{mode === "discount" ? (
 				<label className="flex items-center gap-2">
@@ -284,10 +298,17 @@ function OverrideForm({ m, ov, onSave }: { m: PriceModel; ov?: Override; onSave:
 				</label>
 			) : (
 				<div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-					<select className="pa-input !h-8 !px-1.5 text-xs" value={cur} onChange={(e) => setCur(e.target.value as "CNY")} aria-label="币种">
-						<option value="CNY">元 / 百万</option>
-						<option value="USD">美元 / 百万</option>
-					</select>
+					<Select
+						className="!h-8 w-full px-2 text-xs"
+						value={cur}
+						onChange={(v) => setCur(v as "CNY" | "USD")}
+						ariaLabel="币种"
+						testId="usage-price-currency"
+						options={[
+							{ value: "CNY", label: "元 / 百万" },
+							{ value: "USD", label: "美元 / 百万" },
+						]}
+					/>
 					{(["input", "output", "cacheRead", "cacheWrite"] as const).map((f) => (
 						<input key={f} className="pa-input !h-8 !px-2 text-xs" type="number" step="0.01" min="0" placeholder={{ input: "输入", output: "输出", cacheRead: "读缓存（可空）", cacheWrite: "写缓存（可空）" }[f]} value={vals[f]} onChange={(e) => setVals({ ...vals, [f]: e.target.value })} aria-label={f} data-testid={`price-${f}`} />
 					))}

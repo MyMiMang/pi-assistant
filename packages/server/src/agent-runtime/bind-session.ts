@@ -141,7 +141,8 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				const fm = fastMetaOf(fastTracker?.snapshot());
 				// 失败时也保留已经收到的部分正文/思考；错误由程序显示，不再请求模型解释额度。
 				const { text, thinking: inline } = splitThinking(nativeMode ? cur.text : e.text);
-				const thinking = [cur.thinking.trim(), inline].filter(Boolean).join("\n\n");
+				// assistant_end 已统一检测未执行的工具调用；无 delta 的渠道也保留最终思考块。
+				const thinking = [nativeMode ? cur.thinking.trim() : e.thinking || cur.thinking.trim(), inline].filter(Boolean).join("\n\n");
 				const meta = { model: `${e.provider}/${e.model}`, ...(usage ? { usage } : {}), ...(thinking ? { thinking: thinking.slice(0, 20000) } : {}), ...(fm ? { fast: fm } : {}) };
 				lastAssistantMid = cur.id;
 				if (text.trim() || thinking || (e.hasToolCalls && !e.error)) runVisible = true;

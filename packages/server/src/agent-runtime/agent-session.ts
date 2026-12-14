@@ -3,6 +3,9 @@
  * 工作区、助理目录、系统规则、扩展（权限 / 审批 / 记忆身份）、技能清单和 MCP 只在这里拼一次，
  * 各调用方只给出差别：会话目录、续用的会话文件、模型、附加规则和扩展身份。
  */
+import { attachSendIntent } from "../pi-adapter/send-intent.ts";
+import { cleanEndpoint, effectiveRelayModel, scopedProtocol } from "../pi-adapter/relay-capabilities.ts";
+import { effectiveApi, effectiveBaseUrl } from "../pi-adapter/relay-protocols.ts";
 import { join } from "node:path";
 import { config } from "../config.ts";
 import { db } from "../db.ts";
@@ -10,8 +13,8 @@ import { workspaceOf } from "../files.ts";
 import { hostFileAccess } from "../host-control.ts";
 import { createNativePermissionContext } from "./native-acp-permission.ts";
 import { attachNativeTools, registerNativeSessionContext, addNativeSessionCleanup } from "../pi-adapter/cli-models/session-context.ts";
-import { models } from "../models.ts";
-import { createPiSession } from "../pi-adapter/index.ts";
+import { customProviders, models } from "../models.ts";
+import { createPiSession, type AgentSession } from "../pi-adapter/index.ts";
 import { skillFilterFor } from "../skill-scope.ts";
 import { skillPaths } from "../skills.ts";
 import { extensionsFor, integrationsFor } from "./extensions.ts";
@@ -57,4 +60,17 @@ export async function createAgentSession(a: AgentRow, o: {
 	const detach = attachNativeTools(session);
 	addNativeSessionCleanup(session.sessionId, () => { detach(); unregister(); native.dispose(); });
 	return session;
+}
+
+/** 主会话才接管中转能力和历史图片；帮手的 Codex 档位由共用帧选项传递。 */
+export function attachModelIntent(session: AgentSession) {
+	return attachSendIntent(session, (m) => {
+		const p = scopedProtocol(m.api) && customProviders?.list().find((p) => p.id === m.provider);
+		if (!p) return;
+		const row = p.models.find((x) => x.id === m.id && effectiveApi(p, x) === m.api && cleanEndpoint(effectiveBaseUrl(p, x)) === cleanEndpoint(m.baseUrl));
+		return row ? effectiveRelayModel(p, row).effectiveCapability ?? {} : {};
+	}, (m) => {
+		const current = models.getModel(m.provider, m.id);
+		return !!current && current.api === m.api && cleanEndpoint(current.baseUrl) === cleanEndpoint(m.baseUrl);
+	});
 }

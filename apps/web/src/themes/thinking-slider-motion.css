@@ -149,6 +149,28 @@
 	--pa-think-flow-color: color-mix(in srgb, var(--acc) 75%, transparent);
 	--pa-think-glow-color: color-mix(in srgb, var(--acc2, var(--acc)) 65%, transparent);
 }
+.pa-think[data-pa-think-level="ultra"] {
+	--pa-think-amb-name: pa-think-amb-rich;
+	--pa-think-amb-dur: 3.5s;
+	--pa-think-amb-amp: 2.9;
+	--pa-think-flow-dur: 5.5s;
+	--pa-think-flow-alpha: .32;
+	--pa-think-glow-dur: 4s;
+	--pa-think-glow-alpha: .38;
+	--pa-think-flow-color: color-mix(in srgb, var(--acc) 80%, transparent);
+	--pa-think-glow-color: color-mix(in srgb, var(--acc2, var(--acc)) 70%, transparent);
+}
+.pa-think[data-pa-think-level="persistent"] {
+	--pa-think-amb-name: pa-think-amb-rich;
+	--pa-think-amb-dur: 3s;
+	--pa-think-amb-amp: 3.1;
+	--pa-think-flow-dur: 5s;
+	--pa-think-flow-alpha: .35;
+	--pa-think-glow-dur: 3.5s;
+	--pa-think-glow-alpha: .42;
+	--pa-think-flow-color: color-mix(in srgb, var(--acc) 85%, transparent);
+	--pa-think-glow-color: color-mix(in srgb, var(--acc2, var(--acc)) 75%, transparent);
+}
 
 /* 颜色流动（配合 animation-direction: alternate 来回扫，不跳帧） */
 @keyframes pa-think-flow {

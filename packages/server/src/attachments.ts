@@ -1,3 +1,4 @@
+import { loadImageTools } from "./pi-adapter/image-codec.ts";
 /**
  * 附件 → 模型输入（单聊和群聊共用）：
  *  - 图片：模型支持看图时作为真正的图片内容发给模型（大图先缩小）；不支持看图时只写一句说明 + 路径
@@ -143,7 +144,7 @@ const MIME_OF: Record<string, string> = { ".png": "image/png", ".jpg": "image/jp
 /** 缩小到 provider 能接受的尺寸（Pi 自带的 Photon 缩放）；失败时原图小于 4MB 就原样发 */
 export async function toImagePart(bytes: Buffer, mimeType: string, requireDecode = false): Promise<ImagePart | null> {
 	try {
-		const { resizeImage } = await import("@earendil-works/pi-coding-agent");
+		const { resizeImage } = await loadImageTools();
 		const r = await resizeImage(new Uint8Array(bytes), mimeType, { maxWidth: 2000, maxHeight: 2000 } as never);
 		if (r) return { type: "image", data: (r as { data: string }).data, mimeType: (r as { mimeType: string }).mimeType };
 	} catch {

@@ -1,3 +1,5 @@
+import { egressEnv } from "./environment.ts";
+export { egressEnv } from "./environment.ts";
 /**
  * 出网运行时：按代理节点维护本地纯 TCP 桥、缓存体检结果，并给反重力准备代理环境。
  * 渠道关闭专属代理时直通；一旦开启但节点不可用/体检不通过，一律抛错熔断，绝不回落本机网络。
@@ -80,20 +82,6 @@ export interface AntigravityEgressInput {
 	endpoints?: Partial<ProbeEndpoints>;
 	baseEnv?: Record<string, string | undefined>;
 	force?: boolean;
-}
-
-const proxyVars = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
-
-/** 反重力出网环境：清掉宿主代理变量，只指向本地桥；回环直连。 */
-export function egressEnv(bridgeUrl: string, baseEnv: Record<string, string | undefined> = process.env, timezone?: string) {
-	const env: Record<string, string | undefined> = { ...baseEnv };
-	for (const key of Object.keys(env)) if (/^(?:http|https|all|no)_proxy$/i.test(key)) delete env[key];
-	// 大小写各写一份，Node/undici/curl 都能识别。
-	const url = bridgeUrl;
-	for (const key of ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) env[key] = url;
-	for (const key of ["NO_PROXY", "no_proxy"]) env[key] = "127.0.0.1,localhost,::1";
-	if (timezone) { env.TZ = timezone; env.LANG = "en_US.UTF-8"; env.LC_ALL = "en_US.UTF-8"; }
-	return env as Record<string, string>;
 }
 
 function resolveNode(input: AntigravityEgressInput): ProxyNode {

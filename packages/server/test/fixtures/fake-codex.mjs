@@ -152,6 +152,11 @@ const handlers = {
 			{ id: "hidden-one", model: "hidden-one", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], inputModalities: ["text"] },
 		].map((model) => {
 			const sc = scenario();
+			if (sc === "models-extended") return model.isDefault ? {
+				...model, supportedReasoningEfforts: [...model.supportedReasoningEfforts, "ultra", "persistent"],
+				defaultReasoningEffort: "medium", defaultServiceTier: "default", serviceTiers: [{ id: "default" }],
+				upgradeInfo: { model: "gpt-6.3-astra", upgradeCopy: "有新模型", retirementAt: 1900000000, ignored: "不可透出" },
+			} : { ...model, serviceTiers: ["fast"], upgrade: "gpt-6.1-sol" };
 			if (sc === "models-service-tiers") return { ...model, serviceTiers: [{ id: "priority" }, "default", { id: "" }, { id: 7 }, {}, null], additionalSpeedTiers: ["legacy-ignored"] };
 			if (sc === "models-speed-tiers") return { ...model, additionalSpeedTiers: ["priority", { id: "default" }, "", 7, null] };
 			return model; // models-no-tiers 和原有场景均保留旧目录语义。

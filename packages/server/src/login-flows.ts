@@ -6,7 +6,8 @@ import { bus } from "./bus.ts";
 import { codexVault, type CodexVault } from "./codex-accounts/vault.ts";
 import { uid } from "./db.ts";
 import { models } from "./models.ts";
-import type { LoginPrompt } from "./pi-adapter/index.ts";
+import { CodexOAuthError, runCodexOAuthLogin } from "./codex-accounts/oauth.ts";
+import type { LoginInteraction } from "./pi-adapter/index.ts";
 
 interface Flow {
 	id: string;
@@ -14,7 +15,7 @@ interface Flow {
 	controller: AbortController;
 	waiting: { promptId: string; resolve: (v: string) => void; reject: (e: Error) => void } | null;
 	log: Record<string, unknown>[];
-	account?: Awaited<ReturnType<CodexVault["withLogin"]>>;
+	account?: Awaited<ReturnType<CodexVault["acceptLogin"]>>;
 }
 const flows = new Map<string, Flow>();
 
@@ -29,32 +30,33 @@ export function startLogin(providerId: string, type: "api_key" | "oauth", vault 
 		flow.log.push(ev);
 		bus.emit({ type: "login.event", flowId: flow.id, providerId, event: ev });
 	};
-	const login = () => models.login(providerId, type, {
-			signal: flow.controller.signal,
-			prompt: (p: LoginPrompt) =>
-				new Promise<string>((resolve, reject) => {
-					const promptId = uid("p");
-					flow.waiting = { promptId, resolve, reject };
-					// secret 类提示的回答不会写入日志/事件
-					push({ kind: "prompt", promptId, prompt: p });
-				}),
-			notify: (e) => push({ kind: "notify", event: e }),
-		});
-	const runCodexLogin = async (store: CodexVault) => {
-		const account = await store.withLogin(login);
-		if (!account) throw new Error("未收到 Codex OAuth 凭据");
-		flow.account = account;
+	const interaction: LoginInteraction = {
+		signal: flow.controller.signal,
+		prompt: p => new Promise<string>((resolve, reject) => {
+			const promptId = uid("p");
+			flow.waiting = { promptId, resolve, reject };
+			// 回答（包括回调地址、授权码）绝不写入日志/事件。
+			push({ kind: "prompt", promptId, prompt: p });
+		}),
+		notify: event => push({ kind: "notify", event }),
 	};
 	Promise.resolve()
 		.then(async () => {
-			if (codex && vault) await runCodexLogin(vault);
-			else await login();
+			flow.controller.signal.throwIfAborted();
+			if (codex && vault) {
+				const credential = await runCodexOAuthLogin(interaction, { transport: vault.oauthTransport });
+				flow.waiting = null;
+				flow.account = await vault.acceptLogin(credential, flow.controller.signal);
+			} else await models.login(providerId, type, interaction);
 		})
 		.then(() => push({ kind: "done", ok: true }))
 		.catch((e: unknown) => push({ kind: "done", ok: false, error: codex
-			? (flow.controller.signal.aborted ? "已取消" : "Codex OAuth 登录失败")
+			? (flow.controller.signal.aborted ? "已取消" : e instanceof CodexOAuthError ? e.message : "Codex OAuth 登录失败")
 			: e instanceof Error ? e.message : String(e) }))
-		.finally(() => setTimeout(() => flows.delete(flow.id), 60_000).unref());
+		.finally(() => {
+			flow.waiting = null;
+			setTimeout(() => flows.delete(flow.id), 60_000).unref();
+		});
 	return flow.id;
 }
 
@@ -71,6 +73,7 @@ export function cancelLogin(flowId: string) {
 	if (!f) return false;
 	f.controller.abort();
 	f.waiting?.reject(new Error("已取消"));
+	f.waiting = null;
 	return true;
 }
 export const loginLog = (flowId: string) => flows.get(flowId)?.log ?? [];

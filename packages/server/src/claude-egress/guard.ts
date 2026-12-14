@@ -1,3 +1,4 @@
+import { egressEnv } from "../egress/environment.ts";
 import { patchConfig, readConfig, type EgressConfig } from "./config.ts";
 import { probeEgress, recordProbe, type ProbeResult } from "./probe.ts";
 import { startBridge, type Bridge } from "./socks-bridge.ts";
@@ -73,15 +74,9 @@ export async function prepareClaudeEnv(base: NodeJS.ProcessEnv, opts: { login?: 
 		opts.signal?.throwIfAborted();
 		if (revision !== generation) throw new Error("Claude 专属代理配置已变更，请重试");
 		if (!result.ok) throw new Error(result.blockReasons.join("。"));
-		const env = { ...base };
-		for (const key of Object.keys(env)) if (/^(?:http|https|all|no)_proxy$/i.test(key)) delete env[key];
-		for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) env[key] = env[key.toLowerCase()] = selected.url;
-		env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost,::1";
+		const timezone = config.syncTimezoneLang && result.timezone && /^[A-Za-z0-9_+/-]{1,80}$/.test(result.timezone) ? result.timezone : undefined;
+		const env = egressEnv(selected.url, base, timezone);
 		if (config.forceIpv4) env.NODE_OPTIONS = `${(env.NODE_OPTIONS ?? "").replace(/--dns-result-order(?:=| +)\S+/g, "").trim()} --dns-result-order=ipv4first`.trim();
-		if (config.syncTimezoneLang && result.timezone && /^[A-Za-z0-9_+/-]{1,80}$/.test(result.timezone)) {
-			env.TZ = result.timezone;
-			env.LANG = env.LC_ALL = "en_US.UTF-8";
-		}
 		return { env, release, loginProxy: opts.login ? config : undefined, loginTimezone: config.syncTimezoneLang ? result.timezone ?? undefined : undefined };
 	} catch (error) { release(); throw error; }
 }

@@ -2,7 +2,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, Loader2, Package, Plug, Plus,
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Badge, Button, cx, Help, Input, useConfirm } from "./ui";
+import { Badge, Button, cx, Help, Input, Select, useConfirm } from "./ui";
 
 type Exposure = "direct" | "deferred" | "codemode" | "hidden";
 interface McpConfig {
@@ -202,13 +202,13 @@ function McpForm({ initial, onDone }: { initial?: McpServer; onDone: () => void 
 			<div className="grid gap-3 sm:grid-cols-2">
 				<div className="space-y-1">
 					<span className="text-xs font-medium text-mut">工具给模型的方式</span>
-					<select className="pa-input w-full" value={cfg.exposure ?? "direct"} onChange={(e) => setCfg({ ...cfg, exposure: e.target.value as Exposure })}>
-						{EXPOSURE.map(([k, v]) => (
-							<option key={k} value={k}>
-								{v}
-							</option>
-						))}
-					</select>
+					<Select
+						className="h-[38px] w-full"
+						ariaLabel="工具给模型的方式"
+						value={cfg.exposure ?? "direct"}
+						onChange={(v) => setCfg({ ...cfg, exposure: v as Exposure })}
+						options={EXPOSURE.map(([k, v]) => ({ value: k, label: v }))}
+					/>
 				</div>
 				<div className="space-y-1">
 					<span className="text-xs font-medium text-mut">哪些助理可以用</span>

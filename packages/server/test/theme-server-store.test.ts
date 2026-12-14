@@ -120,11 +120,16 @@ test("监听 EACCES 与 readdir 竞态不导致启动或 list 报错", t => {
 
 test("fs.watch 防抖且 close 清理待发事件", async t => {
  const { store, changes } = fixture(t);
+ // macOS 上新建目录和文件可能分批通知；先让初始化完成，再单独测外部写入。
  store.save(manifest());
- await new Promise(resolve => setTimeout(resolve, 400));
+ await new Promise(resolve => setTimeout(resolve, 800));
  const before = changes();
+ assert.ok(before > 0);
  writeFileSync(join(store.themesDir(), "external.json"), JSON.stringify(manifest("external")));
+ // 保留原 400 ms 防抖窗口。仅在系统事件迟到时继续等，不放宽通知次数或 close 断言。
  await new Promise(resolve => setTimeout(resolve, 400));
+ const deadline = Date.now() + 3000;
+ while (changes() === before && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
  assert.equal(changes(), before + 1);
  store.save(manifest("pending")); store.close();
  await new Promise(resolve => setTimeout(resolve, 400));

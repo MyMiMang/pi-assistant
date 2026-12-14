@@ -15,6 +15,7 @@ import { estimatedPayloadTokens, estimatedSummaryTokens, inputBudget, SUMMARY_IN
 import { inputChars, leadingCliTurnContext, projectCliTurnState, splitTurnMemory, summaryOf, unknownTurnState, withTurnMemory, type CliFrameOptions, type CliFramePrediction, type TurnStateBaseline } from "./context-input.ts";
 import type { TokenUsage } from "../../cli-agents/events.ts";
 import type { Tool } from "../../cli-agents/tool-bridge.ts";
+import { isExtendedThinkingLevel } from "@pi-assistant/shared";
 import { conversationOf, matchContinuation, renderFreshInput, thinkingToEffort, toolDefOf, userMessagesToClaude, type ClaudeBlock, type Continuation } from "./convert.ts";
 import { SegmentBuilder, type SegmentEvent } from "./segment.ts";
 import type { HandleStore } from "./handle-store.ts";
@@ -272,7 +273,9 @@ export function createCliChannel<L extends CliLive>(backend: CliBackend<L>, stor
 		const oneShot = piTools.length === 0;
 		const key = oneShot ? undefined : (options?.sessionId ?? `h:${messages[0] ? messageHash(messages[0]) : "empty"}`);
 		const capabilities = channelCapabilities(model);
-		const effort = capabilities.rawEffort ? options && "agyEffort" in options ? (options as SimpleStreamOptions & { agyEffort?: string }).agyEffort : options?.reasoning : thinkingToEffort(options?.reasoning);
+		let effort = thinkingToEffort(options?.reasoning);
+		if (capabilities.rawEffort) effort = options && "agyEffort" in options ? options.agyEffort : options?.reasoning;
+		if (capabilities.passthroughExtendedEffort && !oneShot && isExtendedThinkingLevel(options?.codexEffort)) effort = options.codexEffort;
 		const gateway = capabilities.ownsContext && !capabilities.nativeExecution && piTools.some(t => t.name === "activate_tools");
 		const deferred = options?.piaDeferredTools;
 		const tools = gateway ? projectCliTools(piTools.map(toolDefOf), deferred) : piTools.map(toolDefOf);

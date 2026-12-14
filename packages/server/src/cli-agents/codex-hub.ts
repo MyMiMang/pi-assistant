@@ -27,7 +27,25 @@ export interface CodexModelInfo {
 	efforts: string[];
 	/** model/list 声明的服务档位，仅供读取；不代表实际请求获准加速。 */
 	readonly serviceTiers?: string[];
+	readonly defaultEffort?: string;
+	readonly defaultServiceTier?: string;
+	readonly upgrade?: { readonly model: string; readonly copy?: string; readonly retirementAt?: number };
 	image: boolean;
+}
+
+// 只投影公开目录字段，原始 upgradeInfo 不出协议层。
+function catalogDetails(m: Record<string, unknown>) {
+	const info = isObj(m.upgradeInfo) ? m.upgradeInfo : {};
+	const str = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : undefined;
+	const defaultEffort = str(m.defaultReasoningEffort);
+	const defaultServiceTier = str(m.defaultServiceTier);
+	const model = str(info.model) ?? str(m.upgrade);
+	const copy = str(info.upgradeCopy);
+	const { retirementAt } = info;
+	return {
+		...(defaultEffort && { defaultEffort }), ...(defaultServiceTier && { defaultServiceTier }),
+		...(model && { upgrade: { model, ...(copy && { copy }), ...(typeof retirementAt === "number" && Number.isFinite(retirementAt) && { retirementAt }) } }),
+	};
 }
 
 export interface CodexHubOptions {
@@ -257,7 +275,7 @@ export class CodexHub {
 				const tiers = Array.isArray(m.serviceTiers) ? m.serviceTiers : Array.isArray(m.additionalSpeedTiers) ? m.additionalSpeedTiers : undefined;
 				const serviceTiers = tiers?.map(t => isObj(t) ? t.id : t).filter((t): t is string => typeof t === "string" && t.trim().length > 0);
 				const modalities = Array.isArray(m.inputModalities) ? m.inputModalities : [];
-				out.push({ id: m.id, name: typeof m.displayName === "string" && m.displayName ? m.displayName : m.id, isDefault: m.isDefault === true, efforts, ...(serviceTiers ? { serviceTiers } : {}), image: modalities.includes("image") });
+				out.push({ id: m.id, name: typeof m.displayName === "string" && m.displayName ? m.displayName : m.id, isDefault: m.isDefault === true, efforts, ...catalogDetails(m), ...(serviceTiers ? { serviceTiers } : {}), image: modalities.includes("image") });
 			}
 			cursor = r.nextCursor ?? null;
 			if (!cursor) break;

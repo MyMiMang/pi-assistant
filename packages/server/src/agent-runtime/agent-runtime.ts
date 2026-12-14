@@ -1,6 +1,6 @@
 import { onReceiptTargetSettled, onReceiptTargetError, disposeAgentReceipts } from "../agent-receipts.ts";
 /** 每个对话一个运行时（独立的 Pi 会话）：发消息 / 插话 / 停止 / 群聊回合 / 整理上下文 / 隐藏触发。 */
-import { createAgentSession } from "./agent-session.ts";
+import { attachModelIntent, createAgentSession } from "./agent-session.ts";
 import { listSubagents, stopAgentSubagents, stopConversationSubagents, isLiveSubagent, agentFast } from "../subagents.ts";
 import { cancelWaitsForConversation } from "../task-waits.ts";
 import { imageKey } from "../image-gen/index.ts";
@@ -9,6 +9,7 @@ import { wechatAllowed } from "../wechat.ts";
 import { accountsFor } from "../email.ts";
 import { cancelAdvances, drainAdvances, listAdvances } from "../proactive-advance.ts";
 import { hiddenConversation } from "../proactive.ts";
+import { isExtendedThinkingLevel } from "@pi-assistant/shared";
 import { NUDGE_TYPE } from "@pi-assistant/ext-skills";
 import { conversationForkParent, currentConversation, getConversation, setConversationSession } from "../conversations.ts";
 import { skillsVersion } from "../skills.ts";
@@ -17,9 +18,8 @@ import { mcpVersion } from "../mcp.ts";
 import { packagesVersion } from "../pi-packages.ts";
 import { db } from "../db.ts";
 import { type AttachmentInput, isImageAttachment, prepareAttachments } from "../attachments.ts";
-import { attachSendIntent, sendIntentOf, type ThinkingIntent } from "../pi-adapter/send-intent.ts";
-import { cleanEndpoint, effectiveRelayModel, scopedProtocol } from "../pi-adapter/relay-capabilities.ts";
-import { effectiveApi, effectiveBaseUrl } from "../pi-adapter/relay-protocols.ts";
+import { sendIntentOf, type ThinkingIntent } from "../pi-adapter/send-intent.ts";
+import { scopedProtocol } from "../pi-adapter/relay-capabilities.ts";
 import { isStopCommand } from "../interject.ts";
 import { forgetRoomConversation, insertMessage, updateMessage } from "../messages.ts";
 import { cliServiceFor, cliModelError, resolveCliModel } from "../cli-services.ts";
@@ -88,7 +88,10 @@ export class AgentRuntime {
 		const inherited = defaultThinkingSetting();
 		const intent: ThinkingIntent = manual && a.thinking ? { kind: a.thinking === "off" ? "off" : "manual", level: a.thinking }
 			: !a.thinking && inherited ? { kind: "default", level: inherited } : { kind: "unset" };
-		sendIntentOf(s)?.setThinking(intent);
+		const selected = a.thinking ?? inherited;
+		if (s.model && selected && (s.model.provider === "codex" || isExtendedThinkingLevel(selected))) {
+			sendIntentOf(s)?.setThinking({ kind: manual ? "manual" : "default", level: models.clampThinking(s.model.provider, s.model.id, selected) });
+		} else sendIntentOf(s)?.setThinking(intent);
 	}
 
 	private configuredModelFor(a: AgentRow) {
@@ -228,15 +231,7 @@ export class AgentRuntime {
 		if (revision !== this.sessionRevision) { await disposeSession(session); return null; }
 		// 请求级 Fast：每次请求重新读这个助理的开关（公开 hook，不重建会话；与 thinking / 模型无关）
 		const fast = attachFastMode(session, () => agentFast(this.id));
-		const intent = attachSendIntent(session, (m) => {
-			const p = scopedProtocol(m.api) && customProviders?.list().find((p) => p.id === m.provider);
-			if (!p) return;
-			const row = p.models.find((x) => x.id === m.id && effectiveApi(p, x) === m.api && cleanEndpoint(effectiveBaseUrl(p, x)) === cleanEndpoint(m.baseUrl));
-			return row ? effectiveRelayModel(p, row).effectiveCapability ?? {} : {};
-		}, (m) => {
-			const current = models.getModel(m.provider, m.id);
-			return !!current && current.api === m.api && cleanEndpoint(current.baseUrl) === cleanEndpoint(m.baseUrl);
-		});
+		const intent = attachModelIntent(session);
 		this.setSendThinking(session, a);
 		const file = sessionFileOf(session);
 		if (file && file !== getConversation(this.conversationId)?.session_file) setConversationSession(this.conversationId, file);

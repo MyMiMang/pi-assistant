@@ -323,7 +323,7 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 	const draftKey = replyKey;
 	const text = useComposerDrafts((s) => s.drafts[draftKey] ?? "");
 	const setText = (v: string) => setComposerDraft(draftKey, v);
-	const { files, setFiles, pending, uploading, error: upErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => upload(agentId, f, progress, signal), draftKey);
+	const { files, setFiles, pending, uploading, error: upErr, setError: setUpErr, addFiles, removePending, clear } = useAttachUploader((f, progress, signal) => upload(agentId, f, progress, signal), draftKey);
 	const quote = useReplyDrafts((s) => s.drafts[replyKey] ?? null);
 	const ta = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
@@ -392,7 +392,7 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 					rows={1}
 					value={text}
 					onChange={(e) => setText(e.target.value)}
-					onPaste={(e) => pasteFiles(e, (fs) => void addFiles(fs))}
+					onPaste={(e) => void pasteFiles(e, (fs) => void addFiles(fs), setUpErr)}
 					{...keys.handlers}
 					placeholder={running ? t("可以随时补充或改要求，说「停」就停下") : t("给 {name} 发消息…", { name })}
 				/>
@@ -422,14 +422,15 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 							});
 						}}
 					/>
-					{running && (
+					{running && !text.trim() && !files.length ? (
 						<button type="button" className="pa-stop" onClick={() => void api(`/api/agents/${agentId}/abort?conversation=${useStore.getState().convs[agentId]?.current ?? ""}`, { method: "POST" }).catch(() => {})} aria-label={t("停止")} title={t("停止")} data-testid="chat-stop">
 							<Square size={12} fill="currentColor" />
 						</button>
+					) : (
+						<button type="button" className="pa-send" disabled={cannotSend} onClick={send} aria-label={t("发送")} title={keys.hint} aria-keyshortcuts={keys.keyshortcuts}>
+							<ArrowUp className="pa-ic" />
+						</button>
 					)}
-					<button type="button" className="pa-send" disabled={cannotSend} onClick={send} aria-label={t("发送")} title={keys.hint} aria-keyshortcuts={keys.keyshortcuts}>
-						<ArrowUp className="pa-ic" />
-					</button>
 				</div>
 			</div>
 		</div>

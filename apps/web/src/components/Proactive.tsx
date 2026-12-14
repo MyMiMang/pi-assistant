@@ -6,7 +6,7 @@ import { Bell, Clock, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
-import { Badge, Button, cx, fmtTime, Help, Input, avatarText } from "./ui";
+import { Badge, Button, cx, fmtTime, Help, Input, Select, avatarText } from "./ui";
 import { SidePanel, activateWorkspace } from "./SidePanel";
 import { AutonomySection, type Judgment, type Mode, type Rule } from "./ProactiveAutonomy";
 
@@ -143,35 +143,46 @@ export function ProactiveTab({ agentId }: { agentId: string }) {
 					<details className="pa-info-details" data-testid="agent-proactive-cadence-details">
 						<summary>提醒节奏与渠道<small>{d.cadenceMin} 分钟 · 每天最多 {d.budget} 条 · {c.deliver === "app" ? "只在 App" : "App + 同步到渠道"}</small></summary>
 						<div className="pa-info-details-body">
-					<label className="flex flex-wrap items-center gap-2">
+					<div className="flex flex-wrap items-center gap-2">
 						<span className="w-24 shrink-0 text-mut">巡检间隔</span>
-						<select className="pa-input !w-auto" value={c.cadenceMin ?? ""} onChange={(e) => void save({ cfg: { cadenceMin: e.target.value ? Number(e.target.value) : null } })}>
-							<option value="">按等级（{d.cadenceMin} 分钟）</option>
-							{[30, 60, 120, 240, 480].map((m) => (
-								<option key={m} value={m}>
-									{m < 60 ? `${m} 分钟` : `${m / 60} 小时`}
-								</option>
-							))}
-						</select>
-					</label>
-					<label className="flex flex-wrap items-center gap-2">
+						<Select
+							className="max-w-full"
+							ariaLabel="巡检间隔"
+							value={c.cadenceMin ?? ""}
+							onChange={(v) => void save({ cfg: { cadenceMin: v ? Number(v) : null } })}
+							options={[
+								{ value: "", label: `按等级（${d.cadenceMin} 分钟）` },
+								...[30, 60, 120, 240, 480].map((m) => ({ value: m, label: m < 60 ? `${m} 分钟` : `${m / 60} 小时` })),
+							]}
+						/>
+					</div>
+					<div className="flex flex-wrap items-center gap-2">
 						<span className="w-24 shrink-0 text-mut">每天最多</span>
-						<select className="pa-input !w-auto" value={c.budget ?? ""} onChange={(e) => void save({ cfg: { budget: e.target.value === "" ? null : Number(e.target.value) } })}>
-							<option value="">按等级（{d.budget} 条）</option>
-							{[0, 1, 2, 3, 5, 8, 12].map((n) => (
-								<option key={n} value={n}>
-									{n} 条{n === 0 ? "（只进收件箱）" : ""}
-								</option>
-							))}
-						</select>
-					</label>
-					<label className="flex flex-wrap items-center gap-2">
+						<Select
+							className="max-w-full"
+							ariaLabel="每天最多"
+							value={c.budget ?? ""}
+							onChange={(v) => void save({ cfg: { budget: v === "" ? null : Number(v) } })}
+							options={[
+								{ value: "", label: `按等级（${d.budget} 条）` },
+								...[0, 1, 2, 3, 5, 8, 12].map((n) => ({ value: n, label: `${n} 条${n === 0 ? "（只进收件箱）" : ""}` })),
+							]}
+						/>
+					</div>
+					<div className="flex flex-wrap items-center gap-2">
 						<span className="w-24 shrink-0 text-mut">同步到渠道</span>
-						<select className="pa-input !w-auto max-w-full" title="消息总是先进 Pi Assistant（App 里的对话 + 推送）；选“同步到渠道”会再把副本发到已连接的微信 / 飞书 / 钉钉 / 企业微信单聊，定时任务结果也一样" value={c.deliver === "app" ? "app" : "auto"} onChange={(e) => void save({ cfg: { deliver: e.target.value } })}>
-							<option value="auto">App + 同步到渠道</option>
-							<option value="app">只在 App</option>
-						</select>
-					</label>
+						<Select
+							className="max-w-full"
+							ariaLabel="同步到渠道"
+							title="消息总是先进 Pi Assistant（App 里的对话 + 推送）；选“同步到渠道”会再把副本发到已连接的微信 / 飞书 / 钉钉 / 企业微信单聊，定时任务结果也一样"
+							value={c.deliver === "app" ? "app" : "auto"}
+							onChange={(v) => void save({ cfg: { deliver: v } })}
+							options={[
+								{ value: "auto", label: "App + 同步到渠道" },
+								{ value: "app", label: "只在 App" },
+							]}
+						/>
+					</div>
 						</div>
 					</details>
 					{Object.entries(c.muted).filter(([, u]) => u > Date.now()).length > 0 && (
@@ -283,16 +294,15 @@ export function InboxButton() {
 					{d && !d.items.length && <div className="py-8 text-center text-sm text-mut">暂时没有提醒 🌿</div>}
 					{d?.items.map((i) => <ItemCard key={i.id} i={i} />)}
 					{d && (
-						<label className="flex items-center gap-2 border-t border-line pt-3 text-sm">
+						<div className="flex items-center gap-2 border-t border-line pt-3 text-sm">
 							<span className="text-mut">新助理默认主动等级</span>
-							<select className="pa-input !w-auto" value={d.defaultLevel} onChange={(e) => api("/api/proactive/defaults", { method: "PUT", json: { level: e.target.value } }).then(() => api("/api/proactive/inbox").then(setD))}>
-								{(["off", "low", "normal", "high"] as Level[]).map((l) => (
-									<option key={l} value={l}>
-										{LEVEL_LABEL[l]}
-									</option>
-								))}
-							</select>
-						</label>
+							<Select
+								ariaLabel="新助理默认主动等级"
+								value={d.defaultLevel}
+								onChange={(v) => void api("/api/proactive/defaults", { method: "PUT", json: { level: v } }).then(() => api("/api/proactive/inbox").then(setD))}
+								options={(["off", "low", "normal", "high"] as Level[]).map((l) => ({ value: l, label: LEVEL_LABEL[l] }))}
+							/>
+						</div>
 					)}
 				</div>
 			</SidePanel>

@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ProviderQuotaSnapshot } from "@pi-assistant/shared";
 import { bus } from "../bus.ts";
+import { env } from "../config.ts";
+import { CODEX_CLIENT_ID, OpenAiNetworkError, requestOpenAiOAuthToken } from "./oauth.ts";
 import { getSetting, setSetting, uid } from "../db.ts";
 import type { CredentialStore } from "../pi-adapter/index.ts";
 import { EncryptedCredentialStore } from "../secrets.ts";
@@ -28,7 +30,7 @@ const fromCredential = (c: Credential) => c.type === "oauth" && parseCodexImport
 const toCredential = (a: Account): Credential => ({ type: "oauth", access: a.accessToken, refresh: a.refreshToken ?? "", expires: a.expiresAt ?? Number.MAX_SAFE_INTEGER, accountId: a.accountId, idToken: a.idToken });
 const publicAccount = (a: Account, activeId: string | null) => ({
 	id: a.id, label: a.label ?? a.email ?? "Codex 账号", email: a.email, accountId: a.accountId, userId: a.userId,
-	planType: a.planType, organizationId: a.organizationId, source: a.source, hasRefreshToken: !!a.refreshToken,
+	planType: a.planType, organizationId: a.organizationId, source: a.source, hasRefreshToken: !!a.refreshToken, hasIdToken: !!a.idToken,
 	expiresAt: a.expiresAt, addedAt: a.addedAt, updatedAt: a.updatedAt, lastUsedAt: a.lastUsedAt,
 	status: a.status === "cooldown" && (a.cooldownUntil ?? 0) <= Date.now() ? "ready" : a.status,
 	cooldownUntil: a.cooldownUntil, cooldownReason: a.cooldownReason, lastError: a.lastError, active: a.id === activeId, quota: a.quota,
@@ -54,6 +56,10 @@ export class CodexVault {
 	readonly credentials: CredentialStore;
 
 	private readonly options: VaultOptions;
+	private readonly refreshing = new Map<string, Promise<ReturnType<typeof publicAccount>>>();
+	private repair?: NodeJS.Immediate;
+
+	get oauthTransport() { return this.options.transport; }
 
 	constructor(options: VaultOptions) {
 		this.options = options;
@@ -62,7 +68,7 @@ export class CodexVault {
 		this.credentials = {
 			list: (opts) => store.list(opts),
 			read: (id, opts) => id === provider ? this.chain.then(() => store.read(id, opts)) : store.read(id, opts),
-			modify: (id, fn, opts) => id === provider ? this.serial(async () => {
+			modify: (id, fn, opts) => id === provider ? this.modifyCredential(async () => {
 				const login = this.loginContext.getStore();
 				const current = await store.read(id, opts);
 				const result = await fn(current);
@@ -92,6 +98,24 @@ export class CodexVault {
 		return result;
 	}
 
+	// Pi 也会在凭据锁内按需续期。队列外等同账号的在途补齐，避免复用一次性的 refresh_token；
+	// 不能在 serial 内等待，否则会挡住续期结果本身的提交。
+	private async modifyCredential(update: () => Promise<Credential | undefined>, signal?: AbortSignal) {
+		let waitingOn: string | undefined;
+		for (;;) {
+			const result = await this.serial(async () => {
+				const id = this.state.activeId;
+				if (waitingOn && id !== waitingOn) throw new CodexVaultError("Codex 账号已切换，请重试");
+				const pending = id && this.refreshing.get(id);
+				if (id && pending && !this.loginContext.getStore()) return { id, pending };
+				return { value: await update() };
+			}, signal);
+			if (!result.pending) return result.value;
+			waitingOn = result.id;
+			await result.pending;
+		}
+	}
+
 	async initialize() {
 		const sealed = this.encrypted && getSetting<string | null>(storageKey, null);
 		if (sealed && this.encrypted) {
@@ -99,6 +123,7 @@ export class CodexVault {
 			const active = this.state.accounts.find(a => a.id === this.state.activeId);
 			if (active) { this.captureCli(this.state); await this.syncActive(active); this.save(this.state); }
 			setActiveCodexAccount(this.options.dataDir, active?.id ?? null);
+			this.scheduleRepair(active);
 			return;
 		}
 		const previous = await this.options.store.read(provider);
@@ -143,12 +168,16 @@ export class CodexVault {
 		const active = state.accounts.find(a => a.id === state.activeId);
 		if (!active) return;
 		const observed = readCodexAuth(codexAccountHome(this.options.dataDir, active.id));
-		const observedAt = Date.parse(observed?.lastRefresh ?? "");
+		if (!observed || (observed.accountId && active.accountId && active.accountId !== observed.accountId) ||
+			(observed.userId && active.userId && active.userId !== observed.userId)) return;
+		if (observed.accessToken === active.accessToken) {
+			// CLI 已有同一次登录的 ID 时，不能用旧库里的空值覆盖它，也不必再次续期。
+			active.idToken ??= observed.idToken;
+			return;
+		}
+		const observedAt = Date.parse(observed.lastRefresh ?? "");
 		const knownAt = Date.parse(active.lastRefresh ?? "");
-		if (observed && observed.accessToken !== active.accessToken &&
-			(!observed.accountId || !active.accountId || active.accountId === observed.accountId) &&
-			(!observed.userId || !active.userId || active.userId === observed.userId) &&
-			(!Number.isFinite(knownAt) || observedAt > knownAt)) this.merge(active, observed);
+		if (!Number.isFinite(knownAt) || observedAt > knownAt) this.merge(active, observed);
 	}
 
 	private async syncActive(account: Account) {
@@ -156,12 +185,25 @@ export class CodexVault {
 		await this.options.store.modify(provider, async () => toCredential(account));
 	}
 
-	private async activate(state: State, id: string | null) {
+	// 延至启动/切号完成后再补旧登录；只调度当前账号，离线与 Mock 仅允许显式注入的传输。
+	private scheduleRepair(active?: Account) {
+		clearImmediate(this.repair);
+		if (!active?.refreshToken || active.idToken || active.status === "invalid") return;
+		if (!this.options.transport && (env("OFFLINE") === "1" || env("MOCK") === "1")) return;
+		const id = active.id;
+		this.repair = setImmediate(() => {
+			const current = this.state.accounts.find(a => a.id === id);
+			if (this.state.activeId === id && current?.refreshToken && !current.idToken && current.status !== "invalid")
+				void this.refreshAccountToken(id).catch(() => { /* 只有续期服务明确拒绝认证才标失效，不自动重试。 */ });
+		}).unref();
+	}
+
+	private async activate(state: State, id: string | null, login = false) {
 		const old = structuredClone(this.state);
 		const oldId = old.activeId;
 		const next = id ? this.require(state, id) : undefined;
+		if (oldId !== id || login) await this.options.beforeSwitch?.();
 		if (oldId !== id) {
-			await this.options.beforeSwitch?.();
 			this.captureCli(state);
 			this.captureCli(old);
 		}
@@ -178,10 +220,11 @@ export class CodexVault {
 			setActiveCodexAccount(this.options.dataDir, oldId);
 			throw new CodexVaultError("切换 Codex 账号失败", 502);
 		}
-		if (oldId !== id) {
+		if (oldId !== id || login) {
 			bus.emit({ type: "settings.changed" });
 			this.options.afterSwitch?.();
 		}
+		this.scheduleRepair(next);
 	}
 
 	private require(state: State, id: string) {
@@ -276,13 +319,24 @@ export class CodexVault {
 	private async addLogin(credential: Credential) {
 		const imported = fromCredential(credential);
 		if (!imported) throw new CodexVaultError("未收到 Codex OAuth 凭据");
+		return this.activateLogin(imported);
+	}
+
+	private async activateLogin(imported: ImportedCodexAccount) {
 		const state = structuredClone(this.state);
 		const { account } = this.upsert(state, imported, "oauth");
-		await this.activate(state, account.id);
+		await this.activate(state, account.id, true);
 		return publicAccount(account, state.activeId);
 	}
 
-	acceptLogin(credential: Credential) { return this.serial(() => this.addLogin(credential)); }
+	acceptLogin(credential: Credential, signal?: AbortSignal) { return this.serial(() => this.addLogin(credential), signal); }
+
+	ingestCliLogin(account: ImportedCodexAccount) {
+		return this.serial(() => {
+			if (!account.idToken) throw new CodexVaultError("Codex 登录凭据不完整");
+			return this.activateLogin(account);
+		});
+	}
 
 	async withLogin<T>(action: () => Promise<T>) {
 		const context: { account?: ReturnType<typeof publicAccount> } = {};
@@ -331,31 +385,44 @@ export class CodexVault {
 	}
 
 	refreshAccountToken(id: string, signal?: AbortSignal) {
+		if (signal?.aborted) return Promise.reject(signal.reason);
+		if (id === this.state.activeId) clearImmediate(this.repair);
+		const pending = this.refreshing.get(id);
+		if (pending) return pending;
+		const refresh = this.refresh(id, signal).finally(() => this.refreshing.delete(id));
+		this.refreshing.set(id, refresh);
+		return refresh;
+	}
+
+	private async refresh(id: string, signal?: AbortSignal) {
+		// 网络等待不占用全库队列。提交时重读当前状态，旧请求不得覆盖重新登录或 CLI 轮换后的凭据。
+		const original = await this.serial(() => {
+			const state = structuredClone(this.state);
+			this.captureCli(state);
+			return this.require(state, id);
+		}, signal);
+		if (!original.refreshToken) throw new CodexVaultError("该账号没有 refresh_token，无法续期");
+		const params = new URLSearchParams({ grant_type: "refresh_token", refresh_token: original.refreshToken, client_id: CODEX_CLIENT_ID });
+		const result = await requestOpenAiOAuthToken(params, { signal, transport: this.options.transport }).catch(error => {
+			signal?.throwIfAborted();
+			throw new CodexVaultError(error instanceof OpenAiNetworkError
+				? "无法连接 OpenAI 续期服务，请检查网络或代理设置" : "OpenAI 续期响应无效", 502);
+		});
+		const { status, token, errorCode } = result;
 		return this.serial(async () => {
 			const state = structuredClone(this.state);
 			this.captureCli(state);
 			const account = this.require(state, id);
-			if (!account.refreshToken) throw new CodexVaultError("该账号没有 refresh_token，无法续期");
-			let response: Response;
-			let token: Record<string, unknown>;
-			try {
-				const transport = this.options.transport ?? fetch;
-				const timeout = AbortSignal.timeout(15_000);
-				response = await transport("https://auth.openai.com/oauth/token", {
-					method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: "error",
-					body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: account.refreshToken, client_id: "app_EMoamEEZ73f0CkXaXp7hrann" }),
-				});
-				token = await response.json() ?? {};
-			} catch { throw new CodexVaultError("无法连接 OpenAI 续期服务", 502); }
-			if (!response.ok) {
-				if (response.status === 401 || token.error === "invalid_grant" || token.error === "refresh_token_reused") {
-					this.clear(account);
-					account.status = "invalid";
-					account.lastError = "Codex 账号认证已失效";
-					this.save(state);
-				}
-				throw new CodexVaultError("OpenAI 未能续期该账号", 502);
+			if (account.refreshToken !== original.refreshToken || account.accessToken !== original.accessToken || account.idToken !== original.idToken)
+				throw new CodexVaultError("Codex 账号凭据已更新，请重新校验");
+			if (status === 401 || errorCode === "invalid_grant" || errorCode === "refresh_token_reused") {
+				this.clear(account);
+				account.status = "invalid";
+				account.lastError = "Codex 账号认证已失效，请重新登录";
+				this.save(state);
+				throw new CodexVaultError(account.lastError, 502);
 			}
+			if (!result.ok) throw new CodexVaultError(`OpenAI 续期请求被拒绝（HTTP ${status}）`, 502);
 			const expiresAt = typeof token.expires_in === "number" && Number.isFinite(token.expires_in) && token.expires_in > 0
 				? Date.now() + token.expires_in * 1000 : undefined;
 			const imported = parseCodexImports({ content: JSON.stringify({ ...token, expires_at: expiresAt, last_refresh: new Date().toISOString() }) })[0]?.account;
@@ -365,8 +432,12 @@ export class CodexVault {
 			this.clear(account);
 			if (state.activeId === id) await this.syncActive(account);
 			this.save(state);
+			if (state.activeId === id) {
+				await this.options.beforeSwitch?.();
+				this.options.afterSwitch?.();
+			}
 			return publicAccount(account, state.activeId);
-		}, signal);
+		});
 	}
 }
 

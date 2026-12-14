@@ -5,7 +5,7 @@
  * 工具调用照常经过我们的审批闸门（按 MCP 工具的 readOnly/destructive 注解判断）。
  * “测试连接 / 工具列表”用 Pi 的 @earendil-works/pi-mcp 客户端直接连一次。
  */
-import { McpClient, StdioTransport, StreamableHttpTransport, type Tool } from "@earendil-works/pi-mcp";
+import { McpClient, StdioTransport, StreamableHttpTransport, type Tool } from "./pi-adapter/mcp-protocol.ts";
 import { bus } from "./bus.ts";
 import { db, getSetting, now, setSetting, uid } from "./db.ts";
 import { resolveMcpCommand } from "./mcp-install.ts";

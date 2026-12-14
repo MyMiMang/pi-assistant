@@ -179,7 +179,7 @@ export function DesktopSettings() {
 			{confirmDlg}
 			{loadErr && <div className="text-xs text-amber-600" data-testid="desktop-refresh-error">{t("刷新失败：{e}（下面显示的是上次的数据）", { e: loadErr })}</div>}
 			<div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
-				<div className="space-y-5 rounded-xl border border-line bg-card p-4">
+				<div className="space-y-5 rounded-xl border border-line bg-card p-4" data-testid="desktop-primary-card">
 					<section className="space-y-2">
 						<div className="mb-3">
 							<div className="font-semibold">{t("给助理安装电脑")}</div>
@@ -241,21 +241,17 @@ export function DesktopSettings() {
 						)}
 					</section>
 
-					{s.enabled && <SharedComputerSection separate={s.separate?.length ?? 0} />}
-				</div>
-
-				<div className="space-y-4">
-					<SandboxComputerSettings />
-
-					<section className="space-y-2 rounded-xl border border-line bg-card p-4">
-						<div className="font-semibold">{t("空闲自动关机")}</div>
-						<div className="text-sm text-zinc-500">{t("闲置多久后关机，登录状态不丢。")} <Help>{t("没有工具调用、没人在看画面、没有任务占用超过这个时间，就自动关机释放内存；登录状态不会丢，下次用到时自动开机。")}</Help></div>
-						<div className="flex flex-wrap items-center gap-2">
+					<section className="space-y-2 border-t border-line pt-4" data-testid="desktop-idle-section">
+						<div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+							<div className="min-w-0">
+								<div className="font-semibold">{t("空闲自动关机")}</div>
+								<div className="text-sm text-zinc-500">{t("闲置多久后关机，登录状态不丢。")} <Help>{t("没有工具调用、没人在看画面、没有任务占用超过这个时间，就自动关机释放内存；登录状态不会丢，下次用到时自动开机。")}</Help></div>
+							</div>
 							<Select
 								value={idleCustom ? "custom" : s.idleMinutes}
 								ariaLabel={t("空闲自动关机")}
 								testId="desktop-idle"
-								className="w-36"
+								className="w-36 shrink-0"
 								onChange={(v) => {
 									setIdleCustom(v === "custom");
 									if (v === "custom") setIdleDraft(String(s.idleMinutes || 60));
@@ -267,30 +263,34 @@ export function DesktopSettings() {
 									{ value: "custom", label: t("自定义…") },
 								]}
 							/>
-							{idleCustom && (
-								<label className="flex items-center gap-2 whitespace-nowrap text-sm">
-									<Input
-										type="number"
-										min={1}
-										max={1440}
-										step={1}
-										className="!w-24"
-										aria-invalid={!idleDraftOk}
-										aria-label={t("自定义空闲关机时间（分钟）")}
-										data-testid="desktop-idle-custom"
-										value={idleDraft}
-										onChange={(e) => setIdleDraft(e.target.value)}
-										onBlur={saveIdle}
-										onKeyDown={(e) => {
-											if (e.key === "Enter") e.currentTarget.blur();
-										}}
-									/>
-									{t("分钟（1–1440）")}
-								</label>
-							)}
 						</div>
+						{idleCustom && (
+							<label className="flex items-center gap-2 whitespace-nowrap text-sm">
+								<Input
+									type="number"
+									min={1}
+									max={1440}
+									step={1}
+									className="!w-24"
+									aria-invalid={!idleDraftOk}
+									aria-label={t("自定义空闲关机时间（分钟）")}
+									data-testid="desktop-idle-custom"
+									value={idleDraft}
+									onChange={(e) => setIdleDraft(e.target.value)}
+									onBlur={saveIdle}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") e.currentTarget.blur();
+									}}
+								/>
+								{t("分钟（1–1440）")}
+							</label>
+						)}
 					</section>
+
+					{s.enabled && <SharedComputerSection separate={s.separate?.length ?? 0} />}
 				</div>
+
+				<SandboxComputerSettings />
 			</div>
 
 			<details className="rounded-xl border border-line bg-card" open={advOpen} onToggle={(e) => setAdvOpen(e.currentTarget.open)} data-testid="desktop-advanced">

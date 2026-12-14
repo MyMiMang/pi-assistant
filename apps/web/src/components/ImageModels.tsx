@@ -5,7 +5,7 @@
 import { Download, ImageIcon, Loader2, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { Button, cx, ErrorBox, Help, Input, useConfirm } from "./ui";
+import { Button, cx, ErrorBox, Help, Input, Select, type SelectOption, useConfirm } from "./ui";
 
 type Kind = "openai" | "dashscope" | "ark" | "gemini" | "xai";
 interface KindInfo { kind: Kind; label: string; baseUrl: string; models: string[]; keyUrl?: string; note?: string }
@@ -51,26 +51,14 @@ export function useImageModels() {
 }
 const key = (m: { provider: string; model?: string; id?: string }) => `${m.provider}::${m.model ?? m.id}`;
 
-/** 按服务分组的图片模型选项（显示“服务名 / 模型”） */
-function Options({ models }: { models: ImgModel[] }) {
+/** 按服务分组构造图片模型下拉选项（显示“服务名 / 模型”） */
+function buildImageModelOptions(models: ImgModel[]): SelectOption[] {
 	const groups = new Map<string, ImgModel[]>();
 	for (const m of models) groups.set(m.provider, [...(groups.get(m.provider) ?? []), m]);
-	return (
-		<>
-			{[...groups.values()].map((ms) => (
-				<optgroup key={ms[0].provider} label={ms[0].providerName}>
-					{ms.map((m) => (
-						<option key={key(m)} value={key(m)}>
-							{ms[0].providerName} / {m.id}
-						</option>
-					))}
-				</optgroup>
-			))}
-		</>
+	return [...groups.values()].flatMap((ms) =>
+		ms.map((m) => ({ value: key(m), label: `${ms[0].providerName} / ${m.id}`, group: ms[0].providerName })),
 	);
 }
-
-const selectCls = "h-9 w-full min-w-0 rounded-lg border border-line bg-transparent px-2 text-sm";
 
 /** 图片生成服务表单：统一模型面板用它编辑 / 新建生图适配器（复用同一个服务 Key 时传 keyFrom）。 */
 export function ImageProviderForm({ data, initial, onDone, onCancel }: { data: ImageModelsData; initial?: ImgProvider; onDone: () => void; onCancel: () => void }) {
@@ -173,17 +161,20 @@ export function ImageProviderForm({ data, initial, onDone, onCancel }: { data: I
 				</div>
 			</div>
 			{kind === "openai" && data.reusable.length > 0 && (
-				<label className="block space-y-1.5">
-					<span className="text-xs text-mut">复用已添加的自定义服务（同一个中转站，不用再填 Key）</span>
-					<select className={selectCls} value={keyFrom} onChange={(e) => (e.target.value ? reuse(e.target.value) : setKeyFrom(""))} data-testid="image-reuse">
-						<option value="">不复用，单独填写</option>
-						{data.reusable.map((r) => (
-							<option key={r.id} value={r.id}>
-								{r.name}（{r.baseUrl}）
-							</option>
-						))}
-					</select>
-				</label>
+				<div className="space-y-1.5">
+					<div className="text-xs text-mut">复用已添加的自定义服务（同一个中转站，不用再填 Key）</div>
+					<Select
+						className="w-full"
+						value={keyFrom}
+						onChange={(v) => (v ? reuse(v) : setKeyFrom(""))}
+						testId="image-reuse"
+						ariaLabel="复用已添加的自定义服务"
+						options={[
+							{ value: "", label: "不复用，单独填写" },
+							...data.reusable.map((r) => ({ value: r.id, label: `${r.name}（${r.baseUrl}）` })),
+						]}
+					/>
+				</div>
 			)}
 			<label className="block space-y-1.5">
 				<span className="text-xs text-mut">名称</span>
@@ -397,16 +388,22 @@ export function AgentImageModel({ agentId }: { agentId: string }) {
 					) : (
 						<>
 							{/* 目录没读出来 / 还没读到时候选项仍保留「跟随默认」「不画图」：已保存 off 的助理能改回跟随 */}
-							<select className={selectCls} value={value} onChange={(e) => void set(e.target.value)} disabled={saving} data-testid="agent-image-select" aria-label="画图模型">
-								<option value="default">跟随默认{data?.default ? `（${data.default.label}）` : ""}</option>
-								{canPickModel && <Options models={data!.models} />}
-								{savedMissing && (
-									<option value={key({ provider: choice.provider ?? "", model: choice.model })}>
-										{choice.provider} / {choice.model}（已保存，当前列表里没有）
-									</option>
-								)}
-								<option value="off">不画图</option>
-							</select>
+							<Select
+								className="w-full"
+								value={value}
+								onChange={(v) => void set(v)}
+								disabled={saving}
+								testId="agent-image-select"
+								ariaLabel="画图模型"
+								options={[
+									{ value: "default", label: `跟随默认${data?.default ? `（${data.default.label}）` : ""}` },
+									...(canPickModel ? buildImageModelOptions(data!.models) : []),
+									...(savedMissing
+										? [{ value: key({ provider: choice.provider ?? "", model: choice.model }), label: `${choice.provider} / ${choice.model}（已保存，当前列表里没有）` }]
+										: []),
+									{ value: "off", label: "不画图" },
+								]}
+							/>
 							{catalogErr ? (
 								<div className="flex flex-wrap items-center gap-2 text-xs text-red-500" data-testid="agent-image-catalog-error">
 									<span className="min-w-0 [overflow-wrap:anywhere]">图片模型列表没读出来：{catalogErr}。仍可先选「跟随默认」或「不画图」。</span>

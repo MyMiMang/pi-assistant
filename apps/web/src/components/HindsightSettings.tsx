@@ -7,7 +7,7 @@ import { pickKey } from "../modelMenu";
 import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
 import type { Provider } from "../types";
-import { Badge, Button, cx, Help, Input, ErrorBox } from "./ui";
+import { Badge, Button, cx, Help, Input, Select, ErrorBox } from "./ui";
 import { Downloads } from "./Downloads";
 
 type Emb = { kind: "local"; model: string } | { kind: "openai"; baseUrl: string; model: string; dimensions?: number };
@@ -467,13 +467,13 @@ export function HindsightSettings() {
 						{radio("hs-rr", s.reranker.kind === "off", () => setS({ ...s, reranker: { kind: "off" } }), "关闭", "hs-rr-off")}
 					</div>
 					{s.reranker.kind === "local" && (
-						<select className="pa-input" aria-label="本地重排序模型" value={s.reranker.model} onChange={(e) => setS({ ...s, reranker: { kind: "local", model: e.target.value } })}>
-							{d.localRerankers.map((r) => (
-								<option key={r.id} value={r.id}>
-									{r.name}
-								</option>
-							))}
-						</select>
+						<Select
+							className="h-[38px] w-full"
+							ariaLabel="本地重排序模型"
+							value={s.reranker.model}
+							onChange={(v) => setS({ ...s, reranker: { kind: "local", model: v } })}
+							options={d.localRerankers.map((r) => ({ value: r.id, label: r.name }))}
+						/>
 					)}
 					{(s.reranker.kind === "siliconflow" || s.reranker.kind === "alibaba") && (
 						<div className="grid gap-2 sm:grid-cols-2">

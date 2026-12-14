@@ -2,7 +2,7 @@
  * 自定义渠道共用工具：预设模板、模型列表拉取、原子批量更新 PATCH /api/models/custom/:id/models、
  * 上下文/输出 token 格式化与 LimitField 控件、删除影响提示。
  */
-import { THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
+import { PI_THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { useImeEnter } from "../composer";
@@ -218,7 +218,7 @@ export function modelHasVision(m: CustomModel): boolean {
 export function modelThinkingInfo(m: CustomModel): { enabled: boolean; levels: string[]; sourceLabel: string } {
 	const enabled = m.reasoning !== undefined ? m.reasoning : !!m.effectiveCapability?.reasoning;
 	const map = m.thinkingLevelMap ?? m.effectiveCapability?.levels;
-	const levels = THINKING_LEVEL_ORDER.filter((lv) => isThinkingLevelEnabled(map, lv));
+	const levels = PI_THINKING_LEVEL_ORDER.filter((lv) => isThinkingLevelEnabled(map, lv));
 	const sourceLabel = m.thinkingLevelSource === "user" || m.visionOverride != null || m.limitsSource === "user"
 		? "手动"
 		: m.listEvidence

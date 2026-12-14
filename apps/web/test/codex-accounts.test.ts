@@ -174,6 +174,13 @@ test("导入校验与结果汇总：限制 100 文件与 2MB，准确渲染统�
 test("账号状态渲染：当前使用、套餐、来源、无刷新令牌、冷却时间、失效、额度条、行内重命名与行内确认移除", () => {
 	assert.equal(codexApi.formatCodexPlan("plus"), "Plus");
 	assert.equal(codexApi.formatCodexPlan("pro"), "Pro");
+	assert.equal(codexApi.formatCodexPlan("prolite"), "Pro Lite");
+	assert.equal(codexApi.formatCodexPlan("pro_lite"), "Pro Lite");
+	assert.equal(codexApi.formatCodexPlan("self_serve_business"), "Business");
+	assert.equal(codexApi.formatCodexPlan("self_serve_business_prolite"), "Business Pro Lite");
+	assert.equal(codexApi.formatCodexPlan("business_prolite"), "Business Pro Lite");
+	assert.equal(codexApi.formatCodexPlan("self_serve_team_prolite"), "Team Pro Lite");
+	assert.equal(codexApi.formatCodexPlan("self_serve_custom_tier"), "Custom Tier");
 	const todayTs = new Date(2026, 11, 6, 18, 45).getTime();
 	const nowTs = new Date(2026, 11, 6, 10, 0).getTime();
 	assert.equal(codexApi.formatCodexCooldownUntil(todayTs, nowTs), "18:45");
@@ -249,6 +256,35 @@ test("账号状态渲染：当前使用、套餐、来源、无刷新令牌、�
 	assert.doesNotMatch(activeHtml, /设为当前/);
 	assert.match(activeHtml, /5 小时额度/);
 	assert.match(activeHtml, /78%/);
+	assert.doesNotMatch(activeHtml, /缺命令行令牌/, "未标明 hasIdToken: false 时不应误显缺命令行令牌");
+
+	const missingIdTokenHtml = renderToStaticMarkup(
+		React.createElement(CodexAccountRow, {
+			account: { ...activeAccount, id: "acc_no_id", planType: "self_serve_business_prolite", hasIdToken: false },
+			busyAction: null,
+			renaming: false,
+			renameValue: "",
+			confirmRemove: false,
+			onStartRename: noop, onRenameValueChange: noop, onCancelRename: noop, onSubmitRename: noop,
+			onSwitch: noop, onClearCooldown: noop, onRefresh: noop, onRequestRemove: noop, onCancelRemove: noop, onConfirmRemove: noop,
+		}),
+	);
+	assert.match(missingIdTokenHtml, /Business Pro Lite/);
+	assert.match(missingIdTokenHtml, /缺命令行令牌/);
+	assert.match(missingIdTokenHtml, /缺少命令行身份令牌，点「续期校验」或重新登录后即可同步到 Codex 命令行/);
+
+	const hasIdTokenHtml = renderToStaticMarkup(
+		React.createElement(CodexAccountRow, {
+			account: { ...activeAccount, id: "acc_with_id", hasIdToken: true },
+			busyAction: null,
+			renaming: false,
+			renameValue: "",
+			confirmRemove: false,
+			onStartRename: noop, onRenameValueChange: noop, onCancelRename: noop, onSubmitRename: noop,
+			onSwitch: noop, onClearCooldown: noop, onRefresh: noop, onRequestRemove: noop, onCancelRemove: noop, onConfirmRemove: noop,
+		}),
+	);
+	assert.doesNotMatch(hasIdTokenHtml, /缺命令行令牌/);
 
 	const cooldownHtml = renderToStaticMarkup(
 		React.createElement(CodexAccountRow, {
@@ -323,6 +359,9 @@ test("两处入口接入且不泄露凭据：Models ProviderSetup(openai-codex) 
 	assert.match(cliCardSrc, /<CodexAccountsSection[\s\S]*context="cli"/);
 	assert.match(cliCardSrc, /deleteCachedProviderQuota\("codex"\)/);
 	assert.match(cliCardSrc, /setCodexQuotaNonce/);
+	assert.match(cliCardSrc, /if \(kind !== "codex" \|\| codexAccountsVersion === initialCodexVerRef\.current\) return;[\s\S]*?void check\(true\);/, "codexAccountsVersion 变更必须走 check(true) 强制重检");
+	assert.match(cliCardSrc, /<CodexAccountsSection[\s\S]*?onChanged=\{\(\) => \{[\s\S]*?void check\(true\);/, "CodexAccountsSection onChanged 必须走 check(true) 强制重检");
+	assert.match(cliCardSrc, /data-testid=\{`\$\{kind\}-login`\}/, "必须保留 codex-login 按钮契约");
 
 	const sectionHtml = renderToStaticMarkup(React.createElement(CodexAccountsSection, { context: "cli" }));
 	assert.match(sectionHtml, /data-context="cli"/);

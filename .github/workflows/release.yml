@@ -47,7 +47,7 @@ jobs:
       build_windows: ${{ steps.matrix.outputs.build_windows }}
       build_intel: ${{ steps.matrix.outputs.build_intel }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - id: matrix
         name: 按发布范围组装矩阵
@@ -72,13 +72,13 @@ jobs:
     env:
       HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - name: 更新说明（Release 正文 + latest.json notes）
         shell: bash
         run: |
           { echo 'RELEASE_NOTES<<PIA_EOF'; bash scripts/release-notes.sh "$REL_TAG"; echo 'PIA_EOF'; } >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.target }}" }
@@ -144,7 +144,7 @@ jobs:
           [ -n "$ok" ] && hdiutil verify "$OUT"
           gh release upload "$REL_TAG" "$OUT" --clobber
           gh release view "$REL_TAG" --json assets -q '.assets[].name'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: pi-assistant-${{ matrix.label }}
           path: |
@@ -166,8 +166,8 @@ jobs:
           - { os: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - name: 版本号取自 tag
         run: |
@@ -184,7 +184,7 @@ jobs:
           tar -xzf "$F" -C "$RUNNER_TEMP"
           D=$(ls -d "$RUNNER_TEMP"/pi-assistant-*-linux-${{ matrix.arch }})
           node scripts/smoke-app.mjs "$D/node" "$D/app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: pi-assistant-Linux-${{ matrix.arch }}
           path: dist-linux/*.tar.gz*
@@ -206,9 +206,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with: { name: pi-assistant-macOS-arm64, path: art }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: env.BUILD_INTEL == 'true'
         with: { name: pi-assistant-macOS-x64, path: art-x64 }
       - name: Intel 版 dmg 能挂载、里面有 .app 和更新包
@@ -235,7 +235,7 @@ jobs:
           cat tray.log; [ -f "$LOG" ] && tail -60 "$LOG"
           echo "::error title=mac launch: server not healthy::$( (tail -30 "$LOG" 2>/dev/null || tail -30 tray.log) | tr '\n' '|')"
           exit 1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 演练也校验发布资产与更新平台
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -258,7 +258,7 @@ jobs:
       RELEASE_SCOPE: ${{ needs.prepare.outputs.scope }}
       BUILD_INTEL: ${{ needs.prepare.outputs.build_intel }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 校验发布资产和更新清单，保留草稿待人工核验
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}", GH_REPO: "${{ github.repository }}" }
         run: |

@@ -26,9 +26,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const CHROME = process.env.CHROME ?? "/usr/bin/google-chrome";
 mkdirSync(SHOTS, { recursive: true });
 rmSync(DATA, { recursive: true, force: true });
-
-let server;
-let page;
+let server, page, AGENT = "";
 process.on("exit", () => server?.kill("SIGKILL"));
 const log = (...a) => console.log("[e2e]", ...a);
 function startServer() {
@@ -67,8 +65,12 @@ async function themeVariants() {
 	}
 	return ["default", `custom-${id}`].flatMap((skin) => ["light", "dark"].map((mode) => [skin, mode]));
 }
+async function pickSelect(id, value, root = page) {
+	const el = id === "usage-price-scope" ? root.getByLabel("适用范围", { exact: true }) : root.getByTestId(id);
+	if (await el.evaluate(node => node.tagName === "SELECT")) return el.selectOption(value);
+	await el.click(); await page.getByTestId(id + "-option-" + value).click();
+}
 const results = [];
-let AGENT = "";
 async function step(name, fn) {
 	// E2E_ONLY=正则：只跑首次运行向导 + 名字匹配的步骤（调试用）
 	if (process.env.E2E_ONLY && results.length && !new RegExp(process.env.E2E_ONLY).test(name)) return;
@@ -83,7 +85,6 @@ async function step(name, fn) {
 		if (process.env.FAIL_FAST) process.exit(1);
 	}
 }
-
 await startServer();
 const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox"] });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", acceptDownloads: true, colorScheme: "light" });
@@ -641,20 +642,19 @@ await step("多个助理：新建第二个助理 → 侧边栏列出 → 上传�
 	await page.locator("main").getByText("你好，我是Nova").waitFor();
 });
 
-let before = 0;
 await step("重启服务后历史仍在 + 未完成工作自动续跑", async () => {
-	before = (await (await fetch(`${BASE}/api/agents/${AGENT}/messages`)).json()).length;
-	// 发起一个耗时命令，执行中途杀掉服务
-	await fetch(`${BASE}/api/agents/${AGENT}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "统计工作区文件" }) });
-	await new Promise((r) => setTimeout(r, 900));
-	await stopServer();
-	await startServer();
-	await page.reload();
-	await page.locator("main").getByText("服务已重启，正在继续上次未完成的工作").last().waitFor({ timeout: 15_000 });
-	await page.locator("main").getByText("报告已经生成并发给你了").last().waitFor();
-	const after = (await (await fetch(`${BASE}/api/agents/${AGENT}/messages`)).json()).length;
-	if (after <= before) throw new Error(`消息数 ${before} → ${after}`);
-	await page.waitForTimeout(3000);
+	const url = BASE + "/api/agents/" + AGENT + "/messages", messages = async () => (await fetch(url)).json();
+	const old = new Set((await messages()).map(m => m.id));
+	await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "统计工作区文件" }) });
+	await waitFor(async () => (await messages()).some(m => !old.has(m.id) && m.role === "tool" && m.status === "running" && m.meta.toolName === "bash"));
+	const before = new Set((await messages()).map(m => m.id));
+	await stopServer(); await startServer(); await page.reload();
+	const notice = "服务已重启，正在继续上次未完成的工作", done = "重启后已继续完成工作区统计";
+	await page.locator("main").getByText(notice).last().waitFor();
+	await page.locator("main").getByText(done).last().waitFor();
+	const after = await messages(), added = after.filter(m => !before.has(m.id));
+	if (!after.some(m => before.has(m.id) && !old.has(m.id) && m.role === "user" && m.content === "统计工作区文件") || !added.some(m => m.role === "system" && m.content.includes(notice)) ||
+		!added.some(m => m.role === "tool" && m.meta.toolName === "bash" && m.status === "done") || !added.some(m => m.role === "assistant" && m.status === "done" && m.content.includes(done))) throw new Error("重启后历史丢失或未真正续跑统计");
 	await page.screenshot({ path: join(SHOTS, "15-after-restart.png") });
 });
 
@@ -2130,7 +2130,7 @@ await step("组队选模型 + 用量：提议卡片按角色挑模型并给理�
 	await row.getByText("填单价").click();
 	await row.getByTestId("price-input").fill("10");
 	await row.getByTestId("price-output").fill("20");
-	await row.locator("select[aria-label='适用范围']").selectOption("provider");
+	await pickSelect("usage-price-scope", "provider", row);
 	await row.getByTestId("price-save").click();
 	await page.waitForFunction(() => /¥\d/.test(document.querySelector("[data-testid=usage-cost]")?.textContent ?? ""), null, { timeout: 10_000 }).catch(async (e) => {
 		throw new Error(`填价后费用没更新：${await page.getByTestId("usage-cost").textContent().catch(() => "?")} ${JSON.stringify(await (await fetch(`${BASE}/api/usage/settings`)).json()).slice(0, 400)} ${e}`);
@@ -2146,9 +2146,9 @@ await step("组队选模型 + 用量：提议卡片按角色挑模型并给理�
 	await page.getByTestId("usage-by-agent").click();
 	await page.getByTestId("usage-by-model").click();
 	await page.getByTestId("settings-dialog").screenshot({ path: join(SHOTS, "92-settings-usage.png") });
-	await page.getByTestId("usage-currency").selectOption("USD");
+	await pickSelect("usage-currency", "USD");
 	await page.waitForFunction(() => /\$/.test(document.querySelector("[data-testid=usage-cost]")?.textContent ?? ""), null, { timeout: 10_000 });
-	await page.getByTestId("usage-currency").selectOption("CNY");
+	await pickSelect("usage-currency", "CNY");
 	// 模型能力（擅长）：在统一面板的服务卡片展开后的模型行里编辑，点标签开关、恢复默认
 	await page.goto(`${BASE}/?agent=${AGENT}&settings=models`);
 	await page.getByTestId("channel-sidebar").waitFor();
@@ -2225,9 +2225,9 @@ await step("图片生成：设置里添加图片服务（自动获取识别图�
 		// 模型页：图片模型选择（跟随默认 / 指定 / 不画图）
 		await infoTab("models");
 		await expandAgentModelSection(page, "image");
-		await page.getByTestId("agent-image-select").selectOption("off");
+		await pickSelect("agent-image-select", "off");
 		await waitFor(async () => (await (await fetch(`${BASE}/api/agents/${painter}/image-model`)).json()).choice.mode === "off");
-		await page.getByTestId("agent-image-select").selectOption("default");
+		await pickSelect("agent-image-select", "default");
 		await waitFor(async () => (await (await fetch(`${BASE}/api/agents/${painter}/image-model`)).json()).choice.mode === "default");
 		// 群聊：@B 画图，图片显示在 B 的发言里
 		const rooms = await (await fetch(`${BASE}/api/rooms`)).json();

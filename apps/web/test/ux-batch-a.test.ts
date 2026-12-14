@@ -175,7 +175,7 @@ test("真实无头 Chromium：A1–A3 全场景回归验证", async (t) => {
 	if (!executablePath) return void t.skip("未检测到本地 Chrome 可执行文件");
 
 	const { jsCode, cssCode } = await buildFrontendTestBundle(HARNESS, [
-		"App.tsx", "components/Chat.tsx", "components/RoomChat.tsx", "components/Subagents.tsx",
+		"App.tsx", "components/Chat.tsx", "components/RoomChat.tsx", "components/RoomComposer.tsx", "components/RoomModals.tsx", "components/Subagents.tsx",
 		"components/RemotePeerBanner.tsx", "components/Settings.tsx", "components/SettingsShell.tsx", "components/LocalAsrModels.tsx",
 		"components/Cards.tsx", "components/InfoPane.tsx", "components/ResponsiveTabs.tsx", "components/HostControl.tsx",
 		"components/Conversations.tsx", "components/ModelServices.tsx", "components/Sidebar.tsx", "components/MemoryHealthDot.tsx",
@@ -390,9 +390,15 @@ test("真实无头 Chromium：A1–A3 全场景回归验证", async (t) => {
 		});
 		assert.equal(await page.locator('[data-testid="jump-latest"] .pa-jump-latest-n').innerText(), "2");
 
-		await page.locator("textarea").fill("单聊草稿");
+		await page.locator("textarea").fill("");
 		assert.equal(await page.getByTestId("chat-stop").isVisible(), true);
+		assert.equal(await page.locator('.pa-send[aria-label="发送"]').count(), 0);
+		await page.locator("textarea").fill("单聊草稿");
 		assert.equal(await page.locator('.pa-send[aria-label="发送"]').isEnabled(), true);
+		assert.equal(await page.getByTestId("chat-stop").count(), 0);
+		await page.locator("textarea").fill("");
+		assert.equal(await page.getByTestId("chat-stop").isVisible(), true);
+		assert.equal(await page.locator('.pa-send[aria-label="发送"]').count(), 0);
 		logs.length = 0; await page.getByTestId("chat-stop").click(); await page.waitForTimeout(50);
 		assert.equal(logs.filter((l) => l.method === "POST" && l.url.startsWith("/api/agents/a1/abort")).length, 1);
 
@@ -417,20 +423,35 @@ test("真实无头 Chromium：A1–A3 全场景回归验证", async (t) => {
 			(window as any).__set("room", { roomId: "r1" });
 		}, r1);
 		await page.getByTestId("host-bar").waitFor();
-		await page.locator('[data-testid="room-chat"] textarea').fill("群草稿");
+		const roomTa = page.locator('[data-testid="room-chat"] textarea');
+		await roomTa.fill("");
 		assert.equal(await page.getByTestId("room-stop").isVisible(), true);
+		assert.equal(await page.getByTestId("room-send").count(), 0);
+		await roomTa.fill("群草稿");
 		assert.equal(await page.getByTestId("room-send").isEnabled(), true);
+		assert.equal(await page.getByTestId("room-stop").count(), 0);
+		await roomTa.fill("");
+		assert.equal(await page.getByTestId("room-stop").isVisible(), true);
+		assert.equal(await page.getByTestId("room-send").count(), 0);
 		logs.length = 0; await page.getByTestId("room-stop").click(); await page.getByTestId("host-pause").click(); await page.waitForTimeout(50);
 		assert.equal(logs.filter((l) => l.method === "POST" && l.url === "/api/rooms/r1/stop").length, 1);
 		assert.equal(logs.filter((l) => l.method === "POST" && l.url === "/api/host-control/pause").length, 1);
 
 		await page.evaluate(() => (window as any).__set("subagent"));
 		await page.getByTestId("subagent-detail").waitFor();
-		await page.locator('[data-testid="subagent-detail"] textarea').fill("帮手草稿");
-		assert.equal(await page.locator('[data-testid="subagent-detail"] [data-testid="subagent-stop"]').count(), 0);
+		const subTa = page.locator('[data-testid="subagent-detail"] textarea');
 		const subStop = page.locator('[data-testid="subagent-detail"] button[aria-label="停止帮手"]');
+		const subSend = page.locator('[data-testid="subagent-detail"] button[aria-label="发送给帮手"]');
+		assert.equal(await page.locator('[data-testid="subagent-detail"] [data-testid="subagent-stop"]').count(), 0);
+		await subTa.fill("");
 		assert.equal(await subStop.isVisible(), true);
-		assert.equal(await page.locator('[data-testid="subagent-detail"] button[aria-label="发送给帮手"]').isEnabled(), true);
+		assert.equal(await subSend.count(), 0);
+		await subTa.fill("帮手草稿");
+		assert.equal(await subSend.isEnabled(), true);
+		assert.equal(await subStop.count(), 0);
+		await subTa.fill("");
+		assert.equal(await subStop.isVisible(), true);
+		assert.equal(await subSend.count(), 0);
 		logs.length = 0; await subStop.click(); await page.waitForTimeout(50);
 		assert.equal(logs.filter((l) => l.method === "POST" && l.url === "/api/subagents/sub1/stop").length, 1);
 

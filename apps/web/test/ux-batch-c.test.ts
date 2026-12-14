@@ -364,7 +364,7 @@ test("Batch C2 无头浏览器回归：C2-1 待处理定位/409 + C2-2 单活动
 	const chrome = findChromeExecutable(chromium.executablePath());
 	if (!chrome) return void t.skip("未检测到可用 Chrome/Chromium，跳过无头浏览器回归");
 	const { jsCode, cssCode } = await buildFrontendTestBundle(HARNESS, [
-		"App.tsx", "components/Chat.tsx", "components/RoomChat.tsx", "components/RoomWork.tsx",
+		"App.tsx", "components/Chat.tsx", "components/RoomChat.tsx", "components/RoomComposer.tsx", "components/RoomModals.tsx", "components/RoomWork.tsx",
 		"components/WorkItems.tsx", "components/WorkItemDetail.tsx", "components/Subagents.tsx",
 		"components/ModelPicker.tsx", "components/ModelPoolPicker.tsx", "components/ThinkingSlider.tsx",
 		"components/HostControl.tsx", "components/EgressProxySettings.tsx", "components/Onboarding.tsx",

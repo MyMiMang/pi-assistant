@@ -192,12 +192,20 @@ export function useAttachUploader(uploadFn: UploadFn, draftKey?: string) {
 		}
 		setUploading(controllers.current.size);
 		for (const { f, key, order, controller } of queue) {
-			if (controller.signal.aborted || uploadEpoch !== getTargetEpoch() || uploadKey !== keyRef.current) continue;
 			try {
+				if (controller.signal.aborted || uploadEpoch !== getTargetEpoch() || uploadKey !== keyRef.current) {
+					dropPreview(key);
+					if (mounted.current && uploadKey === keyRef.current) setPending((p) => p.filter((x) => x.key !== key));
+					continue;
+				}
 				const info = await fn.current(f, (confirmed) => {
 					if (!controller.signal.aborted && mounted.current && uploadEpoch === getTargetEpoch()) setPending((p) => p.map((x) => x.key === key ? { ...x, confirmed } : x));
 				}, controller.signal);
-				if (controller.signal.aborted || !mounted.current || uploadEpoch !== getTargetEpoch() || uploadKey !== keyRef.current) continue;
+				if (controller.signal.aborted || !mounted.current || uploadEpoch !== getTargetEpoch() || uploadKey !== keyRef.current) {
+					dropPreview(key);
+					if (mounted.current && uploadKey === keyRef.current) setPending((p) => p.filter((x) => x.key !== key));
+					continue;
+				}
 				// 独立批次可能先后返回颠倒，已完成列表仍按用户选择顺序排列。
 				selectionOrder.current.set(info.fileId, order);
 				const append = (x: Attachment[]) => [...x.filter((it) => it.fileId !== info.fileId), info].sort((a, b) => (selectionOrder.current.get(a.fileId) ?? 0) - (selectionOrder.current.get(b.fileId) ?? 0));
@@ -221,7 +229,7 @@ export function useAttachUploader(uploadFn: UploadFn, draftKey?: string) {
 		setUploading(0);
 		setError("");
 	}, []);
-	return { files, setFiles, pending, uploading, error, addFiles, removePending, clear };
+	return { files, setFiles, pending, uploading, error, setError, addFiles, removePending, clear };
 }
 
 export function AttachTray({ files, pending = [], uploading, error, onRemove, onRemovePending }: { files: Attachment[]; pending?: Pending[]; uploading: number; error?: string; onRemove: (id: string) => void; onRemovePending?: (key: string) => void }) {
@@ -308,8 +316,95 @@ export function AttachButton({ onFiles, label = "上传", disabled }: { onFiles:
 	);
 }
 
-/** 粘贴：剪贴板里有文件（截图）就当附件 */
-export const pasteFiles = (e: React.ClipboardEvent, add: (f: File[]) => void) => {
-	const fs = Array.from(e.clipboardData.files);
-	if (fs.length) (e.preventDefault(), add(fs));
+export const PASTE_DETACH_MAX_BYTES = 64 * 1024 * 1024;
+export const PASTE_READ_TIMEOUT_MS = 15_000;
+export type PasteFilesOptions = {
+	onError?: (message: string) => void;
+	timeoutMs?: number;
+	maxDetachBytes?: number;
 };
+
+function normalizePastedFileName(raw: File, index: number, now: number): string {
+	if (raw.name && raw.name !== "image.png") return raw.name;
+	const ext = (raw.type.split("/")[1] || "png").replace(/[^a-z0-9.+-]/gi, "") || "png";
+	return `粘贴的图片-${now}${index > 0 ? `-${index + 1}` : ""}.${ext}`;
+}
+
+function readClipboardBuffer(readPromise: Promise<ArrayBuffer>, timeoutMs: number): Promise<ArrayBuffer> {
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			reject(new Error("paste_timeout"));
+		}, timeoutMs);
+		readPromise.then(
+			(buf) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				resolve(buf);
+			},
+			(err) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				reject(err);
+			},
+		);
+	});
+}
+
+/**
+ * 粘贴：剪贴板里有文件（截图）就当附件。
+ * 必须在 paste 事件同步回调栈内立刻启动 arrayBuffer() 读取，避免 WebKit 惰性剪贴板句柄
+ * 在事件返回后失效导致上传卡死在 0%。
+ */
+export function pasteFiles(
+	e: Pick<React.ClipboardEvent, "clipboardData" | "preventDefault">,
+	add: (f: File[]) => void,
+	onErrorOrOpts?: ((message: string) => void) | PasteFilesOptions,
+): Promise<void> {
+	const cd = e.clipboardData;
+	if (!cd) return Promise.resolve();
+	const fromFiles = Array.from(cd.files ?? []);
+	const rawFiles = fromFiles.length
+		? fromFiles
+		: Array.from(cd.items ?? [])
+			.filter((item) => item.kind === "file")
+			.map((item) => item.getAsFile())
+			.filter((f): f is File => !!f);
+	if (!rawFiles.length) return Promise.resolve();
+	e.preventDefault();
+	const opts: PasteFilesOptions = typeof onErrorOrOpts === "function" ? { onError: onErrorOrOpts } : (onErrorOrOpts ?? {});
+	const timeoutMs = opts.timeoutMs ?? PASTE_READ_TIMEOUT_MS;
+	const maxDetachBytes = opts.maxDetachBytes ?? PASTE_DETACH_MAX_BYTES;
+	const now = Date.now();
+	// 同步启动读取：绝不在 arrayBuffer() 调用前插入 await，防止脱离 paste 事件周期。
+	const tasks: Promise<File>[] = rawFiles.map((raw, index) => {
+		const name = normalizePastedFileName(raw, index, now);
+		const type = raw.type || (raw.name === "image.png" ? "image/png" : "");
+		if (raw.size > maxDetachBytes) {
+			return Promise.resolve(raw.name === name ? raw : new File([raw], name, { type, lastModified: raw.lastModified || now }));
+		}
+		let readPromise: Promise<ArrayBuffer>;
+		try {
+			readPromise = raw.arrayBuffer();
+		} catch (err) {
+			return Promise.reject(err);
+		}
+		return readClipboardBuffer(readPromise, timeoutMs).then(
+			(buf) => new File([buf], name, { type, lastModified: raw.lastModified || now }),
+		);
+	});
+	return Promise.allSettled(tasks).then((results) => {
+		const ready: File[] = [];
+		let failed = false;
+		for (const r of results) {
+			if (r.status === "fulfilled") ready.push(r.value);
+			else failed = true;
+		}
+		if (ready.length) add(ready);
+		if (failed) opts.onError?.("读取剪贴板图片失败，请重新复制再粘贴");
+	});
+}

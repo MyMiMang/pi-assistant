@@ -22,7 +22,7 @@ import { useStore } from "../store";
 import type { Provider } from "../types";
 import { cx } from "./ui";
 import { ThinkingSlider, type FastControl } from "./ThinkingSlider";
-import { ModelPoolButton, ModelPoolMenu, modelMenuSize, usePopover, type ModelEntry, type ModelPick, type ModelPicks, type ModelPoolButtonProps, type ModelPoolMenuProps } from "./ModelPoolPicker";
+import { ModelPoolButton, ModelPoolMenu, modelMenuSize, modelUpgradeHint, usePopover, type ModelEntry, type ModelPick, type ModelPicks, type ModelPoolButtonProps, type ModelPoolMenuProps } from "./ModelPoolPicker";
 
 export { THINKING_DESC, THINKING_LABEL, pickKey, rankPicks, usePopover, ModelPoolButton, ModelPoolMenu };
 export type { ModelEntry, ModelPick, ModelPicks, ModelPoolButtonProps, ModelPoolMenuProps };
@@ -140,19 +140,13 @@ export function ThinkingButton({ testid, levels, current, effective, invalidSett
 }
 
 function Option({ m, sel, id, onPick }: { m: ModelEntry; sel: boolean; id: string; onPick: (m: ModelEntry) => void }) {
+	const upgradeHint = modelUpgradeHint(m);
 	return (
-		<button className={cx("flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", sel && "bg-hover")} onClick={() => onPick(m)} data-testid={`${id}-option`} data-model={pickKey(m)} title={m.name}>
+		<button className={cx("flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", sel && "bg-hover")} onClick={() => onPick(m)} data-testid={`${id}-option`} data-model={pickKey(m)} title={upgradeHint ? `${m.name} · ${upgradeHint}` : m.name}>
 			<span className="min-w-0 flex-1">
-				<span className="block truncate">
-					{m.star ? "★ " : ""}
-					{m.name}
-				</span>
-				{(m.badge || m.note) && (
-					<span className="block truncate text-[11px] text-mut">
-						{m.badge ? `${m.badge} · ` : ""}
-						{m.note ?? ""}
-					</span>
-				)}
+				<span className="block truncate">{m.star ? "★ " : ""}{m.name}</span>
+				{(m.badge || m.note) && <span className="block truncate text-[11px] text-mut">{m.badge ? `${m.badge} · ` : ""}{m.note ?? ""}</span>}
+				{upgradeHint && <span className="block truncate text-[11px] text-amber-600 dark:text-amber-400" data-testid={`${id}-upgrade-hint`}>{upgradeHint}</span>}
 			</span>
 			{m.reasoning && <Brain size={12} className="mt-1 shrink-0 text-mut" aria-label="支持推理" />}
 			{sel && <Check size={14} className="mt-0.5 shrink-0 text-accent" />}
@@ -472,7 +466,7 @@ function useRoomy(ref: RefObject<HTMLElement | null>, enabled: boolean) {
 		let box = el.parentElement;
 		while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
 		const scroller = box ?? document.documentElement;
-		const check = () => setRoomy(el.clientWidth >= INLINE_MIN_W && scroller.clientHeight >= INLINE_MIN_H);
+		const check = () => { if (el.clientWidth || scroller.clientHeight) setRoomy(el.clientWidth >= INLINE_MIN_W && scroller.clientHeight >= INLINE_MIN_H); };
 		check();
 		const ro = new ResizeObserver(check);
 		ro.observe(el);

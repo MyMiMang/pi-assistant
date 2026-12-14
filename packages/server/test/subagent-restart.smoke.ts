@@ -2,8 +2,8 @@
  * 子代理「服务重启后从断点续跑」冒烟测试（真实起服务进程、真重启，Mock 模型，不花钱）：
  *   node --import tsx test/subagent-restart.smoke.ts
  *
- * 流程：起服务 → 让主会话派一个会跑 8 秒命令的子代理 → 杀掉进程 → 用同一数据目录重启
- *      → 断言子代理被重新入队并续跑（不是 lost、不从头重跑），复用落库 session、保留原任务。
+ * 同一次重启中核验两个断点（决策 0014）：已保存 bash 结果的复用原会话续跑；
+ * 另一条 bash 仍在运行，结果未知，必须标为 lost 等待核验。
  */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -51,7 +51,7 @@ const kill = async () => {
 };
 
 interface Sub { id: string; status: string; session_file: string | null; result_summary: string | null }
-interface Msg { role: string; content: string }
+interface Msg { role: string; content: string; status: string; meta?: { toolName?: string } }
 
 try {
 	await start(await freePort());
@@ -59,15 +59,27 @@ try {
 	const a = await j<{ id: string }>("/api/agents", "POST", { name: "重启续跑测试" });
 	await j(`/api/agents/${a.id}/messages`, "POST", { text: "派个子代理重启测试" });
 	const sub = await waitFor(async () => (await j<Sub[]>(`/api/subagents?agent=${a.id}`)).find((r) => r.status === "running"));
-	// 等它真的跑起来：有工具步骤、会话已落库
+	// 不能只等工具开始：结果尚未保存时必须禁止自动重放。
 	const before = await waitFor(async () => {
 		const d = await j<{ subagent: Sub; messages: Msg[] }>(`/api/subagents/${sub.id}`);
-		return d.messages.some((m) => m.role === "tool") && d.subagent.session_file ? d : undefined;
+		return d.messages.some(m => m.role === "tool" && m.meta?.toolName === "bash" && m.status === "done") &&
+			d.subagent.status === "running" && d.subagent.session_file ? d : undefined;
 	});
 	console.log(`✅ 子代理运行中，已落库 session：${before.subagent.session_file}`);
 
+	const b = await j<{ id: string }>("/api/agents", "POST", { name: "结果未知测试" });
+	await j("/api/agents/" + b.id + "/messages", "POST", { text: "派个子代理未决测试" });
+	const unsafe = await waitFor(async () => (await j<Sub[]>("/api/subagents?agent=" + b.id)).find(r => r.status === "running"));
+	await waitFor(async () => {
+		const d = await j<{ messages: Msg[] }>("/api/subagents/" + unsafe.id);
+		return d.messages.some(m => m.role === "tool" && m.meta?.toolName === "bash" && m.status === "running") || undefined;
+	});
 	await kill();
 	await start(await freePort());
+	const blocked = await j<{ subagent: Sub & { error_reason: string } }>("/api/subagents/" + unsafe.id);
+	assert.equal(blocked.subagent.status, "lost");
+	assert.match(blocked.subagent.error_reason, /服务重启.*bash/);
+	console.log("✅ 未知结果的命令中断待核验，没有自动重跑");
 	// 重启后应重新入队 → 续跑 → done；一旦出现 lost 就立刻失败
 	const resumed = await waitFor(async () => {
 		const d = (await j<{ subagent: Sub }>(`/api/subagents/${sub.id}`)).subagent;
@@ -78,10 +90,12 @@ try {
 	assert.notEqual(resumed.status, "failed", `重启后续跑不应失败：${resumed.result_summary ?? ""}`);
 	assert.equal(resumed.status, "done");
 	assert.ok(resumed.session_file, "续跑后仍应有落库 session");
+	assert.equal(resumed.session_file, before.subagent.session_file, "续跑复用原会话文件");
 	assert.match(resumed.result_summary ?? "", /子代理已按补充要求调整/, "续跑回复应基于原会话上下文（证明 session 被 resume，而不是从头跑）");
 	const d = await j<{ messages: Msg[] }>(`/api/subagents/${sub.id}`);
 	assert.ok(d.messages.some((m) => m.content.includes("派个子代理重启测试")), "原任务消息要保留");
 	assert.ok(d.messages.some((m) => m.content.includes("服务刚刚重启")), "续跑提示要进入会话");
+	assert.equal(d.messages.filter(m => m.role === "tool" && m.meta?.toolName === "bash").length, 1, "已完成的命令不能重跑");
 	console.log("✅ 重启后从中断处续跑：复用 session、保留原任务、未标 lost");
 } finally {
 	await kill();

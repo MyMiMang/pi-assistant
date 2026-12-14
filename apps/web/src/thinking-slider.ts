@@ -14,10 +14,10 @@ import { THINKING_LEVEL_ORDER, type ThinkingLevel } from "@pi-assistant/shared";
 import type { Agent } from "./types";
 
 /** 档位中文名（与原来的下拉列表一致；界面 / 测试 / 服务端说明共用一套文案）。 */
-export const THINKING_LABEL: Record<string, string> = { off: "关闭", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "超高", max: "最大" };
+export const THINKING_LABEL: Record<string, string> = { off: "关闭", minimal: "极简", low: "低", medium: "中", high: "高", xhigh: "超高", max: "最大", ultra: "超深", persistent: "持续工作" };
 
 /** 档位的一句话说明（只用于 title / 帮助，不写「最快 / 更贵」这类绝对说法）。 */
-export const THINKING_DESC: Record<string, string> = { off: "不思考，回答最快", minimal: "几乎不思考", low: "简单推理", medium: "平衡（默认）", high: "深入推理，更慢更贵", xhigh: "非常深入", max: "最大推理预算" };
+export const THINKING_DESC: Record<string, string> = { off: "不思考，回答最快", minimal: "几乎不思考", low: "简单推理", medium: "平衡（默认）", high: "深入推理，更慢更贵", xhigh: "非常深入", max: "最大推理预算", ultra: "超深推理，耗时更长", persistent: "持续长时间深度思考，耗时久且消耗较多额度" };
 
 /** 中转按声明的精确档位发送；旧值不能当作手选，未知不能用最低档填充。 */
 export function relayThinkingChoice(levels: readonly string[], explicit?: string | null, savedDefault?: string | null) {
@@ -37,10 +37,10 @@ export function agentRelayThinkingChoice(agent: Agent, levels: readonly string[]
 }
 
 /** 每档的星点数量：密度随档位递进，off 完全静态（0 点）。 */
-export const THINKING_STAR_COUNT: Record<string, number> = { off: 0, minimal: 1, low: 3, medium: 5, high: 8, xhigh: 12, max: 16 };
+export const THINKING_STAR_COUNT: Record<string, number> = { off: 0, minimal: 1, low: 3, medium: 5, high: 8, xhigh: 12, max: 16, ultra: 20, persistent: 24 };
 
 /** 切换 / 拖动时的「一次」预览时长（毫秒）；off 不播放。与设计稿一致：320–700ms。 */
-export const THINKING_PREVIEW_MS: Record<string, number> = { off: 0, minimal: 320, low: 400, medium: 480, high: 560, xhigh: 620, max: 700 };
+export const THINKING_PREVIEW_MS: Record<string, number> = { off: 0, minimal: 320, low: 400, medium: 480, high: 560, xhigh: 620, max: 700, ultra: 700, persistent: 700 };
 
 /** 只保留 Pi 合法档位，并按 Pi 顺序去重排序（界面顺序的唯一口径）。 */
 export function orderedThinkingLevels(levels: readonly string[] | null | undefined): string[] {

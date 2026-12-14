@@ -90,7 +90,7 @@ function InfoPane({ agentId, request }: { agentId: string; request: { tab: Detai
 				{tab === "files" && <Files agentId={agentId} />}
 				{tab === "computer" && <Computer agentId={agentId} />}
 			</div>}
-			{visited.includes("models") && <div className="pa-info-body scrollbar-thin min-h-0 flex-1 overflow-y-auto" hidden={tab !== "models"} data-testid={tab === "models" ? "agent-info-content" : undefined}><ModelSettingsContent agentId={agentId} /></div>}
+			{visited.includes("models") && <div className="pa-info-body scrollbar-thin min-h-0 flex-1 overflow-y-auto" hidden={tab !== "models"} data-testid={tab === "models" ? "agent-info-content" : undefined}><ModelSettingsContent agentId={agentId} active={tab === "models"} /></div>}
 			{visited.includes("profile") && <div className={tab === "profile" ? "flex min-h-0 flex-1 flex-col" : "hidden"} hidden={tab !== "profile"} data-testid="agent-info-profile"><AgentEditor agent={agent} showModel={false} layout="profile" /></div>}
 		</div>
 	);

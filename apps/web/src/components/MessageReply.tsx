@@ -318,6 +318,8 @@ export function useChatScrollStick(
 	const touchY = useRef<number | null>(null);
 
 	const handleScroll = useCallback((el: HTMLElement) => {
+		// 被全屏工作区 / 设置页 / 抽屉遮罩设为 inert 时忽略后台合成 scroll，避免误改 stick 状态
+		if (el.closest("[inert]")) return;
 		const top = el.scrollTop;
 		const dist = el.scrollHeight - top - el.clientHeight;
 		const movedUp = top < lastTop.current - 1;

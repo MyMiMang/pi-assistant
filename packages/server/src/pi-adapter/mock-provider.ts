@@ -21,7 +21,7 @@ export const resetMockStats = () => { mockStats.steps = 0; mockStats.lastUserTex
 /** 「网络断开测试」专用：第一次模型请求抛 ECONNRESET，之后恢复（验证有界退避重试后在同一会话续跑）。 */
 let netFlaky = 0;
 
-export type Msg = { role: string; content: unknown; toolName?: string; sections?: Record<string, string> };
+export type Msg = { role: string; content: unknown; isError?: boolean; toolName?: string; sections?: Record<string, string> };
 export const stripTurnContext = (text: string) => text.replace(/^<turn_context>\n[\s\S]*?\n<\/turn_context>\s*/, "");
 const rawTextOf = (m: Msg) =>
 	typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((b: { text?: string }) => b.text ?? "").join("") : "";
@@ -186,6 +186,18 @@ function respond(messages: Msg[], systemPrompt = "", tools: MockTool[] = []) {
 	if (messages.some((m) => m.role === "user" && textOf(m).startsWith("（后台帮手任务）"))) {
 		const secret = messages.filter((m) => m.role === "user").map(textOf).join("\n").match(/子代理暗号：([^\n]+)/)?.[1];
 		return fauxAssistantMessage([fauxThinking("结合这个子代理会话的上下文处理新消息。"), fauxText(/刚才暗号/.test(u) ? `刚才的暗号是：${secret ?? "不知道"}` : `子代理已按补充要求调整。收到：${u}`)]);
+	}
+	if (/服务刚刚重启/.test(u) && lastUser) {
+		const history = messages.slice(0, messages.lastIndexOf(lastUser));
+		const request = history.findLastIndex(m => m.role === "user" && !!textOf(m).trim());
+		// 只恢复紧邻的只读统计任务；不能把更早的已完成统计当成待办。
+		if (request >= 0 && /统计工作区/.test(textOf(history[request])) &&
+			!history.slice(request + 1).some(m => m.role === "assistant" && /命令执行完成|重启后已继续完成/.test(textOf(m)))) {
+			if (last.role !== "toolResult") return fauxAssistantMessage([fauxToolCall("bash", { command: "echo 文件数: $(find . -type f | wc -l); ls -la" })]);
+			const count = last.toolName === "bash" && !last.isError && textOf(last).match(/文件数:\s*\d+/);
+			if (count) return fauxAssistantMessage("重启后已继续完成工作区统计，" + count[0]);
+		}
+		return fauxAssistantMessage("我检查了一下进度：服务重启时上一轮命令被中断了。工作区里的文件都还在，需要的话再说一声我就重新执行。");
 	}
 	const subSaid = u.startsWith("（群聊「") ? ([...u.matchAll(/【用户】([^\n]*)/g)].pop()?.[1] ?? "") : u;
 	if (/聊个无关问题/.test(subSaid)) return fauxAssistantMessage("我在，后台任务继续跑。");
@@ -413,7 +425,6 @@ function respond(messages: Msg[], systemPrompt = "", tools: MockTool[] = []) {
 			`给你：\n\n| ${Array.from({ length: 12 }, (_, i) => `第${i + 1}列标题`).join(" | ")} |\n|${" --- |".repeat(12)}\n| ${Array.from({ length: 12 }, (_, i) => `数据${i + 1}-内容比较长`).join(" | ")} |\n\n\`\`\`\n${"const veryLongLine = ".padEnd(300, "x")}\n\`\`\`\n\n长链接：https://example.com/${"a".repeat(200)}`,
 		);
 	if (/演示思考/.test(u)) return fauxAssistantMessage("<think>先想一想：用户想看思考过程怎么显示。\n第二步：给出简短回答。</think>这是回答：思考过程收在上面的「思考」里。");
-	if (/服务刚刚重启/.test(u)) return fauxAssistantMessage("我检查了一下进度：服务重启时上一轮命令被中断了。工作区里的文件都还在，需要的话再说一声我就重新执行。");
 	// 重启安全 e2e：一个会跑很久的后台任务（重启时 bash 已派发、结果未落库）
 	if (/后台慢任务/.test(u)) return fauxAssistantMessage([fauxToolCall("spawn_subagent", { task: "慢慢核对工作区：逐个检查文件，做完给出总结。" })]);
 	if (/后台/.test(u) && !/统计工作区/.test(u))
@@ -455,9 +466,10 @@ export async function registerMockProvider(models: PiModels) {
 		const msgs = ctx.messages.filter(m => m.role !== "system" && !(m.role === "toolResult" && m.toolName === "activate_tools"));
 		const lastUser = [...msgs].reverse().find((m) => m.role === "user");
 		if (lastUser) mockStats.lastUserText = textOf(lastUser);
-		// 卡住上报 e2e：子代理的模型请求一直不回（没有任何动静），直到被停止
+		// 卡住测试停在首个请求；重启冒烟停在 bash 已返回、模型还没收尾的安全断点。
 		const lastMsg = msgs[msgs.length - 1];
-		if (lastMsg?.role === "user" && /^（后台帮手任务）[\s\S]*卡住测试/.test(textOf(lastMsg)))
+		const checkpoint = lastMsg?.role === "toolResult" && lastMsg.toolName === "bash" && lastUser && /^（后台帮手任务）派个子代理重启测试/.test(textOf(lastUser));
+		if (checkpoint || (lastMsg?.role === "user" && /^（后台帮手任务）[\s\S]*卡住测试/.test(textOf(lastMsg))))
 			return new Promise((resolve) => { const done = () => resolve(fauxAssistantMessage("（停下了）")); if (opts?.signal?.aborted) return done(); opts?.signal?.addEventListener("abort", done, { once: true }); setTimeout(done, 600_000).unref?.(); });
 		if (systemPrompt.includes("（persona-self-review）")) {
 			const input = JSON.parse(lastUser ? textOf(lastUser) : "{}") as { persona: string; messages?: { role: string; content: string }[] };

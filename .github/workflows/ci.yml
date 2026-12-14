@@ -6,8 +6,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci --ignore-scripts
       - name: 规范检查（行数、依赖边界、重复代码、文档、仓库卫生）
@@ -68,7 +68,7 @@ jobs:
           node --import tsx e2e/current-model-compaction-ui.mjs --resume
           node --import tsx e2e/current-model-compaction-ui.mjs --oversized
           node --import tsx e2e/compaction-archived-tail.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with: { name: e2e-screenshots, path: artifacts }
   # 固定在 desktop-image.json 里的助理电脑镜像：在 nerdctl + rootful containerd（同 Lima 虚拟机）下两种架构真实开机
@@ -78,8 +78,8 @@ jobs:
       matrix: { os: [ubuntu-latest, ubuntu-24.04-arm] }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: sudo env PATH="$PATH" scripts/smoke-desktop-nerdctl.sh "$(node -p 'const j=require("./packages/server/desktop-image.json");j.repository+"@"+j.digest')"
   # macOS 助理电脑（Lima）：托管的 macOS 运行器没有嵌套虚拟化，开不了 vz 虚拟机；
@@ -90,8 +90,8 @@ jobs:
       matrix: { os: [macos-15, macos-15-intel] }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci --ignore-scripts
       - name: Lima 单测 + 真实 limactl validate
@@ -104,8 +104,8 @@ jobs:
   wsl-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - run: npm ci --ignore-scripts
       - name: Windows 本地技能目录导入再导出

@@ -1,4 +1,4 @@
-import { isThinkingLevel, THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
+import { isPiThinkingLevel, PI_THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { MODEL_CAPABILITIES, type CustomModel, type CustomProviderMeta } from "./custom-providers.ts";
 import { effectiveApi, effectiveBaseUrl } from "./relay-protocols.ts";
 import { validDirectoryLevels } from "./relay-directory-effort.ts";
@@ -32,7 +32,7 @@ export interface ModelListEvidence extends CapabilityFacts {
 /** Expand SDK defaults into explicit capability levels; null in the SDK disables a level. */
 export function sdkThinkingToLevels(sdkMap: Record<string, string | null>): Record<string, string | null> {
  const levels: Record<string, string | null> = {};
- for (const level of THINKING_LEVEL_ORDER) {
+ for (const level of PI_THINKING_LEVEL_ORDER) {
   const value = sdkMap[level];
   if (typeof value === "string" && value.trim()) levels[level] = value;
   else if (value === undefined && level !== "xhigh" && level !== "max") levels[level] = level === "off" ? null : level;
@@ -42,7 +42,7 @@ export function sdkThinkingToLevels(sdkMap: Record<string, string | null>): Reco
 
 /** SDK uses absent off for omission, but null for an unsupported level. */
 export function piThinkingMap(levels: Record<string, string | null>) {
- return Object.fromEntries(THINKING_LEVEL_ORDER.filter((level) => level !== "off" || levels.off !== null).map((level) => [level, levels[level]?.trim() || null]));
+ return Object.fromEntries(PI_THINKING_LEVEL_ORDER.filter((level) => level !== "off" || levels.off !== null).map((level) => [level, levels[level]?.trim() || null]));
 }
 
 export function patchModels(meta: CustomProviderMeta, body: unknown): CustomModel[] {
@@ -73,7 +73,7 @@ export function patchModels(meta: CustomProviderMeta, body: unknown): CustomMode
    } else if (key === "thinkingLevels") {
     if (value === null) { delete m.thinkingLevelMap; delete m.thinkingLevelSource; }
     else {
-     if (!Array.isArray(value) || !value.length || !value.every(isThinkingLevel)) throw new Error("思考档位无效");
+     if (!Array.isArray(value) || !value.length || !value.every(isPiThinkingLevel)) throw new Error("思考档位无效");
      m.thinkingLevelMap = Object.fromEntries(value.map((level) => [level, level === "off" ? null : level])); m.thinkingLevelSource = "user";
     }
    } else if (key === "thinkingLevelMap") { /* Applied after thinkingLevels regardless of JSON key order. */
@@ -106,7 +106,7 @@ export const cleanEndpoint = (url: string) => url.trim().replace(/\/+$/, "");
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const validFacts = (v: unknown, allowLevels = true): v is CapabilityFacts => record(v) && Object.entries(v).every(([k, x]) => {
  if (k === "vision" || k === "reasoning") return typeof x === "boolean";
- return allowLevels && k === "levels" && record(x) && Object.entries(x).every(([level, value]) => isThinkingLevel(level) && (value === null || (typeof value === "string" && !!value.trim())));
+ return allowLevels && k === "levels" && record(x) && Object.entries(x).every(([level, value]) => isPiThinkingLevel(level) && (value === null || (typeof value === "string" && !!value.trim())));
 });
 
 export function validScope(v: unknown): v is CapabilityScope {

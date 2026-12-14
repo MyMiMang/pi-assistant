@@ -1,5 +1,4 @@
-import { request } from "node:http";
-import { connect } from "node:tls";
+import { fetchThroughBridge } from "../egress/socks-bridge.ts";
 import { isIP } from "node:net";
 import { getSetting, setSetting } from "../db.ts";
 import type { EgressConfig } from "./config.ts";
@@ -8,45 +7,11 @@ const defaults = { ip: "https://ipwho.is/", api: "https://api.anthropic.com/", w
 const unsupported = new Set("CN HK MO RU BY KP IR SY CU AF SD SS VE".split(" "));
 const key = "claudeEgressHistoryV1";
 
-function throughBridge(bridgeUrl: string, raw: string, method: "HEAD" | "GET") {
-	const proxy = new URL(bridgeUrl);
-	const url = new URL(raw);
-	const hostname = url.hostname.replace(/^\[|\]$/g, "");
-	const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
-	const address = `${url.hostname}:${port}`;
-	const signal = AbortSignal.timeout(8_000);
-	return new Promise<string>((resolve, reject) => {
-		const tunnel = request({ hostname: proxy.hostname, port: proxy.port, method: "CONNECT", path: address, signal,
-			headers: { "Proxy-Authorization": `Basic ${Buffer.from(`${proxy.username}:${proxy.password}`).toString("base64")}` } });
-		tunnel.on("error", reject);
-		tunnel.on("connect", (reply, socket, head) => {
-			if (reply.statusCode !== 200) { socket.destroy(); reject(new Error("代理连接失败")); return; }
-			if (head.length) socket.unshift(head);
-			const transport = url.protocol === "https:" ? connect({ socket, host: hostname, servername: isIP(hostname) ? undefined : hostname }) : socket;
-			transport.on("error", reject);
-			const abort = () => transport.destroy();
-			signal.addEventListener("abort", abort, { once: true });
-			transport.once("close", () => signal.removeEventListener("abort", abort));
-			const call = request({ hostname, port, method, path: url.pathname + url.search, signal, createConnection: () => transport }, res => {
-				const chunks: Buffer[] = [];
-				let size = 0;
-				res.on("error", reject);
-				res.on("data", (chunk: Buffer) => {
-					size += chunk.length;
-					if (size > 32_768) { res.destroy(new Error("体检响应过大")); return; }
-					chunks.push(chunk);
-				});
-				res.on("end", () => {
-					transport.destroy();
-					if (method === "GET" && res.statusCode !== 200) reject(new Error("体检服务不可用"));
-					else resolve(Buffer.concat(chunks).toString());
-				});
-			});
-			call.on("error", error => { transport.destroy(); reject(error); });
-			call.end();
-		});
-		tunnel.end();
-	});
+// 保持旧体检语义：HEAD 只校验可达；出口 JSON 必须 200，最多 32 KiB。
+async function throughBridge(bridgeUrl: string, raw: string, method: "HEAD" | "GET") {
+	const response = await fetchThroughBridge(bridgeUrl, raw, { method, timeoutMs: 8_000, maxResponseBytes: 32_768 });
+	if (method === "GET" && response.status !== 200) throw new Error("体检服务不可用");
+	return response.text();
 }
 
 const boundedText = (value: unknown) => typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 120) || null : null;

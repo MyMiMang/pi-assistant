@@ -1,6 +1,11 @@
 /** 受管只借脑子渠道的安装、手动更新、认证状态；复用唯一安装器。 */
 import { nativeInstaller, managedArgs, releaseFor } from "./managed-install.ts";
-import { runManagedLogin } from "./managed-auth.ts";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { activeCodexHome, codexAuthVersion, ensureCodexFileStoreConfig, readCodexAuth } from "../codex-accounts/cli-sync.ts";
+import { codexVault } from "../codex-accounts/vault.ts";
+import { runManagedLogin, type ManagedAuthInput } from "./managed-auth.ts";
 import { prepareNativeAcpHome } from "./native-env.ts";
 import { config } from "../config.ts";
 import { agyAccountGate } from "./agy-account-gate.ts";
@@ -23,6 +28,25 @@ export const agyOfficialLogin: {
 } = {};
 import { compareAgyVersions } from "./agy-update-version.ts";
 import type { NativeRelease } from "./native-install.ts";
+
+/** 官方 CLI 直接写登录文件。已有账号时必须在独立目录登录，绝不借当前账号的目录。 */
+async function loginCodex(input: ManagedAuthInput) {
+ const vault = codexVault;
+ const staging = !!vault?.snapshot().accounts.length;
+ const home = staging ? join(input.dataDir, "cli-agents", "codex", "login-staging-" + randomUUID()) : activeCodexHome(input.dataDir);
+ try {
+  ensureCodexFileStoreConfig(home);
+  const previous = codexAuthVersion(home);
+  await managedAuthRunner.login({ ...input, codexHome: home });
+  input.signal.throwIfAborted();
+  const parsed = readCodexAuth(home, previous);
+  if (!parsed?.idToken || !vault) return false; // 兼容仅创建登录标记的假 CLI
+  await vault.ingestCliLogin(parsed);
+  return true;
+ } finally {
+  if (staging) rmSync(home, { recursive: true, force: true });
+ }
+}
 
 export function managedActions(id: "claude-code" | "codex" | "opencode" | "antigravity", envName: string, command: () => string | null, recheck: () => Promise<unknown>) {
  let operation: "install" | "update" | "login" | undefined;
@@ -71,11 +95,14 @@ export function managedActions(id: "claude-code" | "codex" | "opencode" | "antig
    if (id === "antigravity" && kind !== "login" && accountJournal()) {
     blockUnverifiedAccount();
    }
-   prepareNativeAcpHome(config.dataDir, id);
+   if (id !== "codex" || kind !== "login") prepareNativeAcpHome(config.dataDir, id);
    if (kind === "login") {
     const executable = command();
     if (!executable) throw new Error("请先安装工具");
-    await managedAuthRunner.login({ id, command: executable, args: managedArgs(id, envName), dataDir: config.dataDir, signal: current.signal });
+    const input = { id, command: executable, args: managedArgs(id, envName), dataDir: config.dataDir, signal: current.signal };
+    if (id === "codex") {
+     if (await loginCodex(input)) return; // 账号库的 afterSwitch 已触发重检，避免重复启动
+    } else await managedAuthRunner.login(input);
     // 原 Google 登录完成后自动切回原登录环境，保留已导入的 RT 账号列表
     if (id === "antigravity") setActiveAgyRtAccount(null);
    } else await nativeInstaller.install(id, kind === "update" ? latest : undefined);

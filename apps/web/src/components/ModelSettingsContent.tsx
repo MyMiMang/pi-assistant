@@ -6,7 +6,7 @@ import { SubagentModels } from "./Subagents";
 import { Help } from "./ui";
 
 /** 模型：聊天模型复用输入框那套选择器——地方够就把弹层内容（思考 / Fast / 模型目录）直接铺开，窄或矮时退回同款按钮；各自即时保存。画图和子代理各一个折叠区。 */
-export function ModelSettingsContent({ agentId }: { agentId: string }) {
+export function ModelSettingsContent({ agentId, active = true }: { agentId: string; active?: boolean }) {
 	const room = useStore((s) => s.rooms.find((r) => r.id === s.room));
 	const member = room?.members.find((m) => m.agentId === agentId && !m.left);
 	const current = useStore((s) => s.convs[agentId]?.current);
@@ -26,10 +26,14 @@ export function ModelSettingsContent({ agentId }: { agentId: string }) {
 				<p className="pa-info-lead">它现在记着多少内容；快满时会自动整理，也可以手动整理</p>
 				<ContextDetails key={cid} conversationId={cid} running={running} />
 			</section>}
-			<div className="mt-3">
-				<AgentImageModel agentId={agentId} />
-			</div>
-			<SubagentModels agentId={agentId} />
+			{active && (
+				<>
+					<div className="mt-3">
+						<AgentImageModel agentId={agentId} />
+					</div>
+					<SubagentModels agentId={agentId} />
+				</>
+			)}
 		</div>
 	);
 }

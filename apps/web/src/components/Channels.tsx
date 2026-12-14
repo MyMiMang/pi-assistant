@@ -4,7 +4,7 @@ import { api } from "../api";
 import { copyText } from "../clipboard";
 import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
-import { Badge, Button, cx, Help, Input, avatarText, useConfirm } from "./ui";
+import { Badge, Button, cx, Help, Input, Select, avatarText, useConfirm } from "./ui";
 
 type Kind = "wecom_bot" | "wecom" | "feishu" | "dingtalk";
 type AnyKind = Kind | "wechat_clawbot";
@@ -108,6 +108,34 @@ const STATE: Record<string, { tone: "green" | "amber" | "red" | "zinc"; label: s
 	error: { tone: "red", label: "出错" },
 	off: { tone: "zinc", label: "已停用" },
 };
+const agentLabel = (a: { name: string; avatar: string }) => `${avatarText(a.avatar)} ${a.name}`.trim();
+const agentOptions = (agents: { id: string; name: string; avatar: string }[]) => agents.map((a) => ({ value: a.id, label: agentLabel(a) }));
+
+/** 共用渠道删除二次确认与防重入逻辑（ClawBot 与普通渠道卡片共用） */
+function useDeleteChannel(id: string, confirmOpts: { title: string; body: string }, onChange: () => void) {
+	const [deleting, setDeleting] = useState(false);
+	const [delErr, setDelErr] = useState("");
+	const [confirmDlg, askConfirm] = useConfirm();
+	const deletingRef = useRef(false);
+	const del = async () => {
+		if (deletingRef.current) return;
+		const ok = await askConfirm({ ...confirmOpts, ok: "删除", danger: true });
+		if (!ok || deletingRef.current) return;
+		deletingRef.current = true;
+		setDeleting(true);
+		setDelErr("");
+		try {
+			await api(`/api/channels/${id}`, { method: "DELETE" });
+			onChange();
+		} catch (e) {
+			setDelErr(`删除失败：${e instanceof Error ? e.message : String(e)}`);
+		} finally {
+			deletingRef.current = false;
+			setDeleting(false);
+		}
+	};
+	return { confirmDlg, deleting, delErr, del };
+}
 
 export function ChannelsSettings() {
 	const v = useStore((s) => s.channelsVersion);
@@ -215,13 +243,7 @@ function ClawbotSection({ items, agents, onChange }: { items: Channel[]; agents:
 			{!items.length && (
 				<div className="flex flex-wrap items-center gap-2">
 					<span className="text-sm">连接到</span>
-					<select className="pa-input !w-auto" value={agentId} onChange={(e) => setAgentId(e.target.value)} data-testid="clawbot-agent">
-						{agents.map((a) => (
-							<option key={a.id} value={a.id}>
-								{avatarText(a.avatar)} {a.name}
-							</option>
-						))}
-					</select>
+					<Select className="max-w-full" value={agentId} onChange={setAgentId} testId="clawbot-agent" ariaLabel="连接到哪个助理" options={agentOptions(agents)} />
 					<Button size="sm" variant="primary" disabled={!agentId || busy} onClick={add} data-testid="clawbot-add">
 						{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} 扫码连接微信
 					</Button>
@@ -234,10 +256,7 @@ function ClawbotSection({ items, agents, onChange }: { items: Channel[]; agents:
 function ClawbotCard({ c, agents, onChange }: { c: Channel; agents: { id: string; name: string; avatar: string }[]; onChange: () => void }) {
 	const [login, setLogin] = useState<Login | undefined>(c.login);
 	const [code, setCode] = useState("");
-	const [deleting, setDeleting] = useState(false);
-	const [delErr, setDelErr] = useState("");
-	const [confirmDlg, askConfirm] = useConfirm();
-	const deletingRef = useRef(false);
+	const { confirmDlg, deleting, delErr, del } = useDeleteChannel(c.id, { title: `断开并删除「${c.name}」？`, body: "只删除这条微信连接，助理和对话记录都会保留；以后可以重新扫码连接。" }, onChange);
 	const st = STATE[c.status.state] ?? STATE.off;
 	const agent = agents.find((a) => a.id === c.agentId);
 	const active = login && ["wait", "scaned", "need_verifycode"].includes(login.state);
@@ -249,23 +268,6 @@ function ClawbotCard({ c, agents, onChange }: { c: Channel; agents: { id: string
 	}, [active, c.id]);
 	const start = async () => setLogin(await api(`/api/channels/${c.id}/clawbot/login`, { method: "POST" }));
 	const connected = !!c.config.accountId;
-	const del = async () => {
-		if (deletingRef.current) return;
-		const ok = await askConfirm({ title: `断开并删除「${c.name}」？`, body: "只删除这条微信连接，助理和对话记录都会保留；以后可以重新扫码连接。", ok: "删除", danger: true });
-		if (!ok || deletingRef.current) return;
-		deletingRef.current = true;
-		setDeleting(true);
-		setDelErr("");
-		try {
-			await api(`/api/channels/${c.id}`, { method: "DELETE" });
-			onChange();
-		} catch (e) {
-			setDelErr(`删除失败：${e instanceof Error ? e.message : String(e)}`);
-		} finally {
-			deletingRef.current = false;
-			setDeleting(false);
-		}
-	};
 	return (
 		<div className="space-y-3 rounded-lg bg-hover/60 p-3" data-testid="channel-wechat_clawbot">
 			{confirmDlg}
@@ -316,13 +318,7 @@ function ClawbotCard({ c, agents, onChange }: { c: Channel; agents: { id: string
 						{connected ? "重新扫码" : "扫码连接"}
 					</Button>
 				)}
-				<select className="pa-input !w-auto text-sm" value={c.agentId} onChange={(e) => api(`/api/channels/${c.id}`, { method: "PUT", json: { kind: c.kind, agentId: e.target.value } }).then(onChange)} aria-label="连接到哪个助理">
-					{agents.map((a) => (
-						<option key={a.id} value={a.id}>
-							{avatarText(a.avatar)} {a.name}
-						</option>
-					))}
-				</select>
+				<Select className="h-8 max-w-full text-sm" value={c.agentId} onChange={(v) => void api(`/api/channels/${c.id}`, { method: "PUT", json: { kind: c.kind, agentId: v } }).then(onChange)} ariaLabel="连接到哪个助理" options={agentOptions(agents)} />
 				<Button size="sm" variant="ghost" onClick={() => api(`/api/channels/${c.id}`, { method: "PUT", json: { kind: c.kind, enabled: !c.enabled } }).then(onChange)}>
 					{c.enabled ? "停用" : "启用"}
 				</Button>
@@ -467,16 +463,10 @@ function ChannelForm({ kind, agents, publicUrl, existing, onDone }: { kind: Kind
 					名称
 					<Input value={name} onChange={(e) => setName(e.target.value)} />
 				</label>
-				<label className="text-sm">
-					消息交给哪个助理
-					<select className="mt-1 h-10 w-full rounded-xl bg-zinc-100 px-3 outline-none dark:bg-zinc-800/80" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-						{agents.map((a) => (
-							<option key={a.id} value={a.id}>
-								{avatarText(a.avatar)} {a.name}
-							</option>
-						))}
-					</select>
-				</label>
+				<div className="space-y-1 text-sm">
+					<div>消息交给哪个助理</div>
+					<Select className="h-[38px] w-full" value={agentId} onChange={setAgentId} ariaLabel="消息交给哪个助理" options={agentOptions(agents)} />
+				</div>
 				{KINDS[kind].fields.map((f) => (
 					<label key={f.key} className="text-sm">
 						{f.label}
@@ -500,30 +490,10 @@ function ChannelForm({ kind, agents, publicUrl, existing, onDone }: { kind: Kind
 function ChannelCard({ c, publicUrl, agents, onChange }: { c: Channel; publicUrl: string | null; agents: { id: string; name: string; avatar: string }[]; onChange: () => void }) {
 	const [edit, setEdit] = useState(false);
 	const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
-	const [deleting, setDeleting] = useState(false);
-	const [delErr, setDelErr] = useState("");
-	const [confirmDlg, askConfirm] = useConfirm();
-	const deletingRef = useRef(false);
+	const { confirmDlg, deleting, delErr, del } = useDeleteChannel(c.id, { title: `删除「${c.name}」？`, body: "只删除这条渠道连接，助理和对话记录都会保留。" }, onChange);
 	const st = STATE[c.status.state] ?? STATE.off;
 	const agent = agents.find((a) => a.id === c.agentId);
 	const cb = c.callbackPath ? `${publicUrl ?? "<公网地址>"}${c.callbackPath}` : null;
-	const del = async () => {
-		if (deletingRef.current) return;
-		const ok = await askConfirm({ title: `删除「${c.name}」？`, body: "只删除这条渠道连接，助理和对话记录都会保留。", ok: "删除", danger: true });
-		if (!ok || deletingRef.current) return;
-		deletingRef.current = true;
-		setDeleting(true);
-		setDelErr("");
-		try {
-			await api(`/api/channels/${c.id}`, { method: "DELETE" });
-			onChange();
-		} catch (e) {
-			setDelErr(`删除失败：${e instanceof Error ? e.message : String(e)}`);
-		} finally {
-			deletingRef.current = false;
-			setDeleting(false);
-		}
-	};
 	if (edit) return <div className="lg:col-span-2"><ChannelForm kind={c.kind as Kind} agents={agents} publicUrl={publicUrl} existing={c} onDone={() => (setEdit(false), onChange())} /></div>;
 	return (
 		<div className="space-y-3 rounded-xl border border-line p-4" data-testid={`channel-${c.kind}`}>

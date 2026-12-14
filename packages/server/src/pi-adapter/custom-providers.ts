@@ -1,6 +1,6 @@
 /** 自定义服务复用 Pi models.json；密钥走凭据存储，请求头以 PIA_H_* 环境变量插值。 */
 import { createHash } from "node:crypto";
-import { isThinkingLevel } from "@pi-assistant/shared";
+import { isPiThinkingLevel } from "@pi-assistant/shared";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { getApiProviders } from "@earendil-works/pi-ai/compat";
 import type { ClassifierChatModel, ClassifierDeclaration, PiModels, ProviderInfo } from "./index.ts";
@@ -322,7 +322,7 @@ export class CustomProviders {
 			if (m.thinkingLevelSource !== "user") continue;
 			const map = m.thinkingLevelMap;
 			if (!map || typeof map !== "object" || Array.isArray(map)) return "请按渠道文档选择支持的思考档位";
-			for (const [level, value] of Object.entries(map)) if (!isThinkingLevel(level) || (value !== null && (typeof value !== "string" || !value.trim()))) return "思考档位或对应的协议值无效";
+			for (const [level, value] of Object.entries(map)) if (!isPiThinkingLevel(level) || (value !== null && (typeof value !== "string" || !value.trim()))) return "思考档位或对应的协议值无效";
 			if (m.reasoning !== false && !Object.entries(map).some(([level, value]) => level !== "off" && typeof value === "string")) return "至少选择一个思考档位并填写渠道文档中的协议值";
 		}
 		for (const c of input.classifiers ?? []) {

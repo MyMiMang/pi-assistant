@@ -6,67 +6,27 @@
  * 浏览器是一个共用的 Chromium（主屏幕上，一个用户目录 → 共用 cookie），每个助理只操作自己的标签页。
  * 家目录是持久化卷，登录态长期保留。noVNC 端口只绑定到 127.0.0.1，由 pi-assistant-server 鉴权后反向代理（按 token 选屏幕）。
  */
-import { randomBytes } from "node:crypto";
-import { WebSocket } from "ws";
-import { createConnection, createServer } from "node:net";
 import { backend, engine, engineCommand } from "./desktop/backend.ts";
-import { instanceResources as limaInstanceResources } from "./desktop/lima.ts";
 import { IdleTracker } from "./desktop/idle.ts";
-import { checkDiskGrowOnly, resourceBounds, suggestResources } from "./desktop/resources.ts";
-import { imagePresent, installState, startInstall } from "./desktop/image.ts";
-import { computerFor, describeScreens, isSharedComputer, legacySeparate, MAIN, mainScreenDecision, ownScreenKey, SHARED, type Lease } from "./desktop/computers.ts";
-import { containerName, LABEL, labelValues, safeId, volumeName } from "./desktop/names.ts";
-import { desktopSettings, localImage, markLegacyMigrated, setSeparate } from "./desktop/settings.ts";
-import { db } from "./db.ts";
+import { installState, startInstall } from "./desktop/image.ts";
+import { computerFor, describeScreens, isSharedComputer, MAIN, mainScreenDecision, ownScreenKey, SHARED, type Lease } from "./desktop/computers.ts";
+import { containerName, LABEL, labelValues, volumeName } from "./desktop/names.ts";
+import { desktopSettings, localImage, setSeparate } from "./desktop/settings.ts";
+import { agentName, agentsOn, mergeVolumes, migrateLegacy } from "./desktop/volumes.ts";
+import { closeBrowserGracefully } from "./desktop/browser.ts";
+import { computerStatus, exitedMessage, logTail, resetAvailability, starting, type DesktopStatus } from "./desktop/status.ts";
+import { boundPortsFree, containerImage, containerLabels, DISPLAY_LABEL, freePort, hasPort, labelPorts, probeComputer, reachable, runNetArgs, waitComputerReady } from "./desktop/network.ts";
+
+export { agentsOn, hasSeparateData, MERGE_SCRIPT, migrateLegacy } from "./desktop/volumes.ts";
+export { ensureDesktopBrowser, desktopChromiumArgs, DESKTOP_CHROMIUM_ARGS } from "./desktop/browser.ts";
+export { desktopStarting, exitCodeMeaning, resetAvailability, vmResourceApplied, vmResourceDiskError, vmResourceInfo, type DesktopStatus } from "./desktop/status.ts";
+export { freePort, hostNetArgs, parseReadyProbe, pickDisplay, probeDesktop, reachable, READY_PROBE, waitDesktopReady } from "./desktop/network.ts";
 
 const docker = engine;
 /** 这个助理用的电脑的容器名（共用电脑 = pia-desk-shared） */
 export const containerOf = (agentId: string) => containerName(computerFor(agentId));
 export { computerFor, SHARED };
-const agentRows = () => db.prepare("SELECT id, name FROM agents").all() as { id: string; name: string }[];
-const agentName = (id: string) => agentRows().find((a) => a.id === id)?.name ?? id;
-/** 用某台电脑的助理 */
-export const agentsOn = (computerId: string) => agentRows().map((a) => a.id).filter((id) => computerFor(id) === computerId);
 
-export interface DesktopStatus {
-	/** 能不能启动（已开启 + 后端可用 + 镜像已下载） */
-	available: boolean;
-	reason?: string;
-	/** 「给助理安装电脑」开关 */
-	enabled: boolean;
-	/** 镜像已下载 */
-	installed: boolean;
-	state: "none" | "stopped" | "starting" | "running";
-	port?: number;
-	/** 容器里浏览器调试端口（经 socat 转发）在宿主 127.0.0.1 上的映射 */
-	cdpPort?: number;
-	image: string;
-	backend: string;
-	install: ReturnType<typeof installState>;
-	idleMinutes: number;
-	/** 虚拟机 / 发行版后端（macOS Lima、Windows WSL）：运行时本身的状态与阶段说明，例如“正在启动虚拟机” */
-	vm?: { running: boolean; phase: string; detail?: string };
-	/** 这个助理用的电脑：shared = 和其他助理共用 */
-	computer?: { id: string; shared: boolean; agents: { id: string; name: string }[] };
-	/** 这个助理现在用的屏幕（main = 主屏幕）和这台电脑上的所有屏幕 */
-	screen?: string;
-	screens?: { key: string; label: string; agentId?: string; mine: boolean }[];
-}
-
-let availability: { ok: boolean; installed: boolean; reason?: string; at: number } | null = null;
-export const resetAvailability = () => void (availability = null);
-async function available() {
-	if (availability && Date.now() - availability.at < 30_000) return availability;
-	const d = await backend().detect();
-	if (!d.ok) availability = { ok: false, installed: false, reason: d.reason, at: Date.now() };
-	else {
-		const installed = await imagePresent();
-		availability = { ok: installed, installed, at: Date.now(), reason: installed ? undefined : "助理电脑还没下载完" };
-	}
-	return availability;
-}
-const starting = new Set<string>();
-export const desktopStarting = () => starting.size > 0;
 /** 某个助理看到的状态：它的电脑的状态 + 它的屏幕 */
 export async function desktopStatus(agentId: string): Promise<DesktopStatus> {
 	const cid = computerFor(agentId);
@@ -81,46 +41,6 @@ export async function desktopStatus(agentId: string): Promise<DesktopStatus> {
 	}
 	return out;
 }
-/** 一台电脑（共用 / 单独）的状态 */
-async function computerStatus(agentId: string): Promise<DesktopStatus> {
-	const s = desktopSettings();
-	const common = { enabled: s.enabled, image: localImage(), backend: backend().id, install: installState(), idleMinutes: s.idleMinutes };
-	if (!s.enabled) return { ...common, available: false, installed: false, state: "none", reason: "还没有安装助理电脑，去 设置 › 助理电脑 开启" };
-	const a = await available();
-	const base = { ...common, available: a.ok, installed: a.installed, reason: a.reason };
-	if (!a.ok) return { ...base, state: "none" };
-	if (backend().fixedPorts) {
-		// 虚拟机关机时不为了查状态而开机：桌面一定是关着的
-		const ph = backend().phase?.() ?? { phase: "idle" };
-		const running = await backend().engineRunning();
-		const vm = { running, phase: ph.phase, detail: ph.detail };
-		if (!running) return { ...base, vm, state: starting.has(agentId) ? "starting" : "stopped" };
-		Object.assign(base, { vm });
-	}
-	try {
-		const { stdout } = await docker(["inspect", "-f", "{{.State.Running}} {{json .NetworkSettings.Ports}}", containerName(agentId)]);
-		const out = String(stdout).trim();
-		const running = out.split(" ")[0];
-		const ports = JSON.parse(out.slice(running.length + 1) || "{}") as Record<string, { HostPort: string }[] | null>;
-		const hp = (k: string) => (ports[k]?.[0]?.HostPort ? Number(ports[k]![0].HostPort) : undefined);
-		if (starting.has(agentId)) return { ...base, state: "starting" };
-		if (running !== "true") return { ...base, state: "stopped" };
-		let port = hp("6080/tcp");
-		let cdpPort = hp("9223/tcp");
-		if (backend().fixedPorts && (!port || !cdpPort)) {
-			const lp = new Map(await labelPorts(containerName(agentId)));
-			port ??= lp.get(6080);
-			cdpPort ??= lp.get(9223);
-		}
-		return { ...base, state: "running", port, cdpPort };
-	} catch (e) {
-		if (starting.has(agentId)) return { ...base, state: "starting" };
-		const msg = String((e as { stderr?: string }).stderr ?? "");
-		if (/No such object|No such container|no such container/i.test(msg)) return { ...base, state: "none" };
-		return { ...base, state: "stopped" };
-	}
-}
-
 const inflight = new Map<string, Promise<DesktopStatus>>();
 /** 按需启动（打开「电脑」标签 / 助理要用电脑工具时调用）：启动这个助理用的电脑；同一台电脑并发调用只启动一次 */
 export async function startDesktop(agentId: string): Promise<DesktopStatus> {
@@ -207,52 +127,7 @@ async function waitStarted(cid: string, name: string, fixed: boolean): Promise<D
 	}
 	throw new Error(`助理电脑启动超时（卡在：${step}），可以再点一次开机\n已等 ${Math.round((Date.now() - t0) / 1000)} 秒，卡在：${step}\n${await logTail(name)}`);
 }
-/** 容器退出码的含义（给错误详情用；126/127 多半是镜像和本机架构不匹配或程序缺失） */
-export function exitCodeMeaning(code: number): string {
-	if (code === 126) return "程序无法执行（权限不足或二进制与本机 CPU 架构不匹配，如 Exec format error）";
-	if (code === 127) return "找不到要运行的程序";
-	if (code === 137) return "被强制结束（SIGKILL，常见于内存不足）";
-	if (code === 139) return "程序崩溃（段错误）";
-	if (code === 143) return "被正常结束（SIGTERM）";
-	if (code > 128) return `被信号 ${code - 128} 结束`;
-	if (code === 0) return "正常退出";
-	return "程序出错退出";
-}
-async function exitedMessage(name: string): Promise<string> {
-	const code = await docker(["inspect", "--format", "{{.State.ExitCode}}", name], { timeout: 15_000 }).then(
-		(r) => Number.parseInt(String(r.stdout).trim(), 10),
-		() => Number.NaN,
-	);
-	const head = Number.isFinite(code) ? `助理电脑开机后又退出了（退出码 ${code}：${exitCodeMeaning(code)}）` : "助理电脑开机后又退出了";
-	return `${head}\n${await logTail(name)}`;
-}
-const logTail = (name: string) =>
-	docker(["logs", "--tail", "40", name], { timeout: 15_000 }).then(
-		(r) => `容器日志（末尾）：\n${String(r.stdout)}${String(r.stderr ?? "")}`.slice(-4000),
-		(e) => `读取容器日志失败：${e instanceof Error ? e.message : e}`,
-	);
 
-// ---------------------------------------------------------------- 旧版（每个助理一台电脑）数据迁移
-/**
- * 第一次在引擎可用时检查一次：已经有自己电脑家目录卷（pia-home-<助理id>）的现有助理，默认保留为“单独的电脑”，
- * 登录状态、文件都不丢；用户之后可以在设置里把它合并到共用电脑。
- */
-export async function migrateLegacy() {
-	if (desktopSettings().legacyMigrated) return [];
-	const { stdout } = await docker(["volume", "ls", "--filter", "name=pia-home-", "--format", "{{.Name}}"]);
-	const keep = legacySeparate(String(stdout).split("\n"), agentRows().map((a) => a.id));
-	markLegacyMigrated(keep);
-	if (keep.length) console.log(`[desktop] 共用电脑：${keep.length} 个助理已有自己电脑的数据，保留为单独的电脑（可在设置里合并）`);
-	return keep;
-}
-async function volumeExists(name: string) {
-	return docker(["volume", "inspect", name]).then(() => true, () => false);
-}
-/** 这个助理有没有单独电脑留下的数据（家目录卷） */
-export async function hasSeparateData(agentId: string) {
-	if (backend().fixedPorts && !(await backend().engineRunning())) return null; // 虚拟机关着：不为了查询而开机
-	return volumeExists(volumeName(agentId));
-}
 /** 开 / 关“单独的电脑”。关掉时数据保留（以后再开回来还在），可以用 mergeIntoShared 合并到共用电脑 */
 export async function setSeparateComputer(agentId: string, on: boolean) {
 	const before = computerFor(agentId);
@@ -268,257 +143,13 @@ export async function setSeparateComputer(agentId: string, on: boolean) {
 	}
 	return desktopStatus(agentId);
 }
-/**
- * 把一个助理单独电脑的数据合并进共用电脑：两台电脑都要先关机。浏览器登录状态（Chromium 用户目录）和微信这类
- * “整个目录才有意义”的应用数据：共用电脑里还没有就整个搬过去，已经有了就放进 ~/旧电脑-<助理名>/ 里（不会把两份混在一起弄坏）；
- * 其他文件按“不覆盖已有文件”合并。成功后删掉单独电脑的容器和卷，这个助理改用共用电脑。
- */
+
 export async function mergeIntoShared(agentId: string, busy: (agentId: string) => boolean) {
-	// 数据源永远是这个助理的单独电脑卷（pia-home-<id>）。助理可能已经改回共用电脑，但卷还在（设置里「合并进共用电脑」就是这种情形）。
-	const separateId = safeId(agentId);
-	if (!(await volumeExists(volumeName(separateId)))) throw new Error("没有可合并的单独电脑数据");
-	if (busy(agentId)) throw new Error("这个助理正在工作，等它做完再合并");
-	const others = agentsOn(SHARED).filter(busy);
-	if (others.length) throw new Error(`共用电脑正在被使用（${others.map(agentName).join("、")}），稍后再合并`);
-	await backend().ensureEngine();
-	await stopComputer(separateId);
-	await stopComputer(SHARED);
-	const label = agentName(agentId).replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 32) || safeLabel(agentId);
-	const helper = containerName(`merge-${separateId}`.slice(0, 64));
-	await docker(["rm", "-f", helper]).catch(() => {});
-	await docker(["volume", "create", volumeName(SHARED)]);
-	const { stdout } = await docker(["run", "--rm", "--name", helper, "--label", `${LABEL}=merge`, "-u", "0", "--entrypoint", "bash", "-v", `${volumeName(separateId)}:/from:ro`, "-v", `${volumeName(SHARED)}:/to`, localImage(), "-c", MERGE_SCRIPT, "merge", label], { timeout: 30 * 60_000 });
-	setSeparate(agentId, false);
-	await docker(["rm", "-f", containerName(separateId)]).catch(() => {});
-	await docker(["volume", "rm", volumeName(separateId)]).catch(() => {});
+	const result = await mergeVolumes(agentId, busy, stopComputer);
 	notify(SHARED);
 	onChange?.(agentId);
-	return String(stdout).trim().split("\n").pop() ?? "";
+	return result;
 }
-const safeLabel = (id: string) => id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "助理";
-/** 合并脚本（在一次性的辅助容器里跑，参数 $1 = 放旧数据的子目录名后缀）。纯 bash + tar/cp，单测检查语法 */
-export const MERGE_SCRIPT = [
-	"set -euo pipefail",
-	'old="/to/旧电脑-$1"',
-	"moved=(); kept=()",
-	// 整个目录才有意义的应用数据：浏览器用户目录、Chromium 默认目录、微信（程序 + 聊天数据）
-	"for d in .config/pia-browser .config/chromium .local/wechat .xwechat Documents/xwechat_files; do",
-	'  [ -e "/from/$d" ] || continue',
-	'  if [ -e "/to/$d" ]; then mkdir -p "$old/$(dirname "$d")"; cp -a "/from/$d" "$old/$d"; kept+=("$d"); else mkdir -p "/to/$(dirname "$d")"; cp -a "/from/$d" "/to/$d"; moved+=("$d"); fi',
-	"done",
-	// 其他文件：不覆盖已有的
-	"cd /from && tar --exclude=./.config/pia-browser --exclude=./.config/chromium --exclude=./.local/wechat --exclude=./.xwechat --exclude=./Documents/xwechat_files -cf - . | (cd /to && tar --skip-old-files -xf -)",
-	"chown -R 1000:1000 /to 2>/dev/null || true",
-	'echo "merged moved=${#moved[@]} kept=${#kept[@]}"',
-].join("\n");
-
-/**
- * 桌面容器的网络参数：
- * - docker：随机宿主端口，只绑定 127.0.0.1
- * - 虚拟机（Lima）：宿主端口由我们挑 Mac 上空闲的，虚拟机里发布同号端口，Lima 转发到 Mac 的 127.0.0.1（虚拟机网络只有本机能到）
- * - host 网络（WSL）：发行版里的所有桌面共用一个网络，noVNC / 浏览器调试转发 / VNC / Chromium 调试端口和 X 显示器编号
- *   都由我们分配并经环境变量交给 start.sh；全部只监听 127.0.0.1，WSL 自动转发到 Windows 的 127.0.0.1
- * 端口都记在标签里（关机的容器也能读到，不依赖各引擎 inspect 格式的差异）
- */
-async function runNetArgs(cid: string): Promise<string[]> {
-	const b = backend();
-	if (b.hostNetwork) {
-		const [novnc, cdpProxy, vnc, cdp] = await freePorts(4);
-		const display = pickDisplay(await usedDisplays(containerName(cid)));
-		return hostNetArgs({ novnc, cdpProxy, vnc, cdp, display });
-	}
-	if (b.fixedPorts) {
-		const [vnc, cdp] = await freePorts(2);
-		return ["-p", `0.0.0.0:${vnc}:6080`, "-p", `0.0.0.0:${cdp}:9223`, "--label", `${PORTS_LABEL}=6080:${vnc},9223:${cdp}`];
-	}
-	return ["-p", "127.0.0.1::6080", "-p", "127.0.0.1::9223"];
-}
-/** host 网络的 run 参数（纯函数，单测） */
-export function hostNetArgs(p: { novnc: number; cdpProxy: number; vnc: number; cdp: number; display: number }) {
-	const env = { DISPLAY_NUM: p.display, DISPLAY: `:${p.display}`, NOVNC_PORT: p.novnc, CDP_PROXY_PORT: p.cdpProxy, VNC_PORT: p.vnc, CDP_PORT: p.cdp, BIND_ADDR: "127.0.0.1" };
-	return [
-		"--network", "host",
-		...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
-		"--label", `${PORTS_LABEL}=6080:${p.novnc},9223:${p.cdpProxy},5900:${p.vnc},9222:${p.cdp}`,
-		"--label", `${DISPLAY_LABEL}=${p.display}`,
-	];
-}
-/** 选一个其他桌面没用的 X 显示器编号（host 网络下 X 的抽象套接字按编号区分，必须错开），从 10 开始 */
-export function pickDisplay(used: Set<number>) {
-	for (let d = 10; d < 1000; d++) if (!used.has(d)) return d;
-	throw new Error("没有可用的显示器编号");
-}
-async function usedDisplays(except: string): Promise<Set<number>> {
-	const out = new Set<number>();
-	try {
-		const { stdout } = await docker(["ps", "-a", "--filter", `label=${LABEL}`, "--format", "{{.Names}}"]);
-		for (const n of String(stdout).split("\n").map((x) => x.trim()).filter((x) => x && x !== except)) {
-			const v = Number((await containerLabels(n))[DISPLAY_LABEL]);
-			if (v > 0) out.add(v);
-		}
-	} catch {}
-	return out;
-}
-/** 一次挑多个互不相同的空闲端口 */
-async function freePorts(n: number) {
-	const out: number[] = [];
-	while (out.length < n) {
-		const p = await freePort();
-		if (!out.includes(p)) out.push(p);
-	}
-	return out;
-}
-const DISPLAY_LABEL = "pia.display";
-async function containerLabels(name: string): Promise<Record<string, string>> {
-	try {
-		const { stdout } = await docker(["inspect", "-f", "{{json .Config.Labels}}", name]);
-		return (JSON.parse(String(stdout)) ?? {}) as Record<string, string>;
-	} catch {
-		return {};
-	}
-}
-/** 容器里 Chromium 调试端口（host 网络的桌面各不相同，其余是 9222） */
-async function innerCdpPort(name: string) {
-	return new Map(await labelPorts(name)).get(9222) ?? 9222;
-}
-
-class DesktopNotReady extends Error {}
-/**
- * 桌面就绪检查（一次 docker exec）：X 服务器能连上、窗口管理器（xfwm4）和桌面（xfdesktop）在跑、
- * VNC（5900）和 noVNC（6080）在监听、cua-driver 守护进程在跑，且整屏截图不是纯色（标准差 > 0.01）。
- * 输出 “ok <标准差>” 或 “wait <原因>”。
- */
-export const READY_PROBE = [
-	'export DISPLAY=":${DISPLAY_NUM:-1}"',
-	"xdpyinfo >/dev/null 2>&1 || { echo 'wait X'; exit 0; }",
-	"pgrep -x xfwm4 >/dev/null || { echo 'wait 窗口管理器'; exit 0; }",
-	"pgrep -x xfdesktop >/dev/null || { echo 'wait 桌面'; exit 0; }",
-	"(exec 3<>/dev/tcp/127.0.0.1/${VNC_PORT:-5900}) 2>/dev/null || { echo 'wait VNC'; exit 0; }",
-	"(exec 3<>/dev/tcp/127.0.0.1/${NOVNC_PORT:-6080}) 2>/dev/null || { echo 'wait noVNC'; exit 0; }",
-	"pgrep -f 'cua-driver serve' >/dev/null || { echo 'wait cua-driver'; exit 0; }",
-	"sd=$(import -window root -colorspace gray -format '%[fx:standard_deviation]' info: 2>/dev/null)",
-	"awk -v s=\"${sd:-0}\" 'BEGIN{ if (s+0 > 0.01) print \"ok \" s; else print \"wait 屏幕还是空白\" }'",
-].join("; ");
-export function parseReadyProbe(out: string): { ready: boolean; reason: string } {
-	const line = out.trim().split("\n").pop() ?? "";
-	return line.startsWith("ok") ? { ready: true, reason: line } : { ready: false, reason: line.replace(/^wait\s*/, "") || "未知" };
-}
-async function probeComputer(cid: string) {
-	try {
-		const { stdout } = await docker(["exec", containerName(cid), "bash", "-c", READY_PROBE], { timeout: 15_000 });
-		return parseReadyProbe(String(stdout));
-	} catch (e) {
-		return { ready: false, reason: e instanceof Error ? e.message.slice(0, 200) : String(e) };
-	}
-}
-export const probeDesktop = (agentId: string) => probeComputer(computerFor(agentId));
-/** 等到桌面真正可用（默认最多 60 秒） */
-async function waitComputerReady(cid: string, timeoutMs = 60_000) {
-	const end = Date.now() + timeoutMs;
-	let last = "";
-	while (Date.now() < end) {
-		const r = await probeComputer(cid);
-		if (r.ready) return;
-		last = r.reason;
-		await new Promise((res) => setTimeout(res, 500));
-	}
-	throw new DesktopNotReady(`助理电脑桌面没有准备好（${last}）`);
-}
-export const waitDesktopReady = (agentId: string, timeoutMs = 60_000) => waitComputerReady(computerFor(agentId), timeoutMs);
-/** Mac 上一个空闲的 127.0.0.1 端口 */
-export function freePort(): Promise<number> {
-	return new Promise((res, rej) => {
-		const srv = createServer();
-		srv.unref();
-		srv.on("error", rej);
-		srv.listen(0, "127.0.0.1", () => {
-			const p = (srv.address() as { port: number }).port;
-			srv.close(() => res(p));
-		});
-	});
-}
-/** 宿主端口现在能不能被我们用（没被别的程序占） */
-function portFree(port: number): Promise<boolean> {
-	return new Promise((res) => {
-		const srv = createServer();
-		srv.once("error", () => res(false));
-		srv.listen(port, "127.0.0.1", () => srv.close(() => res(true)));
-	});
-}
-export function reachable(port: number, timeout = 1500): Promise<boolean> {
-	return new Promise((res) => {
-		const s = createConnection({ host: "127.0.0.1", port, timeout });
-		s.once("connect", () => (s.destroy(), res(true)));
-		s.once("error", () => res(false));
-		s.once("timeout", () => (s.destroy(), res(false)));
-	});
-}
-const PORTS_LABEL = "pia.ports";
-/** 容器标签里记的端口映射：[[容器端口, 宿主端口]] */
-async function labelPorts(name: string): Promise<[number, number][]> {
-	const v = (await containerLabels(name))[PORTS_LABEL] ?? "";
-	return v.split(",").map((x) => x.split(":").map(Number) as [number, number]).filter(([a, b]) => a > 0 && b > 0);
-}
-async function boundPortsFree(name: string) {
-	{
-		const ports = (await labelPorts(name)).map(([, h]) => h);
-		if (!ports.length) return false;
-		for (const p of ports) if (!(await portFree(p))) return false;
-		return true;
-	}
-}
-
-async function containerImage(name: string) {
-	try {
-		const { stdout } = await docker(["inspect", "-f", "{{.Config.Image}}", name]);
-		return String(stdout).trim();
-	} catch {
-		return "";
-	}
-}
-
-async function hasPort(name: string, port: string) {
-	try {
-		const { stdout } = await docker(["inspect", "-f", "{{json .HostConfig.PortBindings}}", name]);
-		return port in (JSON.parse(String(stdout)) ?? {});
-	} catch {
-		return false;
-	}
-}
-
-/**
- * 确保这个助理用的电脑里的 Chromium 在跑（主屏幕上有界面，出现在「电脑」实时画面里），并开着调试端口给 Playwright 连。
- * 一台电脑只有一个 Chromium 进程、一个用户目录（/home/agent/.config/pia-browser）：共用电脑上的助理共用登录状态，
- * 每个助理经自己的 CDP 连接只操作自己的标签页（ext-browser 的 shared 模式）。返回宿主上的 CDP 地址。
- */
-export async function ensureDesktopBrowser(agentId: string): Promise<string> {
-	const cid = computerFor(agentId);
-	const st = await computerStatus(cid);
-	if (st.state !== "running" || !st.cdpPort) throw new Error("助理电脑没有运行");
-	const name = containerName(cid);
-	const port = await innerCdpPort(name);
-	const up = () => docker(["exec", name, "curl", "-sf", `http://127.0.0.1:${port}/json/version`], { timeout: 5000 }).then(() => true, () => false);
-	if (!(await up())) {
-		// 两个助理同时第一次用浏览器：只启动一次
-		const key = `browser:${cid}`;
-		let p = browserStarting.get(key);
-		if (!p) {
-			p = (async () => {
-				// DISPLAY 继承容器环境 = 主屏幕（镜像默认 :1；host 网络的桌面在 run 时设了各自的编号）
-				await docker(["exec", "-d", name, "chromium", ...desktopChromiumArgs(port)]);
-				for (let i = 0; i < 40 && !(await up()); i++) await new Promise((r) => setTimeout(r, 250));
-			})().finally(() => browserStarting.delete(key));
-			browserStarting.set(key, p);
-		}
-		await p;
-		if (!(await up())) throw new Error("助理电脑里的浏览器没有启动起来");
-	}
-	return `http://127.0.0.1:${st.cdpPort}`;
-}
-const browserStarting = new Map<string, Promise<void>>();
-/** 容器即沙箱边界，Chromium 自带的沙箱在非特权容器里无法启用。几个助理的标签页同时在后台工作：不要因为窗口被挡住就降速 */
-export const desktopChromiumArgs = (port = 9222) => DESKTOP_CHROMIUM_ARGS.map((a) => (a === "--remote-debugging-port=9222" ? `--remote-debugging-port=${port}` : a));
-export const DESKTOP_CHROMIUM_ARGS = ["--user-data-dir=/home/agent/.config/pia-browser", "--remote-debugging-port=9222", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "--no-sandbox", "--disable-dev-shm-usage", "--start-maximized", "--lang=zh-CN", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank"];
 
 /** 「电脑」标签里的关机：这个助理用的电脑（共用电脑会影响所有用它的助理，界面上会提示） */
 export async function stopDesktop(agentId: string) {
@@ -535,31 +166,6 @@ async function stopComputer(cid: string) {
 	mainLease.delete(cid);
 	await stopEngineIfIdle();
 	notify(cid);
-}
-
-/** 经 CDP 让电脑里的 Chromium 正常关闭（Browser.close 会把 cookie 写盘），最多等 8 秒 */
-async function closeBrowserGracefully(cid: string) {
-	const st = await computerStatus(cid);
-	if (st.state !== "running" || !st.cdpPort) return;
-	const v = (await (await fetch(`http://127.0.0.1:${st.cdpPort}/json/version`, { signal: AbortSignal.timeout(2000) })).json()) as { webSocketDebuggerUrl?: string };
-	if (!v.webSocketDebuggerUrl) return;
-	// 调试转发把地址里的主机写成容器内的，换成我们连得到的端口
-	const u = new URL(v.webSocketDebuggerUrl);
-	u.hostname = "127.0.0.1";
-	u.port = String(st.cdpPort);
-	await new Promise<void>((resolve) => {
-		const ws = new WebSocket(u.toString());
-		const done = () => (clearTimeout(t), resolve());
-		const t = setTimeout(() => (ws.terminate(), resolve()), 3000);
-		ws.on("open", () => ws.send(JSON.stringify({ id: 1, method: "Browser.close" })));
-		ws.on("close", done);
-		ws.on("error", done);
-	});
-	for (let i = 0; i < 25; i++) {
-		const alive = await docker(["exec", containerName(cid), "pgrep", "-x", "chromium"], { timeout: 5000 }).then(() => true, () => false);
-		if (!alive) return;
-		await new Promise((r) => setTimeout(r, 200));
-	}
 }
 
 /** 当前桌面后端类型（docker / lima / wsl）；基准测试的助理电脑 fixture 网关按它推断 guest 可达别名。 */
@@ -623,27 +229,6 @@ const mainLease = new Map<string, Lease>();
 /** 助理最近一次用电脑的时间（自己的屏幕空闲了自动收回） */
 const agentLastUse = new Map<string, number>();
 export const touchAgent = (agentId: string) => (agentLastUse.set(agentId, Date.now()), idle.touch(computerFor(agentId)));
-/**
- * 虚拟机资源信息（只读，不开机）：用户选择、这台机器的建议值与可调范围、现有实例实际值。
- * 只有 macOS 自带虚拟机（Lima）能在这里调：Docker 由 Docker Desktop 管，WSL2 由 Windows 的 .wslconfig 管，
- * 在这些后端上显示“不可调”而不是假装能调。
- */
-export function vmResourceInfo() {
-	const b = backend();
-	const supported = b.id === "lima";
-	return {
-		supported,
-		choice: desktopSettings().resources,
-		suggested: suggestResources(),
-		bounds: resourceBounds(),
-		applied: supported ? limaInstanceResources() : null,
-		note: supported ? null : "只有 macOS 自带虚拟机（Lima）能在这里调 CPU / 内存 / 磁盘。用 Docker 时资源由 Docker Desktop 管，用 WSL2 时由 Windows 的 .wslconfig 管。",
-	};
-}
-/** 用户选的磁盘比现有虚拟机小 → 中文错误（只扩不缩，避免重建丢数据） */
-export const vmResourceDiskError = (choice: { diskGiB?: number }) => (backend().id === "lima" ? checkDiskGrowOnly(choice, limaInstanceResources()) : null);
-/** 现有虚拟机的实际资源（校验时用来放行「保留现值」，不因宿主变小而阻止用户改其它字段） */
-export const vmResourceApplied = () => (backend().id === "lima" ? limaInstanceResources() : null);
 function forgetScreens(cid: string) {
 	const m = screens.get(cid);
 	screens.delete(cid);
@@ -889,21 +474,7 @@ export function cuaMcpCommand(agentId: string): { command: string; args: string[
 }
 
 // ---------------------------------------------------------------- 实时画面一次性票据（用于 WebSocket 代理）
-const tickets = new Map<string, { agentId: string; screen?: string; exp: number }>();
-export const _desktopTicketCount = () => tickets.size;
-/** screen：要看哪块屏幕（同一台电脑上的；默认 = 这个助理自己用的屏幕） */
-export function issueTicket(agentId: string, screen?: string) {
-	const now = Date.now(), t = randomBytes(18).toString("base64url");
-	for (const [k, v] of tickets) if (v.exp <= now) tickets.delete(k);
-	if (tickets.size >= 256) tickets.delete(tickets.keys().next().value!);
-	tickets.set(t, { agentId, screen: screen && /^[A-Za-z0-9_-]{1,64}$/.test(screen) ? screen : undefined, exp: now + 60_000 });
-	return t;
-}
-export function useTicket(t: string | null): { agentId: string; screen?: string } | null {
-	if (!t) return null;
-	const v = tickets.get(t); tickets.delete(t);
-	return v && v.exp > Date.now() ? { agentId: v.agentId, screen: v.screen } : null;
-}
+export { _desktopTicketCount, issueTicket, useTicket } from "./desktop/tickets.ts";
 export async function viewToken(agentId: string, screen?: string) {
 	const cid = computerFor(agentId), scr = await screensOf(cid), want = screen ?? screenOf(agentId);
 	return scr.some((s) => s.key === want) ? want : MAIN;

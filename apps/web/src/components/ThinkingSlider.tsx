@@ -14,6 +14,7 @@
  *   样式在 `../themes/thinking-slider-motion.css`；`--mo-style: steps` 走离散成步，reduced-motion 下完全停下。
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { isExtendedThinkingLevel } from "@pi-assistant/shared";
 import { ChevronRight, Zap } from "lucide-react";
 import { THINKING_DESC, THINKING_LABEL, THINKING_PREVIEW_MS, shouldCommitThinking, sliderIndexForKey, sliderIndexFromX, thinkingSliderView, thinkingStars } from "../thinking-slider";
 import { watchMoStyle } from "../themes/motion-signals";
@@ -107,8 +108,15 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 	useLayoutEffect(() => {
 		if (autoFocusModel) modelBtnRef.current?.focus();
 	}, [autoFocusModel]);
+	const trackRef = useRef<HTMLDivElement>(null);
 	const innerRef = useRef<HTMLDivElement>(null);
 	const dragging = useRef(false);
+	const activePointerId = useRef<number | null>(null);
+	const detachWindowDrag = useRef<(() => void) | null>(null);
+	const skipClick = useRef(false);
+	const skipClickTimer = useRef<number | null>(null);
+	const cancelledDrag = useRef(false);
+	const cancelUpCleanup = useRef<(() => void) | null>(null);
 	const idxRef = useRef(idx);
 	idxRef.current = idx;
 	const timer = useRef<number | null>(null);
@@ -165,11 +173,56 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 		[count, firePulse, onPick, view.kind, view.level, view.levels, view.following, view.unsupportedPick],
 	);
 
+	const clearSkipClick = useCallback(() => {
+		skipClick.current = false;
+		cancelledDrag.current = false;
+		cancelUpCleanup.current?.();
+		cancelUpCleanup.current = null;
+		if (skipClickTimer.current !== null) {
+			window.clearTimeout(skipClickTimer.current);
+			skipClickTimer.current = null;
+		}
+	}, []);
+
+	/** 拖动被 blur / pointercancel 取消后，若指针随后在原按钮内松手，吞掉浏览器补发的一次合成 click。 */
+	const armCancelClickGuard = useCallback(() => {
+		clearSkipClick();
+		cancelledDrag.current = true;
+		const onLaterUp = () => {
+			cancelUpCleanup.current = null;
+			skipClickTimer.current = window.setTimeout(() => {
+				cancelledDrag.current = false;
+				skipClickTimer.current = null;
+			}, 80);
+		};
+		window.addEventListener("pointerup", onLaterUp, { once: true });
+		cancelUpCleanup.current = () => window.removeEventListener("pointerup", onLaterUp);
+	}, [clearSkipClick]);
+
+	const releaseCaptureSafe = useCallback((pointerId: number | null) => {
+		if (pointerId === null) return;
+		const track = trackRef.current;
+		if (!track) return;
+		try {
+			if (!track.hasPointerCapture || track.hasPointerCapture(pointerId)) track.releasePointerCapture?.(pointerId);
+		} catch { /* WKWebView / 已失活指针安全忽略 */ }
+	}, []);
+
+	const stopWindowDrag = useCallback(() => {
+		detachWindowDrag.current?.();
+		detachWindowDrag.current = null;
+	}, []);
+
 	const cancelDrag = useCallback(() => {
+		const pid = activePointerId.current;
+		stopWindowDrag();
+		activePointerId.current = null;
+		releaseCaptureSafe(pid);
 		if (!dragging.current) return;
 		dragging.current = false;
+		armCancelClickGuard();
 		setIdx(view.index); // 丢掉半途预览，不提交
-	}, [view.index]);
+	}, [armCancelClickGuard, releaseCaptureSafe, stopWindowDrag, view.index]);
 
 	useEffect(() => {
 		if (view.kind !== "slider") return;
@@ -178,12 +231,18 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 		return () => window.removeEventListener("blur", blur);
 	}, [cancelDrag, view.kind]);
 
+	useEffect(() => () => {
+		stopWindowDrag();
+		clearSkipClick();
+	}, [clearSkipClick, stopWindowDrag]);
+
 	const startDrag = (clientX: number) => {
 		const r = innerRef.current?.getBoundingClientRect();
 		if (!r) return;
 		dragging.current = true;
 		const i = sliderIndexFromX(clientX, r.left, r.width, count);
 		if (i !== idxRef.current) {
+			idxRef.current = i;
 			setIdx(i);
 			firePulse(view.levels[i]);
 		}
@@ -194,20 +253,86 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 		if (!r) return;
 		const i = sliderIndexFromX(clientX, r.left, r.width, count);
 		if (i !== idxRef.current) {
+			idxRef.current = i;
 			setIdx(i);
 			firePulse(view.levels[i]);
 		}
 	};
 	const endDrag = (clientX: number | null, cancelled: boolean) => {
+		const pid = activePointerId.current;
+		stopWindowDrag();
+		activePointerId.current = null;
+		releaseCaptureSafe(pid);
 		if (!dragging.current) return;
 		dragging.current = false;
 		if (cancelled || clientX == null) {
+			armCancelClickGuard();
 			setIdx(view.index);
 			return;
 		}
 		const r = innerRef.current?.getBoundingClientRect();
 		if (!r) return;
+		// pointerup 已负责本次提交：短守卫防止紧随的原生 click 对同一档位/按钮双触发
+		clearSkipClick();
+		skipClick.current = true;
+		skipClickTimer.current = window.setTimeout(() => {
+			skipClick.current = false;
+			skipClickTimer.current = null;
+		}, 80);
 		commit(sliderIndexFromX(clientX, r.left, r.width, count));
+	};
+
+	const dragHandlersRef = useRef({ moveDrag, endDrag });
+	dragHandlersRef.current = { moveDrag, endDrag };
+
+	const onTrackPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (e.pointerType === "mouse" && e.button !== 0) return;
+		clearSkipClick();
+		stopWindowDrag();
+		activePointerId.current = e.pointerId;
+		startDrag(e.clientX);
+		const onWinMove = (ev: PointerEvent) => {
+			if (ev.pointerId !== activePointerId.current) return;
+			dragHandlersRef.current.moveDrag(ev.clientX);
+		};
+		const onWinUp = (ev: PointerEvent) => {
+			if (ev.pointerId !== activePointerId.current) return;
+			dragHandlersRef.current.endDrag(ev.clientX, false);
+		};
+		const onWinCancel = (ev: PointerEvent) => {
+			if (ev.pointerId !== activePointerId.current) return;
+			dragHandlersRef.current.endDrag(null, true);
+		};
+		window.addEventListener("pointermove", onWinMove);
+		window.addEventListener("pointerup", onWinUp);
+		window.addEventListener("pointercancel", onWinCancel);
+		detachWindowDrag.current = () => {
+			window.removeEventListener("pointermove", onWinMove);
+			window.removeEventListener("pointerup", onWinUp);
+			window.removeEventListener("pointercancel", onWinCancel);
+		};
+		try {
+			(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+		} catch { /* WKWebView / 指针状态异常时由 window 监听兜底 */ }
+	};
+	const onTrackPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
+		moveDrag(e.clientX);
+	};
+	const onTrackPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
+		endDrag(e.clientX, false);
+	};
+	const onTrackPointerCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
+		endDrag(null, true);
+	};
+	const onStepClick = (i: number) => {
+		if (skipClick.current || cancelledDrag.current) {
+			clearSkipClick();
+			return;
+		}
+		commit(i);
 	};
 
 	const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -269,6 +394,7 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 	const level = view.levels[idx];
 	const pos = count > 1 ? idx / (count - 1) : 0;
 	const stars = thinkingStars(level, testid);
+	const hasExtended = view.levels.some(isExtendedThinkingLevel);
 	// 拖动 / 键盘预览态：手柄停在用户正在看的档位、还没提交（`idx` 与已生效下标不同）。
 	// 这时标题必须显示预览档，而不是「跟随·X」或旧的降级前缀，否则拖到最大还写着「跟随·中」。
 	const previewing = idx !== view.index;
@@ -287,13 +413,13 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 				</p>
 			)}
 
-			<div className="pa-think-track" onPointerDown={(e: ReactPointerEvent) => { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); startDrag(e.clientX); }} onPointerMove={(e: ReactPointerEvent) => moveDrag(e.clientX)} onPointerUp={(e: ReactPointerEvent) => { endDrag(e.clientX, false); (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId); }} onPointerCancel={(e: ReactPointerEvent) => { endDrag(null, true); (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId); }}>
+			<div ref={trackRef} className="pa-think-track" onPointerDown={onTrackPointerDown} onPointerMove={onTrackPointerMove} onPointerUp={onTrackPointerUp} onPointerCancel={onTrackPointerCancel}>
 				<div ref={innerRef} className="pa-think-track-inner" style={{ "--pa-think-pos": pos, "--pa-think-n": count - 1 } as CSSProperties}>
 					<div className="pa-think-rail" />
 					<div className="pa-think-fill" />
 					{view.levels.map((l, i) => (
 						<Fragment key={l}>
-							<button type="button" className="pa-think-step" tabIndex={-1} data-testid={`${testid}-${l}`} aria-label={label(l)} title={`${label(l)}${THINKING_DESC[l] ? ` · ${THINKING_DESC[l]}` : ""}`} style={{ "--pa-think-i": i, "--pa-think-n": count - 1 } as CSSProperties} />
+							<button type="button" className="pa-think-step" tabIndex={-1} data-testid={`${testid}-${l}`} aria-label={label(l)} title={`${label(l)}${THINKING_DESC[l] ? ` · ${THINKING_DESC[l]}` : ""}`} style={{ "--pa-think-i": i, "--pa-think-n": count - 1 } as CSSProperties} onClick={() => onStepClick(i)} />
 							<i className={cx("pa-think-tick", i === idx && "on")} style={{ "--pa-think-i": i, "--pa-think-n": count - 1 } as CSSProperties} aria-hidden="true" />
 						</Fragment>
 					))}
@@ -306,9 +432,18 @@ export function ThinkingSlider({ testid, levels, current, effective, followLabel
 					<div ref={handleRef} className={cx("pa-think-handle", view.following && "following")} role="slider" tabIndex={0} aria-label="思考强度" aria-orientation="horizontal" aria-valuemin={0} aria-valuemax={count - 1} aria-valuenow={idx} aria-valuetext={`思考强度：${curText}`} style={{ "--pa-think-pos": pos } as CSSProperties} onKeyDown={onKeyDown} />
 				</div>
 			</div>
+			{level === "persistent" && (
+				<p className="pa-think-norm pa-think-persistent" role="note" data-testid={`${testid}-persistent-note`}>
+					持续工作模式耗时久且消耗较多额度，建议仅在复杂任务上按需开启
+				</p>
+			)}
 			<p className="pa-think-note">
 				较高强度可能更慢，并可能增加用量
-				<Help>这个模型支持 {count} 档（Pi 的 7 档里的子集）。档位含义、速度和用量都取决于模型。</Help>
+				<Help>
+					{hasExtended
+						? `这个模型支持 ${count} 档（含原生扩展档位）。档位含义、速度和用量都取决于模型。`
+						: `这个模型支持 ${count} 档（Pi 的 7 档里的子集）。档位含义、速度和用量都取决于模型。`}
+				</Help>
 			</p>
 			<FastFollowNote fast={fast} />
 		</div>

@@ -263,6 +263,7 @@ export function CodexAccountRow({
 						{planLabel && <Badge tone="sky">{planLabel}</Badge>}
 						<Badge tone="zinc">{CODEX_SOURCE_LABEL[account.source]}</Badge>
 						{!account.hasRefreshToken && <Badge tone="amber">无刷新令牌</Badge>}
+						{account.hasIdToken === false && <Badge tone="amber">缺命令行令牌</Badge>}
 						{account.status === "ready" && <Badge tone="green">可用</Badge>}
 						{account.status === "cooldown" && <Badge tone="amber">冷却中{cooldownLabel ? ` · 至 ${cooldownLabel}` : ""}</Badge>}
 						{account.status === "invalid" && <Badge tone="red">认证失效</Badge>}
@@ -276,6 +277,11 @@ export function CodexAccountRow({
 					)}
 					{!account.hasRefreshToken && account.expiresAt && (
 						<div className="text-[11px] text-mut2">未包含 refresh_token，到期后需重新导入或登录（当前有效期至 {fmtTime(account.expiresAt)}）</div>
+					)}
+					{account.hasIdToken === false && (
+						<div className="text-[11.5px] text-amber-700 dark:text-amber-300 [overflow-wrap:anywhere]">
+							缺少命令行身份令牌，点「续期校验」或重新登录后即可同步到 Codex 命令行
+						</div>
 					)}
 				</div>
 

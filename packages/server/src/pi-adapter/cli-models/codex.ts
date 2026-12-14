@@ -9,6 +9,9 @@
  * - 跨轮靠对照表 `thread/resume`；工具集 / 系统提示 / 模型变了、对不上就新开线程，把 Pi 上下文渲染成文字送进去。
  * - 没有工具的请求（Pi 整理上下文时的总结等）：`ephemeral` 线程单次跑完，不留痕。
  */
+import { isExtendedThinkingLevel } from "@pi-assistant/shared";
+import { replaceCodexCatalog } from "./codex-catalog.ts";
+export { codexModelMeta } from "./codex-catalog.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createCodexEventConverter, toCodexToolName, type CodexEvent } from "../../cli-agents/codex-events.ts";
@@ -86,7 +89,9 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 			const input = blocksToCodexInput(typeof req.input === "string" ? [{ type: "text", text: req.input }] : req.input);
 			const dynamicTools = req.resumeSessionId ? [] : req.tools.map(t => ({ type: "function", name: toCodexToolName(t.name), description: t.description, inputSchema: t.inputSchema }));
 			// 只覆盖本轮；关闭时省略，保留用户配置的默认档位，摘要请求不附加。
-			const turn = { input, model: req.model, summary: "auto", ...(req.effort ? { effort: req.effort } : {}), ...(!req.oneShot && req.serviceTier?.trim() ? { serviceTierForTurn: req.serviceTier } : {}) };
+			// onPayload 也能改写 effort；在最终 RPC 边界再次保护单次摘要。
+			const effort = req.oneShot && isExtendedThinkingLevel(req.effort) ? undefined : req.effort;
+			const turn = { input, model: req.model, summary: "auto", ...(effort ? { effort } : {}), ...(!req.oneShot && req.serviceTier?.trim() ? { serviceTierForTurn: req.serviceTier } : {}) };
 			const checkTurn = () => req.checkFramed?.(req.input, { thread: { ...common, dynamicTools }, turn: { threadId, ...turn } });
 			let threadId = req.resumeSessionId;
 			const wasLoaded = !!threadId && hub.isLoaded(threadId);
@@ -214,6 +219,7 @@ export async function registerCodexModels(models: PiModels, channel: CodexChanne
 		predictFrame: channel.predictFrame,
 		models: list.map((m) => ({ id: m.id, name: `Codex · ${m.name}`, reasoning: m.efforts.length > 0, thinkingLevelMap: thinkingMapOf(m.efforts), image: m.image, contextWindow: 258_400, maxTokens: 64_000 })),
 	});
+	replaceCodexCatalog(models, list);
 	return list;
 }
 

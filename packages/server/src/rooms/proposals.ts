@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { bus } from "../bus.ts";
 import { db, now } from "../db.ts";
 import { insertMessage } from "../messages.ts";
-import { models, defaultModel, isThinkingLevel } from "../models.ts";
+import { acceptsExtendedThinking, models, defaultModel, isThinkingLevel } from "../models.ts";
 import { STRENGTHS, STRENGTH_LABEL, type Strength } from "../model-profile.ts";
 import { getAgent, listAgents } from "../runtime.ts";
 import { setAssignedSkillIds } from "../skill-assignments.ts";
@@ -79,7 +79,7 @@ export function normalizeProposal(p: Partial<RoomProposal>, o: { auto?: boolean 
 			skills: (m.skills ?? []).filter((s) => skills.has(s)),
 			model,
 			modelReason,
-			thinking: !o.auto && isThinkingLevel(m.thinking) ? m.thinking : null,
+			thinking: !o.auto && isThinkingLevel(m.thinking) && acceptsExtendedThinking(m.thinking, model) ? m.thinking : null,
 			...(needs.length ? { needs } : {}),
 			avatar: String(m.avatar ?? "").slice(0, 8) || undefined,
 			color: m.color && /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : COLORS[i % COLORS.length],
@@ -97,7 +97,7 @@ export function createRoomAgent(roomId: string | null, m: ProposalMember, sort =
 	db.prepare("INSERT INTO agents(id, name, avatar, color, persona, description, model_provider, model_id, sort, created_at, scope, room_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").run(
 		id, name, [...(m.avatar || name)].slice(0, 2).join(""), m.color ?? COLORS[0], persona, (m.role ?? "").slice(0, 200), m.model?.provider ?? null, m.model?.id ?? null, 1000 + sort, now(), "room", roomId,
 	);
-	const thinking = isThinkingLevel(m.thinking) ? m.thinking : null;
+	const thinking = isThinkingLevel(m.thinking) && acceptsExtendedThinking(m.thinking, m.model) ? m.thinking : null;
 	db.prepare("UPDATE agents SET thinking = ?, thinking_explicit = ? WHERE id = ?").run(thinking, thinking === null ? 0 : 1, id);
 	// 群成员声明的 skills 落成真实的启用集合（canonical id），不只是写进 persona 说明
 	const ids = [...new Set((m.skills ?? []).map((n) => listSkills().find((s) => s.name === n)?.id).filter((x): x is string => !!x))];
@@ -134,7 +134,7 @@ export const memberSchema = Type.Object({
 	role: Type.String({ description: "在群里负责什么（一句话）" }),
 	persona: Type.String({ description: "这个成员的人设与工作方式（系统提示，几句话）" }),
 	needs: Type.Optional(Type.Array(Type.Union(STRENGTHS.map((s) => Type.Literal(s))), { description: `这个角色最需要的能力（1~3 个）：${STRENGTHS.map((s) => `${s}=${STRENGTH_LABEL[s]}`).join("，")}。系统会据此从用户配置的模型里挑合适的` })),
-	thinking: Type.Optional(Type.Union([...THINKING_LEVEL_ORDER.map((l) => Type.Literal(l)), Type.Null()], { description: "这个成员的思考强度；不填或 null = 跟默认。自动生成提议不代替用户选档；用户确认时可选择" })),
+	thinking: Type.Optional(Type.Union([...THINKING_LEVEL_ORDER.filter(l => l !== "persistent").map((l) => Type.Literal(l)), Type.Null()], { description: "这个成员的思考强度；不填或 null = 跟默认。自动生成提议不代替用户选档；用户确认时可选择" })),
 	skills: Type.Optional(Type.Array(Type.String(), { description: "适合用的技能名（只能是技能库里已有的）" })),
 	avatar: Type.Optional(Type.String({ description: "一个 emoji" })),
 });

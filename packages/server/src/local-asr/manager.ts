@@ -14,137 +14,16 @@
  */
 import type { AsrPlatformProfile } from "./platform.ts";
 import { capThreads } from "./platform.ts";
-import type { AsrLicenseMeta, AsrModelManifest, AsrSourceMeta, AsrWeightFile } from "./manifest.ts";
-import { ASR_BIND_HOST, ASR_DEFAULT_IDLE_SECONDS, ASR_MAX_AUDIO_BYTES, ASR_MAX_IDLE_SECONDS, ASR_MIN_IDLE_SECONDS, sherpaRequirements } from "./manifest.ts";
-import type { PinnedFile } from "../managed-weights/verify.ts";
-import { importGate, installGate, licenseDisclosure, type LicenseDisclosure } from "./license.ts";
+import type { AsrLicenseMeta, AsrModelManifest, AsrSourceMeta } from "./manifest.ts";
+import { ASR_BIND_HOST, ASR_DEFAULT_IDLE_SECONDS, ASR_MAX_AUDIO_BYTES, sherpaRequirements } from "./manifest.ts";
+import { importGate, installGate, licenseDisclosure } from "./license.ts";
 import { asrRunnerFamily, runnerRolesOf } from "./runner.ts";
 
-export type AsrInstallState = "not_installed" | "installing" | "installed" | "failed";
-export type AsrInstallPhase = "idle" | "preflight" | "uv" | "venv" | "engine" | "weights" | "verify" | "activate" | "rollback" | "done";
-export type AsrRuntimeState = "stopped" | "starting" | "running" | "stopping" | "crashed" | "paused";
-/** 安装来源：官方源下载 / 用户自行导入 */
-export type AsrInstallSource = "download" | "import";
+import type { AsrInstallPhase, AsrRuntimeState, AsrHealth, AsrChild, AsrTimer, AsrDeps, AsrStatus, AsrRegisterIds, AsrInstallOptions, InferenceLease } from "./manager-types.ts";
+import { backoffMs, baseEnv, clampIdle, entryScript, envBin, envPython, sanitizeError } from "./runtime-env.ts";
+export type * from "./manager-types.ts";
+export { backoffMs, sanitizeError } from "./runtime-env.ts";
 
-export interface AsrHealth {
-	ok: boolean;
-	/** 实测设备（只可能是 cpu） */
-	device: string | null;
-	/** 已加载模型 id 列表 */
-	loaded: string[] | null;
-	/** sidecar 实际加载的模型 id（证明选对模型；旧脚本 / 未注册时为 null） */
-	modelId?: string | null;
-}
-
-export interface AsrPaths {
-	root: string;
-	env: string;
-	envStaging: string;
-	envPrev: string;
-	python: string;
-	uvCache: string;
-	/** 权重目录（**我们自己的**，非 HF 共享缓存） */
-	weights: string;
-	weightsStaging: string;
-	logs: string;
-	pidFile: string;
-	metaFile: string;
-	/** 生成的 sidecar 脚本路径（per-model）；旧测试可省略（回退 `root/serve.py`） */
-	serve?: string;
-}
-
-export interface AsrRunResult {
-	code: number;
-	stdout: string;
-	stderr: string;
-}
-
-export interface AsrChild {
-	pid: number | undefined;
-	kill(signal?: NodeJS.Signals): boolean;
-	onExit(cb: (code: number | null) => void): void;
-}
-
-/** 可注入的定时器句柄（测试用假时钟）。 */
-export interface AsrTimer {
-	cancel(): void;
-}
-
-export interface AsrDeps {
-	profile(): AsrPlatformProfile;
-	physicalCores(): number | null;
-	logicalCores(): number | null;
-	ensureUv(): Promise<string>;
-	uvPath(): string;
-	pythonVersion(): string;
-	/** 按固定摘要安装引擎 wheel（`--require-hashes`）；平台无摘要时调用方已拒绝，这里不接受未校验的安装。 */
-	installEngine(pythonPath: string, requirements: string, opts: { env: Record<string, string>; signal?: AbortSignal }): Promise<void>;
-	/**
-	 * 共享 runtime 里是否已装好**同一套**引擎（依赖摘要一致 + 解释器在 + 能 `import sherpa_onnx`），
-	 * 可以安全复用而不用重建 venv / 重下 ~200MB wheel。不实现（或返回 false）则每次都重建，行为保守。
-	 */
-	engineReady?(paths: AsrPaths, requirements: string): Promise<boolean>;
-	run(cmd: string, args: string[], opts: { env: Record<string, string>; signal?: AbortSignal; timeoutMs?: number }): Promise<AsrRunResult>;
-	spawnServe(exe: string, args: string[], opts: { env: Record<string, string> }): AsrChild;
-	/** 从**官方源**按固定清单下载权重（清单外文件一律不取）；`pythonPath` = staging venv 解释器 */
-	downloadWeights(files: AsrWeightFile[], p: (received: number, total: number | null) => void, signal: AbortSignal, env: Record<string, string>, pythonPath: string, opts: { repo: string; revision: string; modelId: string }): Promise<void>;
-	/** 下载完成后按固定清单校验（大小 + SHA256 + 路径安全 + 运行族规则），不通过绝不 activate */
-	verifyWeights(files: AsrWeightFile[], signal: AbortSignal, opts?: { assertManifest?: (files: PinnedFile[]) => string[]; modelId?: string }): Promise<void>;
-	/** 用户自行导入：canonical 校验 + 只从给定目录复制清单内文件到 staging（不读敏感文件） */
-	importWeights(sourceDir: string, files: AsrWeightFile[], signal: AbortSignal, modelId?: string): Promise<{ copied: number; bytes: number }>;
-	findFreePort(): Promise<number>;
-	health(port: number, token: string, signal?: AbortSignal): Promise<AsrHealth>;
-	activate(paths: AsrPaths, meta: { source: AsrInstallSource; engineVersion: string; revision: string; modelId: string; runner: string; fileRoles: Record<string, string>; sampleRate: number; maxAudioBytes: number; engineRequirements: string }): Promise<void>;
-	rollback(paths: AsrPaths): Promise<void>;
-	uninstall(paths: AsrPaths, modelId?: string): Promise<void>;
-	randomToken(): string;
-	paths(modelId?: string): AsrPaths;
-		registerAsr(info: { provider: string; modelId: string; protocol: string; baseUrl: string; token: string; sampleRate: number; languages?: string[] }): void;
-	unregisterAsr(provider: string): void;
-	recordPid(pid: number | null): void;
-	now(): number;
-	setTimer(fn: () => void, ms: number): AsrTimer;
-	isInstalled(modelId?: string): boolean;
-	log(line: string): void;
-}
-
-export interface AsrStatus {
-	platform: AsrPlatformProfile;
-	license: LicenseDisclosure;
-	install: { state: AsrInstallState; phase: AsrInstallPhase; received: number; total: number | null; error: string | null; installedAt: number | null; source: AsrInstallSource | null };
-	runtime: { state: AsrRuntimeState; pid: number | null; port: number | null; host: string; restarts: number; lastError: string | null };
-	health: AsrHealth | null;
-	configured: boolean;
-	registered: { provider: string; modelId: string; protocol: string } | null;
-	idle: { seconds: number; lastActiveAt: number | null; active: number; leases: number; unloads: number; paused: boolean };
-	source: AsrSourceMeta;
-	model: { id: string; bytes: number; sampleRate: number; channels: number; languages: string[]; punctuation: boolean; threadCap: number };
-	/** 明确的边界声明（界面「?」显示）：未在本机实测，不给性能承诺 */
-	notes: string[];
-}
-
-export interface AsrRegisterIds {
-	provider: string;
-	modelId: string;
-	protocol: string;
-}
-
-/** 安装请求参数。 */
-export interface AsrInstallOptions {
-	source: AsrInstallSource;
-	acceptLicense?: string | null;
-	/** source=import 时的用户目录（canonical 校验在 deps 内做） */
-	importDir?: string;
-	signal?: AbortSignal;
-}
-
-/** 推理租约：adapter 用 beginInference() 拿到，end() 时释放（必须 finally 调用）。 */
-export interface InferenceLease {
-	signal: AbortSignal;
-	end(): void;
-}
-
-const MAX_BACKOFF_MS = 30_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
 /** 启动后等 sidecar 把模型 load 完的预算（大模型可达数十秒；子进程退出会提前返回）。 */
 const HEALTH_LOAD_BUDGET_MS = 90_000;
@@ -314,7 +193,7 @@ export class LocalAsrManager {
 			this.set("uv");
 			await this.deps.ensureUv();
 			const paths = this.deps.paths(this.model.id);
-			const env = this.baseEnv(paths);
+			const env = baseEnv(paths);
 			// 只装 pinned 版本，且必须带官方 wheel SHA256（--require-hashes）；无固定摘要的平台 fail closed，不暗装。
 			const req = sherpaRequirements(this.platform.key);
 			if (!req.ok) throw new Error(req.reason);
@@ -324,7 +203,7 @@ export class LocalAsrManager {
 				this.set("venv");
 				await this.step(signal, () => this.runOrThrow(this.deps.uvPath(), ["venv", "--python", this.deps.pythonVersion(), paths.envStaging], { env, signal }));
 				this.set("engine");
-				await this.step(signal, () => this.deps.installEngine(this.envPython(paths.envStaging), req.content, { env, signal }));
+				await this.step(signal, () => this.deps.installEngine(envPython(paths.envStaging), req.content, { env, signal }));
 			}
 			this.set("weights");
 			if (opts.source === "import") {
@@ -336,7 +215,7 @@ export class LocalAsrManager {
 					(received, total) => this.set("weights", { received, total }),
 					signal,
 					env,
-					this.envPython(paths.envStaging),
+					envPython(paths.envStaging),
 					{ repo: this.model.repo, revision: this.model.revision, modelId: this.model.id },
 				);
 			}
@@ -429,8 +308,8 @@ export class LocalAsrManager {
 		try {
 			const port = await this.deps.findFreePort();
 			const token = this.deps.randomToken();
-			const env = { ...this.baseEnv(paths), ASR_HOST: ASR_BIND_HOST, ASR_PORT: String(port), ASR_TOKEN: token, ASR_THREADS: String(this.threadCap), ASR_IDLE_SECONDS: String(this.idleSeconds), ASR_WEIGHTS: paths.weights, ASR_MODEL_ID: this.model.id };
-			const child = this.deps.spawnServe(this.envBin(paths.env, "python"), [this.entryScript(paths)], { env });
+			const env = { ...baseEnv(paths), ASR_HOST: ASR_BIND_HOST, ASR_PORT: String(port), ASR_TOKEN: token, ASR_THREADS: String(this.threadCap), ASR_IDLE_SECONDS: String(this.idleSeconds), ASR_WEIGHTS: paths.weights, ASR_MODEL_ID: this.model.id };
+			const child = this.deps.spawnServe(envBin(paths.env, "python"), [entryScript(paths)], { env });
 			this.runtime = { ...this.runtime, state: "running", pid: child.pid ?? null, port, token, child, health: null, lastError: null, failures: 0, nextStartAt: 0 };
 			this.deps.recordPid(child.pid ?? null);
 			this.deps.registerAsr({
@@ -667,42 +546,4 @@ export class LocalAsrManager {
 		const res = await this.deps.run(cmd, args, opts);
 		if (res.code !== 0) throw new Error(sanitizeError(res.stderr || `命令失败（退出码 ${res.code}）：${args.join(" ")}`));
 	}
-	private baseEnv(paths: AsrPaths): Record<string, string> {
-		return {
-			HOME: paths.root,
-			UV_CACHE_DIR: paths.uvCache,
-			UV_PYTHON_INSTALL_DIR: paths.python,
-			PYTHONNOUSERSITE: "1",
-			PIP_DISABLE_PIP_VERSION_CHECK: "1",
-			PYTHONPATH: "",
-			VIRTUAL_ENV: "",
-		};
-	}
-	private envPython(env: string): string {
-		return this.envBin(env, process.platform === "win32" ? "python.exe" : "python");
-	}
-	private envBin(env: string, name: string): string {
-		return process.platform === "win32" ? `${env}\\Scripts\\${name}` : `${env}/bin/${name}`;
-	}
-	private entryScript(paths: AsrPaths): string {
-		return paths.serve ?? `${paths.root}/serve.py`;
-	}
-}
-
-function clampIdle(n: number): number {
-	if (!Number.isFinite(n)) return ASR_DEFAULT_IDLE_SECONDS;
-	return Math.max(ASR_MIN_IDLE_SECONDS, Math.min(ASR_MAX_IDLE_SECONDS, Math.floor(n)));
-}
-
-/** 有界指数退避：1s、2s、4s… 封顶 30s。 */
-export function backoffMs(failures: number): number {
-	const n = Math.max(1, failures);
-	return Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (n - 1));
-}
-
-/** 错误脱敏：去掉可能的 token（Bearer …）与长十六进制串，绝不把密钥写进状态 / 日志。 */
-export function sanitizeError(e: unknown): string {
-	const raw = e instanceof Error ? e.message : String(e);
-	const noToken = raw.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer ***").replace(/\b[a-f0-9]{32,}\b/gi, "***");
-	return noToken.slice(0, 400);
 }

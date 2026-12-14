@@ -15,7 +15,7 @@ import { config } from "../config.ts";
 import { db, now } from "../db.ts";
 import { attachmentInputFor, fileInfo, getFile, insideWorkspace, listFiles, listWorkspace, mimeOf } from "../files.ts";
 import { compactToolMessage, getMessageByClientId, lastContextTokens, insertMessage, listMessages, toMessage, type MessageRow } from "../messages.ts";
-import { defaultModel, defaultThinkingSetting, isThinkingLevel, models, withProviderName } from "../models.ts";
+import { acceptsExtendedThinking, defaultModel, defaultThinkingSetting, isThinkingLevel, models, withProviderName } from "../models.ts";
 import { cliServiceFor } from "../cli-services.ts";
 import { sessionStats } from "../pi-adapter/index.ts";
 import { requests } from "../requests.ts";
@@ -110,6 +110,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		if (b.model && !cliServiceFor(b.model.provider) && !models.getModel(b.model.provider, b.model.id)) return c.json({ error: "模型不存在" }, 400);
 		const id = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 		const model = b.model ?? defaultModel();
+		if (!acceptsExtendedThinking(b.thinking, model)) return c.json({ error: "当前模型不支持这个思考档" }, 400);
 		const thinking = isThinkingLevel(b.thinking) ? b.thinking : null;
 		// 助理与归类一条 INSERT 落库，不会先建成未分类再移动。
 		db.prepare("INSERT INTO agents(id, name, avatar, color, persona, description, model_provider, model_id, sort, created_at, thinking, thinking_explicit, folder_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
@@ -127,6 +128,10 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		if (b.model !== undefined && b.model && !cliServiceFor(b.model.provider) && !models.getModel(b.model.provider, b.model.id)) return c.json({ error: "模型不存在" }, 400);
 		// 先校验整份输入，再写任何字段：失败时不能已经悄悄更改模型/资料。
 		if (b.thinking !== undefined && b.thinking !== null && !isThinkingLevel(b.thinking)) return c.json({ error: "思考强度不对" }, 400);
+		if (b.thinking) {
+			const current = a.model_provider && a.model_id ? { provider: a.model_provider, id: a.model_id } : null;
+			if (!acceptsExtendedThinking(b.thinking, (b.model === undefined ? current : b.model) ?? defaultModel())) return c.json({ error: "当前模型不支持这个思考档" }, 400);
+		}
 		if (b.fast !== undefined && b.fast !== null && typeof b.fast !== "boolean") return c.json({ error: "Fast 开关不对" }, 400);
 		const name = b.name !== undefined ? b.name.trim().slice(0, 40) || a.name : a.name;
 		// 默认头像是名字前两个字：改名时若头像仍是旧名字的默认头像，跟着新名字走，否则群成员条/列表还显示旧名

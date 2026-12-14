@@ -267,7 +267,23 @@ try {
 		await pane.getByTestId("agent-info-heading").waitFor();
 	};
 	const imageChoice = async (id) => (await j(`/api/agents/${id}/image-model`)).choice;
-	const imageValues = () => pane.getByTestId("agent-image-select").locator("option").evaluateAll((els) => els.map((e) => e.value));
+	const imageSelectValue = () => pane.getByTestId("agent-image-select").getAttribute("data-value");
+	const pickImageOption = async (value) => {
+		await pane.getByTestId("agent-image-select").click();
+		const menu = page.getByTestId("agent-image-select-menu");
+		await menu.waitFor();
+		await menu.getByTestId(`agent-image-select-option-${value}`).click();
+		await menu.waitFor({ state: "detached" });
+	};
+	const imageValues = async () => {
+		await pane.getByTestId("agent-image-select").click();
+		const menu = page.getByTestId("agent-image-select-menu");
+		await menu.waitFor();
+		const vals = await menu.locator('[role="option"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-value")));
+		await page.keyboard.press("Escape");
+		await menu.waitFor({ state: "detached" });
+		return vals;
+	};
 	/** 候选池菜单：真实点触发器打开，必要时展开 mock 分组；返回 portal 里的菜单。用精确的 testid + data-model 定位，不用宽放选择器。 */
 	const openPoolMenu = async () => {
 		const menu = page.getByTestId("subagent-model-menu");
@@ -313,15 +329,16 @@ try {
 
 	gates.release(`image:${A.id}`);
 	await pane.getByTestId("agent-image-select").waitFor();
-	await wait(async () => (await pane.getByTestId("agent-image-select").inputValue()) === "off", 10000, "显示已保存的 off");
+	assert.equal(await pane.getByTestId("agent-image-model").locator("select").count(), 0, "画图选择应使用统一 Select 而非原生 select");
+	await wait(async () => (await imageSelectValue()) === "off", 10000, "显示已保存的 off");
 	assert.match(await summaryText(img()), /不画图/, "摘要显示服务端已保存的真实选择");
 
 	// PUT 失败：回滚到已确认值，错误留在展开区和收起摘要
 	net.imagePutFail = 1;
-	await pane.getByTestId("agent-image-select").selectOption("default");
+	await pickImageOption("default");
 	await pane.getByTestId("agent-image-save-error").waitFor();
 	assert.match(await pane.getByTestId("agent-image-save-error").innerText(), /保存失败，已恢复原选择/);
-	await wait(async () => (await pane.getByTestId("agent-image-select").inputValue()) === "off", 10000, "失败回滚到 off");
+	await wait(async () => (await imageSelectValue()) === "off", 10000, "失败回滚到 off");
 	assert.equal((await imageChoice(A.id)).mode, "off", "PUT 失败不能改真实值");
 	assert.match(await summaryText(img()), /保存失败/, "展开时摘要也写保存失败");
 	await img().locator(":scope > summary").click();
@@ -333,9 +350,9 @@ try {
 
 	// 解除失败后点「跟随默认」：真实 PUT + 真实 GET 读回
 	net.imagePutFail = 0;
-	await pane.getByTestId("agent-image-select").selectOption("default");
+	await pickImageOption("default");
 	await wait(async () => (await imageChoice(A.id)).mode === "default", 10000, "真实 GET 读回 default");
-	await wait(async () => (await pane.getByTestId("agent-image-select").inputValue()) === "default", 10000, "界面显示 default");
+	await wait(async () => (await imageSelectValue()) === "default", 10000, "界面显示 default");
 	assert.equal(await pane.getByTestId("agent-image-save-error").count(), 0, "成功后不再留失败提示");
 	assert.match(await summaryText(img()), /跟随全局默认/);
 	console.log("PASS image-choice: 延迟读取不出可写 select；失败回滚 + 双处错误；解除失败后真实读回 default");
@@ -344,7 +361,7 @@ try {
 	console.log("\n[2] 空目录 / 图片目录 503：仍只有「跟随默认」「不画图」可改，重试目录恢复");
 	assert.deepEqual(await imageValues(), ["default", "off"], "没有图片服务时只有两项真实可选项");
 	assert.match(await pane.getByTestId("agent-image-model").innerText(), /还没有配置图片模型/);
-	await pane.getByTestId("agent-image-select").selectOption("off");
+	await pickImageOption("off");
 	await wait(async () => (await imageChoice(A.id)).mode === "off", 10000, "空目录也能改回不画图");
 
 	// 登记一个只用于列目录的真实画图服务（baseUrl 127.0.0.1:1，不生成不调用）
@@ -356,16 +373,18 @@ try {
 	await pane.getByTestId("agent-image-catalog-error").waitFor();
 	assert.match(await pane.getByTestId("agent-image-catalog-error").innerText(), /列表没读出来/);
 	assert.deepEqual(await imageValues(), ["default", "off"], "目录坏掉时不凭空列出模型，两项仍可用");
-	await pane.getByTestId("agent-image-select").selectOption("default");
+	await pickImageOption("default");
 	await wait(async () => (await imageChoice(A.id)).mode === "default", 10000, "目录坏掉时仍能改回跟随默认");
 	await pane.getByTestId("agent-image-catalog-error").getByRole("button", { name: "重试", exact: true }).click();
+	await pane.getByTestId("agent-image-catalog-error").waitFor({ state: "detached" });
 	await wait(async () => (await imageValues()).length === 3, 10000, "重试后目录恢复");
-	const modelValue = (await imageValues()).find((v) => v !== "default" && v !== "off");
-	assert.ok(modelValue, `目录恢复后应出现具体模型选项：${JSON.stringify(await imageValues())}`);
+	const recoveredValues = await imageValues();
+	const modelValue = recoveredValues.find((v) => v !== "default" && v !== "off");
+	assert.ok(modelValue, `目录恢复后应出现具体模型选项：${JSON.stringify(recoveredValues)}`);
 	assert.equal(await pane.getByTestId("agent-image-catalog-error").count(), 0, "重试成功后错误消失");
-	await pane.getByTestId("agent-image-select").selectOption(modelValue);
+	await pickImageOption(modelValue);
 	await wait(async () => (await imageChoice(A.id)).mode === "model", 10000, "具体模型真实保存");
-	await wait(async () => (await pane.getByTestId("agent-image-select").inputValue()) === modelValue, 10000, "界面显示具体模型");
+	await wait(async () => (await imageSelectValue()) === modelValue, 10000, "界面显示具体模型");
 	assert.match(await summaryText(img()), /恢复测试图片服务/);
 	console.log("PASS image-catalog: 空目录/503 时两项仍可改；真实重试恢复目录后可选并真实保存具体模型");
 

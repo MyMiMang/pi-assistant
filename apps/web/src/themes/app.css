@@ -249,8 +249,8 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
 @keyframes pa-flash { 0%, 100% { background: transparent; } 20%, 60% { background: var(--acc-soft); } }
 .pa-msg-flash { animation: pa-flash 1.2s ease-in-out 2; border-radius: 10px; scroll-margin: 90px; }
 
-/* 长对话远离底部的历史消息屏幕外延迟渲染：auto 记忆真实高度防滚动跳动；不支持的旧版 Safari 自动忽略 */
-.pa-msg-offscreen { content-visibility: auto; contain-intrinsic-size: auto none auto 120px; }
+/* 长对话远离底部的历史消息屏幕外延迟渲染：auto 记忆真实高度；overflow-anchor: none 避免离屏估算高度解锁时把历史阅读位的 scrollTop 静默改写；不支持的旧版 Safari 自动忽略 */
+.pa-msg-offscreen { content-visibility: auto; contain-intrinsic-size: auto none auto 120px; overflow-anchor: none; }
 
 /* 跳转原消息的提示（无 draft 引用条时） */
 .pa-jump-hint { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 24px); padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel, var(--card)); box-shadow: var(--shadow); font-size: 12.5px; color: var(--mut); }
@@ -299,7 +299,7 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
 .pa-think-tick { position: absolute; top: 50%; left: calc(var(--pa-think-i) * (100% / var(--pa-think-n))); width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: var(--pa-think-tick, color-mix(in srgb, var(--fg) 80%, transparent)); opacity: .35; pointer-events: none; transition: opacity var(--pa-dur), background var(--pa-dur); }
 .pa-think-track:hover .pa-think-tick, .pa-think-track:focus-within .pa-think-tick { opacity: .75; }
 .pa-think-tick.on { background: var(--pa-think-tick-on, var(--fg)); opacity: .9; }
-.pa-think-step { position: absolute; top: 0; left: calc(var(--pa-think-i) * (100% / var(--pa-think-n)) - 22px); width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: pointer; }
+.pa-think-step { position: absolute; top: 0; left: calc(var(--pa-think-i) * (100% / var(--pa-think-n)) - 22px); width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: pointer; touch-action: none; }
 .pa-think-step:focus-visible { outline: 2px solid var(--acc); outline-offset: -4px; }
 .pa-think-handle { position: absolute; top: 50%; left: calc(20px + var(--pa-think-pos, 0) * (100% - 40px)); width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; border: 0; background: var(--pa-think-handle-bg, var(--fg)); pointer-events: none; touch-action: none; transition: left calc(var(--pa-dur) * var(--mo-scale, 1)) var(--mo-ease, var(--pa-ease-out)), background var(--pa-dur); box-shadow: 0 2px 6px rgba(0, 0, 0, .22), 0 0 calc(14px * var(--mo-glow, 1)) color-mix(in srgb, var(--acc) 40%, transparent); }
 .pa-think-handle:focus-visible { outline: 2px solid var(--acc); outline-offset: 3px; }
@@ -312,7 +312,8 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
 .pa-think-note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--mut2); }
 .pa-think-note .pa-help { margin-left: 3px; }
 .pa-think-empty { margin: 0; font-size: 12px; color: var(--mut); }
-.pa-think-norm { margin: 0; padding: 7px 9px; border: 1px solid var(--line-strong, var(--line)); border-left: 3px solid var(--acc); border-radius: var(--r-sm); background: var(--hover); font-size: 11.5px; line-height: 1.5; color: var(--mut); }
+.pa-think-norm { margin: 0; padding: 7px 9px; border: 1px solid var(--line-strong, var(--line)); border-left: 3px solid var(--acc); border-radius: var(--r-sm); background: var(--hover); font-size: 11.5px; line-height: 1.5; color: var(--mut); overflow-wrap: anywhere; }
+.pa-think-persistent { border-left-color: var(--warn, var(--acc)); }
 .pa-think-norm b { color: var(--fg); }
 .pa-think-mini { display: inline-block; margin-top: 6px; padding: 4px 8px; border: 1px solid var(--acc); border-radius: var(--r-sm); background: var(--acc); color: var(--acc-fg, #fff); font-size: 11px; cursor: pointer; }
 /* 输入栏默认的紧凑弹层：只放强度 / 模型名 / 闪电 / 滑块，不直接铺搜索框和全模型目录 */
@@ -342,6 +343,8 @@ input[type="checkbox"].pa-switch:checked::after { background: var(--acc-fg, #fff
 .pa-think-a-high .pa-think-star { animation-name: pa-think-layers; }
 .pa-think-a-xhigh .pa-think-star { animation-name: pa-think-fine; }
 .pa-think-a-max .pa-think-star { animation-name: pa-think-rich; }
+.pa-think-a-ultra .pa-think-star { animation-name: pa-think-rich; }
+.pa-think-a-persistent .pa-think-star { animation-name: pa-think-rich; }
 @keyframes pa-think-flash { 0% { opacity: 0; transform: scale(.5) } 42% { opacity: 1; transform: scale(1.3) } 100% { opacity: var(--o, .8); transform: scale(1) } }
 @keyframes pa-think-drift { 0% { opacity: calc(var(--o, .8) * .55) } 50% { opacity: var(--o, .8) } 100% { transform: translate3d(calc(var(--dx, 1) * 1px), calc(var(--dy, 1) * 1px), 0); opacity: calc(var(--o, .8) * .85) } }
 @keyframes pa-think-soft { 0% { opacity: calc(var(--o, .8) * .5) } 35% { opacity: var(--o, .8) } 70% { opacity: calc(var(--o, .8) * .72) } 100% { transform: translate3d(calc(var(--dx, 1) * 1px), calc(var(--dy, 1) * 1px), 0); opacity: calc(var(--o, .8) * .9) } }

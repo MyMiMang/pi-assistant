@@ -57,7 +57,7 @@ test("lastAssistantError：同一轮前面已有可见输出，最后的空回�
 	assert.match(run({ role: "user", content: "x" }, withTool, { role: "assistant", content: [], stopReason: "error", errorMessage: "usage_limit_reached" })!, /usage_limit_reached/);
 });
 
-let mode: "quota" | "empty" | "partial" = "quota", requests = 0;
+let mode: "quota" | "empty" | "partial" | "leak" = "quota", requests = 0;
 const relay = createServer(async (req, res) => {
 	for await (const _ of req) { /* 只消费，不记录请求或headers */ }
 	requests++;
@@ -67,7 +67,7 @@ const relay = createServer(async (req, res) => {
 		return;
 	}
 	const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ id: "error-fixture", object: "chat.completion.chunk", model: "error-fixture", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-	res.write(chunk({ role: "assistant", content: mode === "partial" ? "已有部分结果" : "" }));
+	res.write(chunk({ role: "assistant", content: mode === "partial" ? "已有部分结果" : mode === "leak" ? "<think><tool_call></think>" : "" }));
 	if (mode === "partial") res.write(`data: ${JSON.stringify({ error: { code: "insufficient_quota", message: "credit balance exhausted" } })}\n\n`);
 	else res.write(chunk({}, "stop"));
 	res.end("data: [DONE]\n\n");
@@ -204,4 +204,15 @@ test("后台任务模型额度失败不再误标done/空完成通知，直接在
 	assert.equal(failure.taskTitle, "额度失败探针");
 	assert.match(failure.error, /usage limit/);
 	assert.equal(requests - before, 1, "报告额度耗尽不用另一个必定失败的推理轮");
+});
+
+test("后台任务：中转只在思考里写了工具调用，不得发出成功通知", async () => {
+	mode = "leak";
+	const conv = createConversation(AGENT, "工具调用丢失"); conversations.push(conv.id);
+	const task = tasks.spawn(AGENT, "检查工具协议", "请整理验证结果", { conversationId: conv.id });
+	await until(() => ["failed", "done"].includes(getSubagent(task.id)?.status ?? ""));
+	const result = getSubagent(task.id);
+	assert.equal(result?.status, "failed");
+	assert.match(result?.error_reason ?? "", /工具调用写进了思考过程/);
+	assert.ok(!result?.result_summary);
 });

@@ -1,6 +1,8 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { hasToolCallInThinking } from "@pi-assistant/shared";
+import { lastAssistantError } from "../src/pi-adapter/run-result.ts";
 import { bindSession } from "../src/agent-runtime/bind-session.ts";
 import { db, now } from "../src/db.ts";
 import { type MessageRow, toMessage } from "../src/messages.ts";
@@ -139,4 +141,42 @@ test("原生停止、意外结束和解绑都收尾运行步骤，后续事件�
 		f.tool("running", "completed");
 		assert.equal(f.rows().find((m) => m.role === "tool")?.status, mode === "exit" ? "error" : "interrupted");
 	}
+});
+
+test("思考中误写工具调用：DSML、XML、完整 JSON 均落 error，事件与历史报错一致", () => {
+	const f = fixture();
+	try {
+		for (const thinking of ["<｜DSML｜function_calls>", '<｜DSML｜invoke name="bash">', "<tool_call>", "<function_calls>", "<antml:function_calls>", '<invoke name="read">', '{"name":"read","arguments":{"path":"a"}}']) {
+			assert.ok(hasToolCallInThinking(thinking));
+			for (const content of [[{ type: "thinking", thinking }], [{ type: "text", text: "<think>" + thinking + "</think>  " }]]) {
+				f.start();
+				const message = f.end("", { content });
+				const row = f.rows().at(-1)!;
+				assert.equal(row.status, "error");
+				assert.equal(row.meta.thinking, thinking);
+				assert.equal(row.meta.error, lastAssistantError({ messages: [message] } as never));
+				assert.match(String(row.meta.error), /工具调用写进了思考过程/);
+				f.finish();
+			}
+		}
+	} finally { f.unbind(); }
+});
+
+test("讨论工具后有正文、真实调用、同轮已有输出都不误判；下一轮重新检测", () => {
+	for (const normal of ["调用工具", '{"name":"read"}', '{"name":"read","arguments":null}', '例如 {"name":"read","arguments":{}}', "<tool_callback>"]) assert.equal(hasToolCallInThinking(normal), false);
+	const f = fixture();
+	const leak = { type: "thinking", thinking: "<tool_call>" };
+	try {
+		for (const block of [{ type: "text", text: "这是解释" }, { type: "toolCall", name: "read", arguments: {} }]) {
+			f.start();
+			const prior = f.end("", { content: [leak, block] });
+			assert.equal(f.rows().at(-1)?.status, "done");
+			f.start();
+			const tail = f.end("", { content: [leak] });
+			assert.equal(f.rows().at(-1)?.status, "done");
+			assert.equal(lastAssistantError({ messages: [prior, tail] } as never), undefined);
+			assert.match(lastAssistantError({ messages: [prior, { role: "user", content: "下一轮" }, tail] } as never)!, /未能实际执行/);
+			f.finish();
+		}
+	} finally { f.unbind(); }
 });

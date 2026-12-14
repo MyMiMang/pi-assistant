@@ -1,5 +1,5 @@
 import { Check, ChevronDown, CircleHelp, type LucideIcon, X } from "lucide-react";
-import { type ButtonHTMLAttributes, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ButtonHTMLAttributes, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { copyText } from "../clipboard";
 import { useCachedBlobUrl } from "../hooks/useBlobUrl";
@@ -386,34 +386,18 @@ export function ErrorBox({ text, className }: { text: string; className?: string
 export interface SelectOption {
 	value: string | number;
 	label: string;
-	/** hint = 选项右侧的小字（单位等）；desc = 标签下一行说明（一句大白话） */
-	hint?: string; desc?: string;
+	/** hint = 选项右侧的小字（单位等）；desc = 标签下一行说明（一句大白话）；group = 可选分组标题 */
+	hint?: string; desc?: string; group?: string;
 }
-export function Select({
-	value,
-	options,
-	onChange,
-	ariaLabel,
-	testId,
-	className,
-	disabled,
-	placeholder,
-	menuMinWidth,
-}: {
-	value: string | number;
-	options: SelectOption[];
-	onChange: (value: string) => void;
-	ariaLabel?: string;
-	testId?: string;
-	className?: string;
-	disabled?: boolean;
-	placeholder?: string;
-	/** 弹出列表的最小宽度（默认 168）：长选项文案可适度调宽，仍会被视口 clamp */
-	menuMinWidth?: number;
-}) {
+export function Select({ value, options, onChange, ariaLabel, testId, className, disabled, placeholder, menuMinWidth, title }: { value: string | number; options: SelectOption[]; onChange: (value: string) => void; ariaLabel?: string; testId?: string; className?: string; disabled?: boolean; placeholder?: string; menuMinWidth?: number; title?: string }) {
 	const [open, setOpen] = useState(false);
-	// 键盘高亮项：方向键只移动高亮，回车/空格才提交（避免每按一次方向键就触发一次保存）
+	// 键盘高亮项：方向键只移动高亮，回车/空格才提交（同步 ref 防快速连按方向键+回车读到旧高亮）
 	const [active, setActive] = useState(0);
+	const activeRef = useRef(0);
+	const setActiveIdx = (i: number) => {
+		activeRef.current = i;
+		setActive(i);
+	};
 	const [rect, setRect] = useState<{ left: number; top: number; width: number; up: boolean; maxH: number } | null>(null);
 	const btn = useRef<HTMLButtonElement>(null);
 	const pop = useRef<HTMLDivElement>(null);
@@ -426,7 +410,8 @@ export function Select({
 		const r = btn.current?.getBoundingClientRect();
 		if (!r) return;
 		const GAP = 6;
-		const want = Math.min(280, options.length * (options.some((o) => o.desc) ? 50 : 34) + 12);
+		const groupCount = options.filter((o, i) => o.group && o.group !== options[i - 1]?.group).length;
+		const want = Math.min(280, options.length * (options.some((o) => o.desc) ? 50 : 34) + groupCount * 24 + 12);
 		// 上下各留 8px 边距，按真正可用的空间限高（向上翻转时不能顶出屏幕）
 		const below = window.innerHeight - r.bottom - GAP - 8;
 		const above = r.top - GAP - 8;
@@ -439,15 +424,18 @@ export function Select({
 	const openMenu = () => {
 		if (disabled) return;
 		place();
-		setActive(curIndex);
+		setActiveIdx(curIndex);
 		setOpen(true);
 	};
-	useEffect(() => {
+	useEscLayer(open, () => {
+		setOpen(false);
+		btn.current?.focus();
+	});
+	useLayoutEffect(() => {
 		if (!open) return;
 		const onDoc = (e: MouseEvent) => {
 			if (!pop.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
 		};
-		// 捕获阶段吃掉：菜单开着时 Esc 只关菜单，不把底下的设置弹窗一起关掉
 		const commit = (i: number) => {
 			const o = options[i];
 			if (o) onChange(String(o.value));
@@ -455,25 +443,21 @@ export function Select({
 			btn.current?.focus();
 		};
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") {
-				e.stopPropagation();
-				setOpen(false);
-				btn.current?.focus();
-			} else if (e.key === "ArrowDown") {
+			if (e.key === "ArrowDown") {
 				e.preventDefault();
-				if (options.length) setActive((i) => (i + 1) % options.length);
+				if (options.length) setActiveIdx((activeRef.current + 1) % options.length);
 			} else if (e.key === "ArrowUp") {
 				e.preventDefault();
-				if (options.length) setActive((i) => (i - 1 + options.length) % options.length);
+				if (options.length) setActiveIdx((activeRef.current - 1 + options.length) % options.length);
 			} else if (e.key === "Home") {
 				e.preventDefault();
-				setActive(0);
+				setActiveIdx(0);
 			} else if (e.key === "End") {
 				e.preventDefault();
-				setActive(options.length - 1);
+				setActiveIdx(Math.max(0, options.length - 1));
 			} else if (e.key === "Enter" || e.key === " ") {
 				e.preventDefault();
-				commit(active);
+				commit(activeRef.current);
 			} else if (e.key === "Tab") {
 				setOpen(false);
 			}
@@ -499,7 +483,7 @@ export function Select({
 			window.removeEventListener("scroll", onScroll, true);
 			window.removeEventListener("resize", close);
 		};
-	}, [open, options, value, onChange, disabled, active]);
+	}, [open, options, value, onChange, disabled]);
 	// 菜单宽度跟内容走（不窄于触发器、最宽 480 和视口），长选项不被截断；右边出界就往左挪
 	useLayoutEffect(() => void (pop.current && (pop.current.style.left = `${Math.max(8, Math.min(rect?.left ?? 8, window.innerWidth - 8 - pop.current.offsetWidth))}px`)), [rect]);
 	// 键盘移动高亮时，把当前项滚进可视区（只动菜单自身滚动，不滚祖先/页面），并把焦点交给 listbox 以播报高亮项
@@ -522,11 +506,12 @@ export function Select({
 				aria-expanded={open}
 				aria-controls={open && options.length ? listId : undefined}
 				aria-label={ariaLabel}
-				title={cur?.label}
+				title={title ?? cur?.label}
+				data-value={String(value)}
 				data-testid={testId}
 				onClick={() => (open ? setOpen(false) : openMenu())}
 				onKeyDown={(e) => {
-					if (!open && (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ")) {
+					if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ")) {
 						e.preventDefault();
 						openMenu();
 					}
@@ -553,28 +538,35 @@ export function Select({
 						{options.map((o, i) => {
 							const sel = String(o.value) === String(value);
 							const hi = i === active;
+							const prevGroup = options[i - 1]?.group;
+							const showGroup = o.group && o.group !== prevGroup;
+							const showSep = !o.group && !!prevGroup;
 							return (
-								<button
-									key={o.value}
-									type="button"
-									id={optId(i)}
-									tabIndex={-1}
-									data-idx={i}
-									role="option"
-									aria-selected={sel}
-									onMouseEnter={() => setActive(i)}
-									onClick={() => {
-										onChange(String(o.value));
-										setOpen(false);
-										btn.current?.focus();
-									}}
-									data-testid={testId ? `${testId}-option-${o.value}` : undefined}
-									className={cx("flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", (sel || hi) && "bg-hover", sel && "font-medium")}
-								>
-									<Check size={14} className={cx("shrink-0", sel ? "opacity-100" : "opacity-0")} />
-									<span className="min-w-0 flex-1"><span className="block truncate" title={o.label}>{o.label}</span>{o.desc && <span className="block truncate text-[11px] font-normal text-mut">{o.desc}</span>}</span>
-									{o.hint && <span className="shrink-0 text-[11px] text-mut">{o.hint}</span>}
-								</button>
+								<Fragment key={o.value}>
+									{showSep && <div role="separator" className="my-1 border-t border-line" />}
+									{showGroup && <div role="presentation" className="px-2.5 pb-0.5 pt-1.5 text-[11px] font-medium text-mut">{o.group}</div>}
+									<button
+										type="button"
+										id={optId(i)}
+										tabIndex={-1}
+										data-idx={i}
+										data-value={String(o.value)}
+										role="option"
+										aria-selected={sel}
+										onMouseMove={() => { if (activeRef.current !== i) setActiveIdx(i); }}
+										onClick={() => {
+											onChange(String(o.value));
+											setOpen(false);
+											btn.current?.focus();
+										}}
+										data-testid={testId ? `${testId}-option-${o.value}` : undefined}
+										className={cx("flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", (sel || hi) && "bg-hover", sel && "font-medium")}
+									>
+										<Check size={14} className={cx("shrink-0", sel ? "opacity-100" : "opacity-0")} />
+										<span className="min-w-0 flex-1"><span className="block truncate" title={o.label}>{o.label}</span>{o.desc && <span className="block truncate text-[11px] font-normal text-mut">{o.desc}</span>}</span>
+										{o.hint && <span className="shrink-0 text-[11px] text-mut">{o.hint}</span>}
+									</button>
+								</Fragment>
 							);
 						})}
 					</div>,

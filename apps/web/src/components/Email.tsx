@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useSettingsDirtyGuard } from "../settings-dirty";
 import { useStore } from "../store";
-import { Button, cx, Help, Input, avatarText, useConfirm } from "./ui";
+import { Button, cx, Help, Input, Select, avatarText, useConfirm } from "./ui";
 
 interface Server {
 	host: string;
@@ -146,17 +146,19 @@ export function EmailSettings() {
 							显示名（发件人名字）
 							<Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="可选" />
 						</label>
-						<label className="text-sm">
-							哪些助理可以用
-							<select className="mt-1 h-10 w-full rounded-xl bg-zinc-100 px-3 outline-none dark:bg-zinc-800/80" value={form.agentId} onChange={(e) => setForm({ ...form, agentId: e.target.value })}>
-								<option value="">所有助理</option>
-								{agents.map((a) => (
-									<option key={a.id} value={a.id}>
-										仅 {avatarText(a.avatar)} {a.name}
-									</option>
-								))}
-							</select>
-						</label>
+						<div className="space-y-1 text-sm">
+							<div>哪些助理可以用</div>
+							<Select
+								className="h-[38px] w-full"
+								value={form.agentId}
+								onChange={(v) => setForm({ ...form, agentId: v })}
+								ariaLabel="哪些助理可以用"
+								options={[
+									{ value: "", label: "所有助理" },
+									...agents.map((a) => ({ value: a.id, label: `仅 ${avatarText(a.avatar)} ${a.name}`.replace(/\s+/g, " ").trim() })),
+								]}
+							/>
+						</div>
 						{form.preset === "custom" && (
 							<>
 								<Input placeholder="IMAP 服务器" value={form.imapHost ?? ""} onChange={(e) => setForm({ ...form, imapHost: e.target.value })} />

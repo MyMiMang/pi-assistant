@@ -1,4 +1,4 @@
-import { THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
+import { PI_THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { THINKING_LABEL } from "../thinking-slider";
 import type { CustomProviderMeta, RelayCapabilityFacts, RelayCapabilityScope } from "../types";
 import { Button, Help, Input, Select } from "./ui";
@@ -52,7 +52,7 @@ function Facts({ facts, onChange }: { facts: RelayCapabilityFacts; onChange: (fa
 			<summary className="cursor-pointer text-xs">思考档位协议值{Object.keys(levels).length ? `（${Object.keys(levels).length} 项）` : ""}</summary>
 			<p className="my-1 text-xs text-mut">只填写文档明确的值。例外如填写档位，整组替换默认档位。</p>
 			<div className="grid gap-2 sm:grid-cols-2">
-				{THINKING_LEVEL_ORDER.filter((level) => level !== "off").map((level) => <Input key={level} aria-label={`${THINKING_LABEL[level]}档协议值`} placeholder={`${THINKING_LABEL[level]}档（未声明）`} value={levels[level] ?? ""} onChange={(e) => setLevel(level, e.target.value || undefined)} />)}
+				{PI_THINKING_LEVEL_ORDER.filter((level) => level !== "off").map((level) => <Input key={level} aria-label={`${THINKING_LABEL[level]}档协议值`} placeholder={`${THINKING_LABEL[level]}档（未声明）`} value={levels[level] ?? ""} onChange={(e) => setLevel(level, e.target.value || undefined)} />)}
 				<Select value={off} ariaLabel="关闭语义" options={[{ value: "unknown", label: "关闭：不声明" }, { value: "omit", label: "关闭：仅省略参数" }, { value: "value", label: "关闭：发送协议值" }]} onChange={(v) => setLevel("off", v === "omit" ? null : v === "value" ? "" : undefined)} />
 				{off === "value" && <Input aria-label="关闭档协议值" placeholder="关闭档协议值" value={levels.off ?? ""} onChange={(e) => setLevel("off", e.target.value)} />}
 			</div>

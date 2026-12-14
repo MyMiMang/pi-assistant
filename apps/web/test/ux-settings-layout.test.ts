@@ -153,7 +153,22 @@ test("真实无头 Chromium：全屏设置页 1920 宽屏空间利用、初始�
 		activity: null,
 	};
 
-	const server = createServer((req, res) => {
+	let usageDisplay = "CNY";
+	let petSettings = { enabled: false, follow: "auto", defaultPet: "cat", scale: 1, quiet: false };
+	const readBody = (req: import("node:http").IncomingMessage) =>
+		new Promise<Record<string, any>>((resolve) => {
+			let s = "";
+			req.on("data", (c) => (s += c));
+			req.on("end", () => {
+				try {
+					resolve(s ? JSON.parse(s) : {});
+				} catch {
+					resolve({});
+				}
+			});
+		});
+
+	const server = createServer(async (req, res) => {
 		const path = (req.url ?? "/").split("?")[0];
 		if (path === "/") {
 			res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -185,8 +200,41 @@ test("真实无头 Chromium：全屏设置页 1920 宽屏空间利用、初始�
 		if (path === "/api/fast-executor") return json({ settings: { enabled: false, provider: null, id: null, images: false }, models: [], effective: null });
 		if (path === "/api/downloads") return json({ items: [] });
 		if (path === "/api/usage/summary") return json(usageSummary);
-		if (path === "/api/usage/settings") return json({ fx: { display: "CNY", rate: 7.2 }, prices: {}, models: [{ provider: "openai", providerName: "OpenAI", id: "gpt-4o", name: "GPT-4o", price: { input: 2.5, output: 10 }, source: "builtin", note: "内置价" }] });
+		if (path === "/api/usage/settings") {
+			if (req.method === "PUT") {
+				const body = await readBody(req);
+				if (body?.fx?.display) usageDisplay = body.fx.display;
+				return json({ ok: true });
+			}
+			return json({ fx: { display: usageDisplay, rate: 7.2 }, prices: {}, models: [{ provider: "openai", providerName: "OpenAI", id: "gpt-4o", name: "GPT-4o", price: { input: 2.5, output: 10 }, source: "builtin", note: "内置价" }] });
+		}
 		if (path === "/api/themes") return json({ themes: [] });
+		if (path === "/api/desktop") {
+			return json({
+				settings: { enabled: false, backend: "auto", idleMinutes: 60, mirror: "", fileMirror: "", separate: [] },
+				backend: { id: "lima", label: "自带虚拟机", ok: true },
+				builtin: { id: "lima", label: "自带虚拟机", ready: true },
+				dockerAvailable: false,
+				image: { ref: "ghcr.io/pia/desktop:latest", version: "1.0.0", digest: null, downloadBytes: 1.5e9, diskBytes: 5e9, custom: false },
+				installed: false,
+				install: { phase: "idle", progress: 0, layersDone: 0, layersTotal: 0 },
+				vm: null,
+				resources: { supported: false, choice: {}, suggested: { cpus: 4, memoryGiB: 4, diskGiB: 40 }, bounds: { cpus: { min: 2, max: 8 }, memoryGiB: { min: 2, max: 16 }, diskGiB: { min: 20, max: 128 } }, applied: null, note: "未开启" },
+			});
+		}
+		if (path === "/api/sandbox-computer") return json({ approvals: "none" });
+		if (path === "/api/channels") return json({ items: [], publicUrl: null });
+		if (path === "/api/wechat") return json({ enabled: false, acknowledgedAt: null, agentIds: [] });
+		if (path === "/api/email") return json({ items: [], presets: [{ id: "qq", label: "QQ 邮箱", help: "使用授权码", imap: { host: "imap.qq.com", port: 993, secure: true }, smtp: { host: "smtp.qq.com", port: 465, secure: true } }] });
+		if (path === "/api/mcp") return json([]);
+		if (path === "/api/pi-packages") return json([]);
+		if (path === "/api/pets") return json({ items: [{ id: "cat", name: "小猫", description: "默认宠物", builtin: true, url: "", rows: 6 }], settings: petSettings });
+		if (path === "/api/pet/settings" && req.method === "PUT") {
+			petSettings = { ...petSettings, ...(await readBody(req)) };
+			return json(petSettings);
+		}
+		if (path === "/api/pets/hatch") return json({ model: null });
+		if (path.startsWith("/api/agents/") && path.endsWith("/pet")) return json({ pet: "cat" });
 		return json({});
 	});
 
@@ -259,11 +307,68 @@ test("真实无头 Chromium：全屏设置页 1920 宽屏空间利用、初始�
 		assert.ok(appNameRect.width >= 100, `名称输入框宽应 >= 100px，实测 ${appNameRect.width.toFixed(1)}px`);
 		assert.ok(appIdRect.width >= 100, `Bundle ID / 路径输入框宽应 >= 100px，实测 ${appIdRect.width.toFixed(1)}px`);
 
-		// 4. 390×844 手机视口下 6 个核心设置页全部零横向溢出
+		// 3b. 1920×1080「助理电脑」未安装态双列高度均衡（空闲自动关机归入左列，消除左矮右高）
+		await page.locator('[data-testid="settings-nav"] [data-tab="computer"]').click();
+		await page.getByTestId("desktop-primary-card").waitFor();
+		await page.getByTestId("sandbox-approvals").waitFor();
+		const desktopGeo = await page.evaluate(() => {
+			const left = document.querySelector('[data-testid="desktop-primary-card"]') as HTMLElement | null;
+			const right = document.querySelector('[data-testid="sandbox-approvals"]') as HTMLElement | null;
+			const idle = document.querySelector('[data-testid="desktop-idle-section"]') as HTMLElement | null;
+			if (!left || !right || !idle) return null;
+			const lr = left.getBoundingClientRect();
+			const rr = right.getBoundingClientRect();
+			return {
+				idleInLeft: left.contains(idle),
+				sideBySide: lr.right < rr.left,
+				leftH: lr.height,
+				rightH: rr.height,
+				diff: Math.abs(lr.height - rr.height),
+			};
+		});
+		assert.ok(desktopGeo, "应渲染助理电脑双列与空闲自动关机区块");
+		assert.equal(desktopGeo.idleInLeft, true, "空闲自动关机应位于左侧助理电脑卡片内");
+		assert.equal(desktopGeo.sideBySide, true, "1920 宽屏下助理电脑应为左右并排双列");
+		assert.ok(desktopGeo.diff <= 100, `未安装态左右两列高度差应 <= 100px，实测 ${JSON.stringify(desktopGeo)}`);
+
+		// 3c. 统一 <Select> 替换验证：设置各页零原生 <select>，菜单 portal 到 body 且 Esc 只关菜单不关设置页
+		const selectTabs: Array<[string, string, string]> = [
+			["usage", "usage-currency", "USD"],
+			["channels", "clawbot-agent", "a1"],
+			["pet", "pet-follow", "a1"],
+		];
+		for (const [tabKey, selectId, pickVal] of selectTabs) {
+			await page.locator(`[data-testid="settings-nav"] [data-tab="${tabKey}"]`).click();
+			await page.getByTestId(selectId).waitFor();
+			assert.equal(await page.locator("select").count(), 0, `${tabKey} 设置页不应再有原生 <select>`);
+			await page.getByTestId(selectId).click();
+			const menu = page.getByTestId(`${selectId}-menu`);
+			await menu.waitFor();
+			assert.equal(await menu.evaluate((el) => el.parentElement === document.body), true, `${selectId} 菜单应 portal 到 body`);
+			await page.keyboard.press("Escape");
+			await menu.waitFor({ state: "detached" });
+			assert.equal(await page.getByTestId("settings-dialog").isVisible(), true, `${selectId} 按 Esc 只关菜单，不能误关设置页`);
+			await page.getByTestId(selectId).click();
+			await menu.waitFor();
+			await menu.getByTestId(`${selectId}-option-${pickVal}`).click();
+			await menu.waitFor({ state: "detached" });
+			await page.waitForFunction(([id, val]) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute("data-value") === val, [selectId, pickVal]);
+			if (selectId === "usage-currency") {
+				await page.keyboard.press("ArrowDown");
+				await menu.waitFor();
+				await page.keyboard.press("ArrowUp");
+				await page.keyboard.press("Enter");
+				await menu.waitFor({ state: "detached" });
+				await page.waitForFunction(() => document.querySelector('[data-testid="usage-currency"]')?.getAttribute("data-value") === "CNY");
+			}
+		}
+
+		// 4. 390×844 手机视口下 7 个核心设置页全部零横向溢出
 		await page.setViewportSize({ width: 390, height: 844 });
 		const mobilePages: Array<[string, string]> = [
 			["models", "model-services"],
 			["egress", "egress-proxy-settings"],
+			["computer", "desktop-settings"],
 			["host", "host-settings"],
 			["voice", "voice-source-status"],
 			["usage", "usage-tab"],

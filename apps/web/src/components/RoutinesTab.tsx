@@ -5,7 +5,7 @@ import { copyText } from "../clipboard";
 import { useStore } from "../store";
 import type { Routine, RoutineRun } from "../types";
 import { parseSchedule, scheduleCron, scheduleError, scheduleLabel, type Schedule } from "../routine-schedule";
-import { Badge, Button, cx, fmtTime, Help, Input, useConfirm } from "./ui";
+import { Badge, Button, cx, fmtTime, Help, Input, Select, useConfirm } from "./ui";
 const RUN_TONE: Record<string, "green" | "red" | "amber" | "zinc" | "accent"> = { done: "green", failed: "red", skipped: "amber", cancelled: "zinc", running: "accent" };
 const RUN_LABEL: Record<string, string> = { done: "完成", failed: "失败", skipped: "跳过", cancelled: "取消", running: "运行中" };
 const TRIGGER_LABEL: Record<string, string> = { schedule: "到点", catchup: "补跑", webhook: "Webhook", manual: "手动" };
@@ -87,16 +87,28 @@ export function RoutinesTab({ agentId }: { agentId: string }) {
 					</div>
 					{draft.trigger === "cron" && (
 						<>
-							<label className="block space-y-1 text-xs">执行频率
-								<select aria-label="执行频率" className="w-full rounded-lg border border-line bg-card p-2 text-sm" value={schedule.kind} onChange={(e) => changeSchedule({ ...schedule, kind: e.target.value as Schedule["kind"] })}>
-									<option value="daily">每天</option><option value="weekdays">工作日（周一至周五）</option><option value="weekly">每周</option><option value="interval">每隔一段时间</option><option value="advanced">高级：cron 表达式</option>
-								</select>
-							</label>
+							<div className="space-y-1 text-xs">
+								<div>执行频率</div>
+								<Select
+									ariaLabel="执行频率"
+									testId="routine-schedule-kind"
+									className="w-full"
+									value={schedule.kind}
+									onChange={(v) => changeSchedule({ ...schedule, kind: v as Schedule["kind"] })}
+									options={[
+										{ value: "daily", label: "每天" },
+										{ value: "weekdays", label: "工作日（周一至周五）" },
+										{ value: "weekly", label: "每周" },
+										{ value: "interval", label: "每隔一段时间" },
+										{ value: "advanced", label: "高级：cron 表达式" },
+									]}
+								/>
+							</div>
 							{schedule.kind === "advanced" ? <><Input className="font-mono" value={draft.cron} onChange={(e) => { setPreview(null); setDraft({ ...draft, cron: e.target.value }); }} aria-label="cron 表达式" /><p className="text-xs text-mut">保留原有表达式；格式为“分 时 日 月 周”。时间按任务时区计算，默认北京时间。</p></> : schedule.kind === "interval" ? <div className="flex min-w-0 items-center gap-2 text-xs">
 								<span className="shrink-0">每隔</span><Input className="min-w-0 flex-1" type="number" min={schedule.unit === "minutes" ? 5 : 1} max={schedule.unit === "minutes" ? 60 : 24} aria-label="间隔数值" value={schedule.every} onChange={(e) => changeSchedule({ ...schedule, every: e.target.value })} />
-								<select className="rounded-lg border border-line bg-card p-2" aria-label="间隔单位" value={schedule.unit} onChange={(e) => changeSchedule({ ...schedule, unit: e.target.value as Schedule["unit"], every: e.target.value === "hours" ? "1" : "30" })}><option value="minutes">分钟</option><option value="hours">小时</option></select>
+								<Select className="h-[38px] shrink-0" ariaLabel="间隔单位" testId="routine-interval-unit" value={schedule.unit} onChange={(v) => changeSchedule({ ...schedule, unit: v as Schedule["unit"], every: v === "hours" ? "1" : "30" })} options={[{ value: "minutes", label: "分钟" }, { value: "hours", label: "小时" }]} />
 							</div> : <div className="flex flex-wrap items-center gap-2">
-								{schedule.kind === "weekly" && <select className="rounded-lg border border-line bg-card p-2 text-sm" aria-label="星期" value={schedule.weekday} onChange={(e) => changeSchedule({ ...schedule, weekday: e.target.value })}>{["日", "一", "二", "三", "四", "五", "六"].map((day, i) => <option key={day} value={i}>星期{day}</option>)}</select>}
+								{schedule.kind === "weekly" && <Select className="h-[38px] shrink-0" ariaLabel="星期" testId="routine-weekday" value={schedule.weekday} onChange={(v) => changeSchedule({ ...schedule, weekday: v })} options={["日", "一", "二", "三", "四", "五", "六"].map((day, i) => ({ value: String(i), label: `星期${day}` }))} />}
 								<Input className="min-w-0 flex-1" type="time" aria-label="执行时间" value={schedule.time} onChange={(e) => changeSchedule({ ...schedule, time: e.target.value })} />
 							</div>}
 							{localError && <p role="alert" className="text-xs text-red-500">{localError}</p>}

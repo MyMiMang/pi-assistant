@@ -9,7 +9,8 @@ import { classify as cloudflareSystemOneClassify } from "@earendil-works/pi-ai/a
 import { classify as llamaCppClassify } from "@earendil-works/pi-ai/api/llama-cpp-classify";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { BRAND } from "@pi-assistant/shared";
+import { codexModelMeta } from "./cli-models/codex-catalog.ts";
+import { BRAND, isExtendedThinkingLevel, thinkingLevelsUnion, toPiThinkingLevel } from "@pi-assistant/shared";
 // classifier（System One / Jev）的官方类型：server 只经这里使用 Pi，业务侧按官方结构传参
 // ClassifierQuestion / ClassifierResult 直接复用 Pi 的定义，不再自造一套。
 export type { ClassifierAnswer, ClassifierContext, ClassifierQuestion, ClassifierResult, CredentialStore } from "@earendil-works/pi-ai";
@@ -188,7 +189,7 @@ export class PiModels {
 			id: m.id,
 			name: m.name,
 			reasoning: !!m.reasoning,
-			thinking: supportedThinkingLevels(m),
+			thinking: this.levelsFor(m),
 			thinkingLevelMap: (m as { thinkingLevelMap?: Record<string, string | null> }).thinkingLevelMap,
 			api: (m as { api?: string }).api,
 			input: [...(m.input ?? [])],
@@ -232,13 +233,21 @@ export class PiModels {
 	/** 把想要的思考强度收敛到模型支持的档位（Pi 的 clampThinkingLevel） */
 	clampThinking(providerId: string, modelId: string, level: string): string {
 		const m = this.runtime.getModel(providerId, modelId);
-		return m ? clampThinkingLevel(m, level as ModelThinkingLevel) : "off";
+		if (!m) return "off";
+		if (this.levelsFor(m).includes(level)) return level;
+		return clampThinkingLevel(m, toPiThinkingLevel(level));
+	}
+
+	private levelsFor(m: Model<Api>): string[] {
+		const standard = supportedThinkingLevels(m);
+		const meta = m.provider === "codex" && codexModelMeta(this, m.id);
+		return meta ? thinkingLevelsUnion([standard, meta.efforts.filter(isExtendedThinkingLevel)]) : standard;
 	}
 
 	/** 某个模型支持的思考档位（与模型目录同一份 Pi 元数据；模型不存在返回 []）。 */
 	supportedThinking(providerId: string, modelId: string): string[] {
 		const m = this.runtime.getModel(providerId, modelId);
-		return m ? supportedThinkingLevels(m) : [];
+		return m ? this.levelsFor(m) : [];
 	}
 
 	getModel(providerId: string, modelId: string) {

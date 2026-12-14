@@ -1,9 +1,7 @@
-import { createRequire } from "node:module";
+import { codec } from "./pi-adapter/image-codec.ts";
 import { Type } from "typebox";
 import type { CallToolResult, Tool } from "./pi-adapter/mcp-protocol.ts";
 
-// Reuse the SDK's locked WASM codec; no native command or external dependency.
-const codec = () => createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("@silvia-odwyer/photon-node") as typeof import("@silvia-odwyer/photon-node");
 const TARGET_BYTES = 9_000; // decoded preview bytes; empirical target, not an AGY protocol limit
 export const AGY_IMAGE_PROVIDER = "antigravity";
 type Image = { type: "image"; data: string; mimeType: string };

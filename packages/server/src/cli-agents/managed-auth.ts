@@ -2,7 +2,8 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { terminalAuth } from "./terminal-auth.ts";
-import type { ManagedCliId } from "./native-env.ts";
+import { buildNativeAcpEnv, type ManagedCliId } from "./native-env.ts";
+import { ensureCodexFileStoreConfig } from "../codex-accounts/cli-sync.ts";
 import { managedCliEnv } from "./managed-env.ts";
 import { buildOpencodeEnv } from "./opencode-launch.ts";
 
@@ -13,6 +14,8 @@ export interface ManagedAuthInput {
  dataDir: string;
  signal: AbortSignal;
  baseEnv?: NodeJS.ProcessEnv;
+ /** 仅由受管宿主指定，不能从宿主环境、调用参数或用户 HOME 继承。 */
+ codexHome?: string;
  claudeLoginOptions?: {
   endpoints?: NonNullable<Parameters<typeof import("../claude-egress/guard.ts").prepareClaudeEnv>[1]>["endpoints"];
   chromePath?: string | null;
@@ -20,7 +23,11 @@ export interface ManagedAuthInput {
  terminalLaunch?: (script: string) => { command: string; args: string[] };
 }
 export async function runManagedLogin(input: ManagedAuthInput): Promise<void> {
- let env = input.id === "opencode" ? buildOpencodeEnv(input) : managedCliEnv(input.dataDir, input.id, input);
+ // 不只改 CODEX_HOME：HOME、XDG、npm 目录和 Windows 别名也要随本次登录隔离。
+ const home = input.id === "codex" ? input.codexHome : undefined;
+ let env = home ? buildNativeAcpEnv({ ...input, homeOverride: home, realHome: null }, { CODEX_HOME: home })
+  : input.id === "opencode" ? buildOpencodeEnv(input) : managedCliEnv(input.dataDir, input.id, input);
+ if (input.id === "codex" && !home) ensureCodexFileStoreConfig(env.CODEX_HOME!);
  let browser: Awaited<ReturnType<typeof import("../claude-egress/login-browser.ts").prepareClaudeLoginBrowser>> | undefined;
  if (input.id === "claude-code") {
   const { prepareClaudeEnv } = await import("../claude-egress/guard.ts");

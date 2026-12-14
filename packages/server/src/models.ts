@@ -1,3 +1,4 @@
+import { isExtendedThinkingLevel } from "@pi-assistant/shared";
 import { setEgressCredentialStore } from "./claude-egress/config.ts";
 import { setPoolCredentialStore } from "./egress/pool-store.ts";
 import { join } from "node:path";
@@ -87,7 +88,11 @@ export function defaultModel(): { provider: string; id: string } | null {
 	return null;
 }
 
-/** Pi SDK 允许的思考档位（ModelThinkingLevel），存设置 / 接口校验用同一份 */
+/** 新选扩展档必须有当前目录依据；已保存档位切换模型时另由 clampThinking 安全收敛。 */
+export function acceptsExtendedThinking(level: unknown, model?: { provider: string; id: string } | null) {
+	return !isExtendedThinkingLevel(level) || !!model && models.supportedThinking(model.provider, model.id).includes(level);
+}
+
 export { THINKING_LEVEL_ORDER as THINKING_LEVELS, isThinkingLevel } from "@pi-assistant/shared";
 
 /** 新助理的默认思考强度（每个模型实际用的会按它支持的档位收敛） */

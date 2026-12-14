@@ -15,7 +15,7 @@
 | 复制 / 右键菜单 | `clipboard.ts`（copyText：所有「复制」都走它，手机局域网 http 也能复制；selectionBeforeRightClick）、`ContextMenu.tsx`（ContextMenu 小菜单 + 全局右键接管，不用浏览器自带菜单） |
 | 附件与预览 | `Attachments.tsx`（单聊/群聊共用）、`FilePreview.tsx`、`ImageViewer.tsx`；服务端 `files.ts`、`attachments.ts` |
 | 下载进度 | 服务端 `downloads.ts` + 界面 `Downloads.tsx` |
-| 共享常量 / 纯逻辑 | `packages/shared`：thinking-levels、hard-guard、shell-lex、theme-manifest、model-limit-error（额度 / 限流 / 冷却报错→带恢复时间的中文）、品牌名 |
+| 共享常量 / 纯逻辑 | `packages/shared`：thinking-levels（Pi 标准 7 档 `PI_THINKING_LEVEL_ORDER` + 原生扩展 `ultra`/`persistent` 共 9 档）、thinking（前后端共用思考标签拆解 `splitThinking`/`stripThinking`）、hard-guard、shell-lex、theme-manifest、model-limit-error（额度 / 限流 / 冷却报错→带恢复时间的中文）、品牌名 |
 | 服务端通用 | `bus.ts`（推事件）、`requests.ts`（审批与提问唯一入口）、`interject.ts`（插话/停止词）、`rooms/followup.ts` 的 `wakeInRoom`（在群里叫醒某个成员发言）、`model-errors.ts`、`thinking.ts`（拆思考内容）、`native-launch-env.ts`（启动子进程环境）、`config.ts`（环境变量）、`db.ts` |
 | Pi 接入（唯一入口） | `pi-adapter/index.ts`、`custom-providers.ts`、`relay-protocols.ts`、`model-limits.ts`、`fast-mode.ts`、`run-result.ts`（`lastAssistantError`：一轮跑完后判成败，同一轮前面已有可见输出时最后的空回复不算失败）、`mock-provider.ts`（e2e 脚本化回复）、`mock-room-provider.ts`（群聊部分的 Mock，从 mock-provider.ts 拆出来控制单文件行数）、`mock-collab-provider.ts`（成员直接协作的 Mock：任务要求含「先问一下」「上游有问题」，或看到提问编号时接管）、`mock-chat-plan-provider.ts`（单聊「大事走方案」的 Mock：用户消息含「做个大事」→ chat_plan 两阶段方案卡；用户说「可以」/ 点按钮确认后依次写文件、chat_stage_done ×2、chat_project_done；带「慢」的方案先 sleep 一下留出进行中的窗口；只在有 chat_plan 工具的单聊里接管） |
 | 单测工具 | `packages/server/test/setup.ts`、`in-memory-credentials.ts`、`local-asr-harness.ts`（本地语音假环境 + 来源端口）、`channel-credentials.ts`、`test/fixtures/*`（fake-limactl、fake-wsl、mock-mcp、fake-codex：假 codex app-server（JSON-RPC，场景文件 FAKE_CODEX_SCENARIO_FILE 每轮重读；场景含 meta / one-tool / steer / hang / image-tool / server-requests / crash / not-logged-in / e2e-bash；「未登录」用 CODEX_HOME 下的 logged-out 文件表示）、fake-claude：假 claude，按 FAKE_CLAUDE_SCENARIO 出 stream-json 并调工具桥；场景含 meta 回报收到的参数、one-tool / tool-interject / image-tool、stall、resume-missing、think） |
@@ -36,7 +36,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `src/cli-agents/agy-account-gate.ts` | 受管 agy 进程与账号切换共用的进程内互斥；忙碌状态只读核对独占代际，不获取租约；回滚核对失败后禁止启动 |
 | `e2e/agy-busy-status.mjs` | 真实回环 HTTP、合成登录验证 AGY 忙碌状态查询不探测，成功/失败/取消后恢复检测 |
 | `src/cli-agents/agy-quota.ts`、`src/cli-agents/agy-quota-period.ts`、`packages/shared/src/agy-quota.ts` | 官方只读额度查询（通过官方 `antigravity usage --json` 隔离采集，不读凭据、不调用旧内部接口；固定代理启用时 fail-closed；过滤 1970 占位时间与敏感字段）、周期识别与稳定排序（5 小时在前、周额度在后）、本机路由响应契约、按账号缓存和并发限制 |
-| `src/cli-agents/agy-account-vault.ts` | 官方档案登录控制器、原地备注改名、切号及代理门禁内可取消后台校验；旧 RT 写入/切换生产禁用，保留测试兼容路径 |
+| `src/cli-agents/agy-account-vault.ts`、`agy-legacy-vault.ts` | 官方档案登录控制器、原地备注改名、切号及代理门禁内可取消后台校验；旧 RT 写入/切换生产禁用，测试兼容路径拆至 `agy-legacy-vault.ts` |
 | `src/cli-agents/agy-acp-adapter.ts`、`agy-acp-errors.ts`、`agy-acp-session.ts` | ACP 适配、错误分类、会话身份与世代隔离 |
 | `src/cli-agents/agy-acp-candidate.ts`、`agy-acp-profile.ts` | 正式渠道与测试共用 ACP 装配、冻结启动票、独立档案目录及环境隔离；AGY 独有无工具单次整理与输入预算接线 |
 | `src/provider-quota/index.ts` | 统一额度装配；AGY 接入官方只读额度查询（未注入时明确降级），Codex 及被动额度保持原逻辑 |
@@ -134,18 +134,18 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `fork.ts` | 从消息另开会话分支 |
 | `replies.ts` | 引用回复解析与快照 |
 | `interject.ts` | 插话与停止词（唯一实现） |
-| `thinking.ts` | 拆出正文里的思考内容 |
+| `thinking.ts` | 薄重导出 `@pi-assistant/shared` 思考内容拆解 |
 | `requests.ts` | 审批与提问（唯一入口） |
 | `guard.ts` | 硬性保护路径上下文 |
 | `pi-adapter/` | Pi SDK 唯一入口：index（会话/模型）、bg-shell（同名 bash：跑满 5 秒转后台；job_output / job_stop；结果 steer 进这一轮或开新一轮）、queue-recall（撤回排队中的插话：同一同步块里 peek → clearQueue → 原对象按原顺序排回）、session-tools（续接对话时补新扩展工具、已加载资源）、custom-providers（自定义中转）、relay-protocols（按模型识别协议与路径）、model-limits、fast-mode、mock-provider + mock-room-provider（群聊部分）、mcp-protocol（pi-mcp 协议类型 / 常量转出，给 cli-agents/tool-bridge 用）、compat.json（兼容基线）、`cli-models/`（把本机编程命令行当模型渠道，**四家（claude / codex / antigravity / opencode）共用一套骨架**：`channel-core.ts` 的 `createCliChannel(backend, store)` 管 `streamSimple` 入口 / 事件队列 / SegmentBuilder 收尾 / abort / 工具交回 Pi 后同一轮续接 / 对照表续用 / 对不上或续用失败就重开 / 单次请求 / 三个钩子；每家只实现 `CliBackend`：`label`、`composite`（续用指纹）、`launch`（启动并发首条输入，失败抛中文错误）、`resume`（交插话 + 回填工具结果）、`abort`、`step`（原生事件 → `Step`：content / usage / responded / tool_use / finish / fail）、`isResumeFailure`、可选 `release` / `dispose`；`provider.ts` 的 `registerCliProvider`（注册样板，cost 恒 0）、`thinkingMapOf`（思考档位 → Pi 的 thinkingLevelMap，codex / claude 共用）、`describeCliError`（报错中文说明）、`CLI_PROVIDER_IDS`（用量不按名字猜价）；`claude-code.ts` / `codex.ts` / `antigravity.ts` 各是一份 `CliBackend` + 注册入口（antigravity：每个 Pi 会话一个长驻 agy 进程池、模型家族 + 思考强度拼完整 id、插话附在工具结果后面，实验性）；`acp.ts` 是**通用 ACP 后端**（`createAcpChannel(AcpChannelConfig, deps)`：每个 Pi 会话一个长驻 ACP 命令行进程、系统提示 / 工具集变了弃用旧进程再 `session/resume`、模型和思考强度会话级切换、插话附在工具结果后面、用量只有最后一次调用的；每家命令行只给一份配置，不再手写 `CliBackend`），`opencode.ts` 是 OpenCode 的那份配置（Pi 渠道 id 叫 `opencode-cli`，因为 Pi 自带同名的 Zen 密钥渠道）+ 模型注册（名字标明 Zen 免费 / 按量、Go 套餐、其他 provider）；`process-pool.ts`（antigravity 和 ACP 共用：`ProcessPool` 每会话一个长驻进程的池、`resolveToolResults` 回填工具结果并把插话附在最后一个结果后、`releaseProc` 收尾）；convert 纯逻辑：`compactToolResult` 历史工具结果头尾压缩、`renderTranscript` 历史技能正文省略、`renderFreshInput` 可选字符预算从最早历史淘汰且保留当前输入（Antigravity backend 为 60000，planTurn 重开与失败重试共用）；Pi 内容 ↔ claude / codex / agy 输入 / 历史渲染 / 思考强度映射 / 同一轮续接判断 / `toolsPromptComposite`（codex 和 agy 共用的续用指纹）/ `blocksToPlainText` / `blocksToAcpPrompt`（统一内容块 → ACP 的 text / image）；sync-map 跨轮续用规划与消息锚点（保留旧 JSON 测试契约），handle-store 生产 SQLite 句柄与一次性迁移；segment 把事件拼成 Pi 的助理消息和事件流；event-queue 事件队列）；方案 docs/design/cli-models.md） |
 | `pi-packages.ts` | Pi 扩展包（npm/git/本地） |
-| `pi-adapter/models-registry.ts`、`pi-adapter/session-fork.ts`、`pi-adapter/session-trim.ts` | 模型 / 凭据 / 登录 / 分类器；会话分支与跨 `parentSession` 归档单次 `SessionManager.open` 复用回查；超大已整理 JSONL 异步流式无损瘦身轮转（保留 `header.id` 与原档） |
+| `pi-adapter/models-registry.ts`、`pi-adapter/session-fork.ts`、`pi-adapter/session-trim.ts`、`pi-adapter/image-codec.ts`、`pi-adapter/packages.ts` | 模型 / 凭据 / 登录 / 分类器；会话分支与跨 `parentSession` 归档单次 `SessionManager.open` 复用回查；超大已整理 JSONL 异步流式无损瘦身轮转（保留 `header.id` 与原档）；图像编解码与 Pi 包管理收口转发（消除 `pi-adapter/` 外直接引用 Pi SDK） |
 | `pi-adapter/fast-mode.ts` | 登录与本机 Codex 共用请求级 Fast 钩子和回显快照；均只标可请求、未核实，不把 default 回显当成已加速 |
 | `pi-adapter/cli-models/handle-store.ts` | 渠道/会话/账号三元 SQLite 句柄、旧表与 JSON 幂等迁移；各账号独立淘汰、会话全账号删除；主库复用，临时目录独立 WAL |
 | `test/agy-account-handoff.test.ts` | 字符超限先免费紧缩、仍超限按需整理，假 AGY A→B→A 账号句柄隔离与旧表迁移 |
 | `test/browser-speed.test.ts`、`browser-route-speed.test.ts` | ACK滑窗/布局缓存失效/变更订阅与本地WS输入不阻塞标签标题读取 |
 | `test/channel-handle-store.test.ts`、`context-v2-matrix.test.ts` | 句柄迁移/重开/隔离与上下文 v2 跨渠道、断点整理、审批及记忆闭环离线矩阵 |
-| `pi-adapter/cli-models/channel-core.ts`、`codex.ts` | 将 service_tier 透传为本轮 serviceTierForTurn；不改 effort、线程默认档或续用指纹，开关不清投影缓存，单次摘要不附加 |
+| `pi-adapter/cli-models/channel-core.ts`、`codex.ts`、`codex-catalog.ts` | 将 service_tier 透传为本轮 serviceTierForTurn；支持原生 Codex `ultra`/`persistent` 扩展思考档、加速/升级提示与摘要排除；不改线程默认档或续用指纹，开关不清投影缓存 |
 | `cli-agents/codex-hub.ts` | 共用 app-server 生命周期与模型目录；只读 serviceTiers 声明，兼容旧 additionalSpeedTiers 及缺字段 |
 | `test/fast-mode.test.ts`、`test/cli-models-codex-channel.test.ts` | 合成登录 + 本地 SSE、假 Codex 的真实 Pi 会话，验证 Fast 开关、default 回显、同线程状态缓存、摘要排除及历史保护；目录与 HTTP 能力见 codex-service-http、cli-agents-codex 测试 |
 | `scripts/core-arch-benchmark.sh`、`test/core-arch-benchmark.test.ts` | 复用隔离 Mock、假 CLI 和工作视图专项测试，汇总四阶段回归证据 |
@@ -183,9 +183,9 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `models.ts` | 统一凭据存储接口 |
 | `secrets.ts` | 本地凭据加密存储；按文件元数据缓存解密结果，读写返回隔离副本 |
 | `model-registry.ts` | 统一模型服务注册表（只读视图） |
-| `egress/` | 统一固定代理池与共享防泄露底座（`pool-store.ts` 加密节点池/旧 Claude 无感迁移/渠道与单账号绑定、`proxy-config.ts` 解析校验、`socks-bridge.ts` 纯 TCP 远程 DNS 桥与无鉴权登录桥/fetchThroughBridge、`probe.ts` 双渠道体检、`profile-prefs.ts` 与 `isolated-browser.ts` 6 项防泄露独立浏览器底层、`runtime.ts` 桥复用/出口熔断/并发槽位、`antigravity-browser.ts` 反重力隔离浏览器，路由 `routes/egress.ts`） |
+| `egress/` | 统一固定代理池与共享防泄露底座（`pool-store.ts` 加密节点池/旧 Claude 无感迁移/渠道与单账号绑定、`proxy-config.ts` 解析校验、`socks-bridge.ts` 纯 TCP 远程 DNS 桥与无鉴权登录桥/fetchThroughBridge、`environment.ts` 共享代理环境变量装配、`probe.ts` 双渠道体检、`profile-prefs.ts` 与 `isolated-browser.ts` 6 项防泄露独立浏览器底层、`runtime.ts` 桥复用/出口熔断/并发槽位、`antigravity-browser.ts` 反重力隔离浏览器，路由 `routes/egress.ts`） |
 | `claude-egress/` | Claude Code 专属固定代理与防泄露保护（`config.ts` 加密配置与解析、`socks-bridge.ts` 零依赖本机 HTTP→SOCKS5 远程解析桥及登录专用回环桥、`probe.ts` 出口 IP 体检与历史、`guard.ts` 四入口启动熔断/时区对齐/并发排队、`profile-prefs.ts` 独立隔离目录与 WebRTC/DNS/DoH/定位/语言安全偏好合并、`login-browser.ts` 同代理独立隔离 Chrome/Edge 登录拦截与手动专属浏览器管理，路由 `routes/claude-egress.ts`） |
-| `codex-accounts/` | 共用 Codex 多账号加密库（`vault.ts`，兼容官方/CPA/sub2api 批量 JSON 导入 `import-parser.ts`，受管 CLI 独立 `CODEX_HOME` 与文件凭据同步 `cli-sync.ts`，路由 `routes/codex-accounts.ts`，双通道限流自动切号 `pi-adapter/codex-failover.ts`） |
+| `codex-accounts/` | 共用 Codex 多账号加密库（`vault.ts` 含缺失 `id_token` 后台自愈与 CLI 登录回灌、`oauth.ts` 保留 `id_token` 的 PKCE/设备码登录与代理/错误分类共享请求、兼容官方/CPA/sub2api 批量 JSON 导入 `import-parser.ts`、受管 CLI 独立 `CODEX_HOME` 与文件凭据同步 `cli-sync.ts`，路由 `routes/codex-accounts.ts`，双通道限流自动切号 `pi-adapter/codex-failover.ts`） |
 | `provider-quota/` | 统一多渠道额度服务（共享契约 `packages/shared/src/provider-quota.ts`，路由 `routes/quota.ts`）：`codex.ts`（Codex app-server 主动查 + 全局通知稀疏合并 + 空闲回收）、`agy-adapter.ts`（复用 AGY 账号额度按当前模型排序）、`passive.ts`（`openai-codex` / `anthropic` 响应头与 `claude-code` `rate_limit_event` 被动限额捕获）、`index.ts`（统一装配） |
 | `pi-adapter/relay-capabilities.ts` | 中转渠道能力范围、证据及共用有效规格；sdkThinkingToLevels 显式补齐 SDK 默认档位 |
 | `pi-adapter/relay-directory-effort.ts` | 已确认网关 Chat Completions 公开目录的逐型号档位枚举，严格按端点、协议和值校验 |
@@ -198,7 +198,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `llm-proxy.ts` | 给附属进程（如 Hindsight）用的本机 OpenAI 兼容网关 |
 | `local-models.ts` | 本地模型服务运行状态缓存 |
 | `managed-weights/` | 模型权重校验 |
-| `local-asr/` | 本地语音识别（可选模块，用户显式安装）：目录、下载、运行、流式 |
+| `local-asr/` | 本地语音识别（可选模块，用户显式安装）：目录、下载、运行、流式、类型定义（`manager-types.ts`）与运行环境（`runtime-env.ts`） |
 | `voice/` | 语音识别来源与接口 |
 | `memory/` | 记忆：basic（SQLite + FTS）、context-select（中文分词与分层回合配额）、index（选择后端）、types、`hindsight/`（sidecar 安装启动、provider 账本与按库故障隔离同步队列、bootContext 有界超时/单飞/作用域短缓存、settings 三模型） |
 | `memory/category.ts`、`category-schema.ts` | 记忆分类规范化、旧账本幂等增列/回填与 bank-category 索引；basic/Hindsight 共用有界 listContext |
@@ -264,7 +264,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `browser-control.ts` | 页级串行输入与接管有界 drain，超时锁定、显式重读恢复/交还 |
 | `browser-frames.ts` | 每Page单CDP流、最新帧背压、同尺寸8帧ACK滑窗、单次 base64 解码尺寸校验与 opt-in 二进制 JPEG 帧封装（`?binary=1`）；布局短窗复用遇尺寸/导航立即失效，退订不关业务页 |
 | `desktop.ts` | 助理电脑开关机、端口、截图；desktopStarting 只读暴露启动中状态 |
-| `desktop/` | backend（后端选择）、computers（谁用哪台，纯逻辑）、lima、wsl、names（容器名保护）、image、image-download、idle、resources、settings |
+| `desktop/` | backend（后端选择）、computers（谁用哪台，纯逻辑）、lima、wsl、names（容器名保护）、image、image-download、idle、resources、settings、browser、network、status、tickets、volumes |
 | `desktop/image-download.ts` | 统一镜像进度；开机零唤醒快检、后台升级、升级临时唤醒且无人使用才休眠 |
 | `test/desktop-image-download.test.ts` | 镜像下载登记与开机升级/失败休眠的纯内存假后端回归 |
 | `sandbox.ts` | 沙箱驱动（工作区 / Docker） |
@@ -321,7 +321,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `claude-egress-api.ts` | Claude Code 专属代理 API 封装、快捷粘贴拆填、IP 打码脱敏与体检状态映射 |
 | `codex-accounts-api.ts` | Codex 共用多账号 API 封装、批量 JSON 校验、友好错误映射与状态格式化 |
 | `api.ts` | 接口调用与连接管理 |
-| `upload.ts` | 单聊/群聊共用 32MB 顺序分块、已确认字节进度与失败/取消清理 |
+| `upload.ts` | 单聊/群聊共用 32MB 顺序分块（逐块 `Uint8Array` 发送）、已确认字节进度、POST/PUT/DELETE 超时保护与失败/取消清理 |
 | `recall-api.ts` | 撤回的前端适配：canRecall、recallActions（气泡按钮 / 右键菜单共用） |
 | `store.ts` | 全局状态（zustand） |
 | `model-save-queue.ts` | 助理模型/思考强度/Fast 的目标代次隔离串行保存队列（切电脑丢弃旧目标排队写入） |
@@ -349,7 +349,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `fork-api.ts` | 会话分支接口 |
 | `message-body.ts` | 助手消息正文显示规则 |
 | `modelMenu.ts` | 模型菜单分组 |
-| `thinking.ts` | 拆思考内容（与服务端一致） |
+| `thinking.ts` | 薄重导出 `@pi-assistant/shared` 思考内容拆解 |
 | `thinking-slider.ts` | 思考强度滑块纯逻辑 |
 | `fast-mode.ts` | Fast 状态文案 |
 | `selection.ts` | 助理/对话选择持久化，以及 HTTP/WS 乐观消息幂等收敛（`reconcileMessage` / `mergeMessages`）；`e2e/perf-optimistic-frontend.test.mjs` 覆盖 |
@@ -375,8 +375,9 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `preview.ts` | 文件预览纯逻辑（类型判定含 html / svg / docx / xlsx / pptx / iwork / zip / ipynb、老格式提示、二进制嗅探、CSV、上限常量） |
 | `office-preview.ts` | Office 等预览的纯逻辑（单测）：PPT 富文本白名单清洗、幻灯片坐标 / 填充换算、Excel 单元格格式化、zip 条目整理、iWork 预览图挑选、ipynb 解析；设计见 `docs/design/office-file-preview.md` |
 | `routine-schedule.ts` | 定时计划可编辑识别；`idleLabel` 空闲关机时间文案（设置下拉和电脑页共用） |
-| `voice-input.ts` | 语音输入纯逻辑 |
-| `voice-stream.ts` | 流式语音纯逻辑 |
+| `voice-input.ts` | 语音输入控制器与对外导出门面（拆分底层子模块见 `voice/`） |
+| `voice-stream.ts` | 原生流式语音会话控制器与对外导出门面（拆分底层子模块见 `voice/`） |
+| `voice/` | 语音纯逻辑子模块：`audio.ts`（能力/错误/音量计/重采样/WAV）、`segmenter.ts`（停顿分段 VAD）、`draft.ts`（锚点草稿装配与本地 ASR 租约）、`stream-protocol.ts`（流式线协议归一化与句段模型）、`stream-pacer.ts`（流式重采样与有界分片器） |
 | `voice-pref.ts` | 本地语音模块状态归一化 |
 | `local-asr-api.ts` | 本地语音目录接口 |
 | `local-asr-intent.ts` | 本地语音 intent 守卫 |
@@ -397,7 +398,9 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `delegation-helpers.ts` | 跨助理委派状态条纯逻辑（8 态与 5 类失败中文映射、告警优先级排序、24h 异常筛选、续跑/取消边界、汇总文案与相对时间） |
 | `ChatMessages.tsx` | 共用消息展示（工具折叠步支持 `detailCompact` 按需拉取 `/api/messages/:id` 详情并缓存） |
 | `ToolStepDetail.tsx` | 工具步骤手动展开后的按需结构化详情（bash/edit DiffView/read，折叠态零预解析，保留原始参数折叠区） |
-| `RoomChat.tsx` | 群聊页 |
+| `RoomChat.tsx` | 群聊页（消息流与状态栏；转出 `NewRoom` / `StackedAvatars` / `memberOf`） |
+| `RoomComposer.tsx` | 群聊输入框（@ 成员弹出/底部面板、引用条、附件上传、语音输入与 FIFO 串行发送） |
+| `RoomModals.tsx` | 群聊相关弹窗（`NewRoom` 新建群聊、`RoomSettings` 群设置、`DeleteRoom` 删除群聊与成员勾选） |
 | `ChatHistorySearch.tsx` | 单聊与群聊共用的历史搜索入口、结果面板和原文往返 |
 | `RoomCards.tsx` | 群提议卡片、方案卡 `RoomPlanCard`（room-plan：就这么干 / 先不做；带 conversationId 的是单聊方案卡，按钮走单聊接口）、方案正文 `PlanBody`（方案卡和项目面板共用）、项目状态文字 `PROJECT_STATUS`、旧版群目标确认卡（room-goal，新的不再产生，历史卡片只读显示目标和完成标准，没有输入框和按钮） |
 | `ChatProjects.tsx` | 单聊顶部的项目入口 `ChatProjectsButton`：取 /api/conversations/:cid/projects，复用 `RoomWork` 的 `ProjectsPanel`（solo）；消息一变就重新取（只认最后一次请求），不另开推送事件 |

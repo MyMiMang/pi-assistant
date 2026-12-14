@@ -4,7 +4,7 @@
  * - 多选支持批量开启思考 / 批量关闭思考 / 批量开启识图 / 批量移除（单次原子 PATCH /api/models/custom/:id/models）；
  * - 「连接与高级」保留完整能力范围设置（收进已折叠的高级区）且切页签保留未保存草稿。
  */
-import { THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
+import { PI_THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { Activity, Brain, Check, CheckCircle2, Eye, Loader2, Plus, RotateCcw, Search, Settings2, SlidersHorizontal, Trash2, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
@@ -381,8 +381,8 @@ function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel;
 	const [levelsOn, setLevelsOn] = useState<Record<string, boolean>>(() => {
 		const src = model.thinkingLevelMap ?? model.effectiveCapability?.levels;
 		const out: Record<string, boolean> = {};
-		for (const lv of THINKING_LEVEL_ORDER) out[lv] = isThinkingLevelEnabled(src, lv);
-		if (init.enabled && !THINKING_LEVEL_ORDER.some((lv) => lv !== "off" && out[lv])) {
+		for (const lv of PI_THINKING_LEVEL_ORDER) out[lv] = isThinkingLevelEnabled(src, lv);
+		if (init.enabled && !PI_THINKING_LEVEL_ORDER.some((lv) => lv !== "off" && out[lv])) {
 			out.off = true;
 			out.low = true;
 			out.medium = true;
@@ -393,7 +393,7 @@ function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel;
 	const [values, setValues] = useState<Record<string, string>>(() => {
 		const src = model.thinkingLevelMap ?? model.effectiveCapability?.levels;
 		const out: Record<string, string> = {};
-		for (const lv of THINKING_LEVEL_ORDER) {
+		for (const lv of PI_THINKING_LEVEL_ORDER) {
 			out[lv] = typeof src?.[lv] === "string" ? src[lv] : (DEFAULT_LEVEL_VALUES[lv] ?? "");
 		}
 		return out;
@@ -407,7 +407,7 @@ function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel;
 		});
 	};
 
-	const enabledLevels = THINKING_LEVEL_ORDER.filter((lv) => levelsOn[lv]);
+	const enabledLevels = PI_THINKING_LEVEL_ORDER.filter((lv) => levelsOn[lv]);
 	const activeCount = enabledLevels.filter((lv) => lv !== "off").length;
 
 	const save = () => {
@@ -461,7 +461,7 @@ function ThinkingPopover({ model, busy, onSave, onClose }: { model: CustomModel;
 			{enabled && (
 				<>
 					<div className="flex flex-wrap gap-1.5">
-						{THINKING_LEVEL_ORDER.map((lv) => {
+						{PI_THINKING_LEVEL_ORDER.map((lv) => {
 							const on = !!levelsOn[lv];
 							return (
 								<button

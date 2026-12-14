@@ -198,7 +198,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 		initialCodexVerRef.current = codexAccountsVersion;
 		deleteCachedProviderQuota("codex");
 		setCodexQuotaNonce((n) => n + 1);
-		void check(false);
+		void check(true);
 	}, [kind, codexAccountsVersion, check]);
 	useEffect(() => {
 		if (kind !== "claude-code" || claudeEgressVersion === initialClaudeEgressVerRef.current) return;
@@ -431,7 +431,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 						deleteCachedProviderQuota("codex");
 						deleteCachedProviderQuota("openai-codex");
 						setCodexQuotaNonce((n) => n + 1);
-						void check(false);
+						void check(true);
 						changed.current?.();
 					}}
 				/>

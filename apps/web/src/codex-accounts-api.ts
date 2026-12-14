@@ -24,6 +24,7 @@ export interface CodexAccountPublic {
 	organizationId?: string;
 	source: CodexAccountSource;
 	hasRefreshToken: boolean;
+	hasIdToken?: boolean;
 	expiresAt?: number;
 	addedAt: number;
 	updatedAt: number;
@@ -119,6 +120,11 @@ const PLAN_LABELS: Record<string, string> = {
 	business: "Business",
 	enterprise: "Enterprise",
 	edu: "Edu",
+	prolite: "Pro Lite",
+	pro_lite: "Pro Lite",
+	self_serve_business: "Business",
+	self_serve_business_prolite: "Business Pro Lite",
+	business_prolite: "Business Pro Lite",
 };
 
 const ERROR_CODE_TEXT: Record<string, string> = {
@@ -179,7 +185,16 @@ export function friendlyCodexAccountError(error: unknown, op: CodexAccountOperat
 export function formatCodexPlan(planType?: string): string {
 	const raw = planType?.trim();
 	if (!raw) return "";
-	return PLAN_LABELS[raw.toLowerCase()] ?? raw;
+	const lower = raw.toLowerCase();
+	if (PLAN_LABELS[lower]) return PLAN_LABELS[lower];
+	if (!raw.includes("_")) return raw;
+	const stripped = lower.replace(/^self_serve_/, "");
+	if (PLAN_LABELS[stripped]) return PLAN_LABELS[stripped];
+	const parts = stripped
+		.split("_")
+		.filter(Boolean)
+		.map((seg) => (seg === "prolite" ? "Pro Lite" : (PLAN_LABELS[seg] ?? `${seg[0].toUpperCase()}${seg.slice(1)}`)));
+	return parts.length ? parts.join(" ") : raw;
 }
 
 function pad2(n: number): string {

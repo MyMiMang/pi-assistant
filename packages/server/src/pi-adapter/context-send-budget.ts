@@ -1,3 +1,4 @@
+import { codexFrameEffort } from "./send-intent.ts";
 import { channelCapabilities } from "./channel-capabilities.ts";
 import { convertToLlm, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { observeInputLimit } from "./compaction-budget.ts";
@@ -20,6 +21,7 @@ export function sessionCodexSandbox(session: AgentSession): CodexSandbox | undef
 export function sessionCliFrameOptions(session: AgentSession, model: Model<string>, modelSelectionSignal?: () => AbortSignal): CliFrameOptions {
 	const capabilities = channelCapabilities(model);
 	return {
+		...(capabilities.passthroughExtendedEffort && { codexEffort: codexFrameEffort(session, model) }),
 		piaDeferredTools: typeof session.getAllTools === "function" ? collectDeferredTools(session.getAllTools()) : undefined,
 		piaTightenFreshMessages: capabilities.freshInputMaxChars === undefined ? undefined : (messages: readonly Message[]) =>
 			typeof session.getActiveToolNames === "function" && session.getActiveToolNames().includes(HISTORY_TOOL)

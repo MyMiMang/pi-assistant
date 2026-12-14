@@ -403,8 +403,44 @@ try {
 	await p2.locator('[data-testid="quote-bar"]').waitFor({ timeout: 5000 });
 	const overflow = await p2.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 	check("390 引用条不横向溢出", overflow <= 1, `overflow=${overflow}`);
-	const pad = await p2.evaluate(() => { const s = document.querySelector(".pa-scroll"); return s ? parseInt(getComputedStyle(s).paddingBottom) : 0; });
-	check("390 引用条抬高后底部留白同步（最后一条不被遮）", pad > 100, `padding=${pad}`);
+	const quoteGeo = await p2.evaluate(async () => {
+		const scroll = document.querySelector(".pa-scroll");
+		const quoteBar = document.querySelector('[data-testid="quote-bar"]');
+		const composer = document.querySelector(".pa-composer-wrap") ?? quoteBar;
+		if (!scroll || !quoteBar || !composer) return null;
+		scroll.scrollTop = scroll.scrollHeight;
+		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+		const mids = [...scroll.querySelectorAll("[data-mid]")];
+		const lastMsg = mids[mids.length - 1];
+		if (!lastMsg) return null;
+		const sr = scroll.getBoundingClientRect();
+		const qr = quoteBar.getBoundingClientRect();
+		const cr = composer.getBoundingClientRect();
+		const mr = lastMsg.getBoundingClientRect();
+		return {
+			scrollTop: sr.top,
+			scrollBottom: sr.bottom,
+			quoteTop: qr.top,
+			quoteRight: qr.right,
+			composerTop: cr.top,
+			lastTop: mr.top,
+			lastBottom: mr.bottom,
+			innerW: window.innerWidth,
+		};
+	});
+	check(
+		"390 引用条弹出后消息区不与引用条/输入框重叠且最后一条完整可见",
+		Boolean(
+			quoteGeo &&
+				quoteGeo.scrollBottom <= quoteGeo.composerTop + 1 &&
+				quoteGeo.scrollBottom <= quoteGeo.quoteTop + 1 &&
+				quoteGeo.lastBottom <= quoteGeo.scrollBottom + 1 &&
+				quoteGeo.lastBottom <= quoteGeo.quoteTop + 1 &&
+				quoteGeo.lastTop >= quoteGeo.scrollTop - 1 &&
+				quoteGeo.quoteRight <= quoteGeo.innerW + 1,
+		),
+		JSON.stringify(quoteGeo),
+	);
 	await p2.screenshot({ path: join(OUT, "mobile-390-quote.png") });
 
 	console.log("\n── 回到最新圆按钮（群聊长历史） ──");

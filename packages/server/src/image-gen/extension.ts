@@ -1,6 +1,6 @@
 /** Pi 扩展：generate_image 工具（只在助理有可用的图片模型时挂上） */
 import { Type } from "typebox";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "../pi-adapter/index.ts";
 import { generateForAgent, imageModelFor, labelOf, getProvider } from "./index.ts";
 import { costNote, ImageGenError, supportsEdit } from "./providers.ts";
 

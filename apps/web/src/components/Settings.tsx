@@ -299,6 +299,48 @@ function RemoteTab() {
 }
 
 type CfStep = { step: string; state: "running" | "ok" | "error"; detail?: string };
+
+/** Cloudflare 域名 + 子域名 + Token 共用表单区（入口页与固定地址共用） */
+function CloudflareDomainFields({ zone, onZone, sub, onSub, token, onToken, tokenPlaceholder, tokenHint }: { zone: string; onZone: (v: string) => void; sub: string; onSub: (v: string) => void; token: string; onToken: (v: string) => void; tokenPlaceholder: string; tokenHint?: React.ReactNode }) {
+	return (
+		<>
+			<div className="grid gap-3 sm:grid-cols-2">
+				<label className="space-y-1">
+					<span className="text-xs font-medium text-zinc-500">你的域名（已托管在 Cloudflare）</span>
+					<Input placeholder="example.com" value={zone} onChange={(e) => onZone(e.target.value)} />
+				</label>
+				<label className="space-y-1">
+					<span className="text-xs font-medium text-zinc-500">子域名</span>
+					<div className="flex items-center gap-1.5">
+						<Input value={sub} onChange={(e) => onSub(e.target.value)} />
+						<span className="shrink-0 text-xs text-zinc-400">.{zone || "example.com"}</span>
+					</div>
+				</label>
+			</div>
+			<label className="block space-y-1">
+				<span className="text-xs font-medium text-zinc-500">Cloudflare API Token</span>
+				<Input type="password" autoComplete="off" placeholder={tokenPlaceholder} value={token} onChange={(e) => onToken(e.target.value)} />
+				{tokenHint}
+			</label>
+		</>
+	);
+}
+
+function CloudflareStepsList({ steps }: { steps: CfStep[] }) {
+	return (
+		<ul className="space-y-1 rounded-xl border border-zinc-200 p-3 text-sm dark:border-zinc-800">
+			{steps.map((x) => (
+				<li key={x.step} className="flex items-start gap-2">
+					{x.state === "running" ? <Loader2 size={15} className="mt-0.5 animate-spin text-accent" /> : x.state === "ok" ? <CheckCircle2 size={15} className="mt-0.5 text-emerald-500" /> : <XCircle size={15} className="mt-0.5 text-red-500" />}
+					<span>
+						{x.step}
+						{x.detail && <span className="ml-1.5 break-all text-xs text-zinc-500">{x.detail}</span>}
+					</span>
+				</li>
+			))}
+		</ul>
+	);
+}
 function EntryTab() {
 	const system = useStore((s) => s.system)!;
 	const steps = useStore((s) => s.cloudflareSteps);
@@ -359,45 +401,27 @@ function EntryTab() {
 					</Button>
 				</div>
 			)}
-			<div className="grid gap-3 sm:grid-cols-2">
-				<label className="space-y-1">
-					<span className="text-xs font-medium text-zinc-500">你的域名（已托管在 Cloudflare）</span>
-					<Input placeholder="example.com" value={zone} onChange={(e) => setZone(e.target.value)} />
-				</label>
-				<label className="space-y-1">
-					<span className="text-xs font-medium text-zinc-500">子域名</span>
-					<div className="flex items-center gap-1.5">
-						<Input value={sub} onChange={(e) => setSub(e.target.value)} />
-						<span className="shrink-0 text-xs text-zinc-400">.{zone || "example.com"}</span>
-					</div>
-				</label>
-			</div>
-			<label className="block space-y-1">
-				<span className="text-xs font-medium text-zinc-500">Cloudflare API Token</span>
-				<Input type="password" autoComplete="off" placeholder={st?.hasToken ? "已加密保存在本机，留空则沿用" : "在 Cloudflare 控制台 → 我的个人资料 → API 令牌 创建"} value={token} onChange={(e) => setToken(e.target.value)} />
-				<span className="block text-xs leading-relaxed text-zinc-500">
-					创建令牌时选择模板「编辑 Cloudflare Workers」，区域资源选你的域名即可。Token 只加密保存在这台电脑，只发给 api.cloudflare.com。
-				</span>
-			</label>
+			<CloudflareDomainFields
+				zone={zone}
+				onZone={setZone}
+				sub={sub}
+				onSub={setSub}
+				token={token}
+				onToken={setToken}
+				tokenPlaceholder={st?.hasToken ? "已加密保存在本机，留空则沿用" : "在 Cloudflare 控制台 → 我的个人资料 → API 令牌 创建"}
+				tokenHint={
+					<span className="block text-xs leading-relaxed text-zinc-500">
+						创建令牌时选择模板「编辑 Cloudflare Workers」，区域资源选你的域名即可。Token 只加密保存在这台电脑，只发给 api.cloudflare.com。
+					</span>
+				}
+			/>
 			<div className="flex items-center gap-2">
 				<Button variant="primary" disabled={busy || !zone || !sub || (!token && !st?.hasToken)} onClick={deploy}>
 					{busy && <Loader2 size={14} className="animate-spin" />} {st?.config ? "重新部署 / 更新" : "一键部署"}
 				</Button>
 				{err && <span className="text-sm text-red-600">{err}</span>}
 			</div>
-			{steps.length > 0 && (
-				<ul className="space-y-1 rounded-xl border border-zinc-200 p-3 text-sm dark:border-zinc-800">
-					{steps.map((x) => (
-						<li key={x.step} className="flex items-start gap-2">
-							{x.state === "running" ? <Loader2 size={15} className="mt-0.5 animate-spin text-accent" /> : x.state === "ok" ? <CheckCircle2 size={15} className="mt-0.5 text-emerald-500" /> : <XCircle size={15} className="mt-0.5 text-red-500" />}
-							<span>
-								{x.step}
-								{x.detail && <span className="ml-1.5 break-all text-xs text-zinc-500">{x.detail}</span>}
-							</span>
-						</li>
-					))}
-				</ul>
-			)}
+			{steps.length > 0 && <CloudflareStepsList steps={steps} />}
 			<div className="rounded-xl bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-500 dark:bg-zinc-800/50">
 				<div className="mb-1 font-medium text-zinc-600 dark:text-zinc-300">Cloudflare 免费套餐额度（个人使用远远够用）</div>
 				Workers：每天 10 万次请求、每次 10ms CPU；KV：每天 10 万次读取、1000 次写入、1 GB 存储；静态资源（PWA 外壳）请求免费且不限量；自定义域名与 HTTPS 证书免费。平时每次打开只读 1 次 KV，地址变化时才写 1 次。
@@ -479,23 +503,15 @@ function NamedTunnelSection({ defaultZone, hasToken }: { defaultZone: string; ha
 				</div>
 			) : (
 				<>
-					<div className="grid gap-3 sm:grid-cols-2">
-						<label className="space-y-1">
-							<span className="text-xs font-medium text-zinc-500">你的域名（已托管在 Cloudflare）</span>
-							<Input placeholder="example.com" value={zone} onChange={(e) => setZone(e.target.value)} />
-						</label>
-						<label className="space-y-1">
-							<span className="text-xs font-medium text-zinc-500">子域名</span>
-							<div className="flex items-center gap-1.5">
-								<Input value={sub} onChange={(e) => setSub(e.target.value)} />
-								<span className="shrink-0 text-xs text-zinc-400">.{zone || "example.com"}</span>
-							</div>
-						</label>
-					</div>
-					<label className="block space-y-1">
-						<span className="text-xs font-medium text-zinc-500">Cloudflare API Token</span>
-						<Input type="password" autoComplete="off" placeholder={tokenKnown ? "已加密保存在本机（与远程入口共用），留空则沿用" : "在 Cloudflare 控制台 → 我的个人资料 → API 令牌 创建"} value={token} onChange={(e) => setToken(e.target.value)} />
-					</label>
+					<CloudflareDomainFields
+						zone={zone}
+						onZone={setZone}
+						sub={sub}
+						onSub={setSub}
+						token={token}
+						onToken={setToken}
+						tokenPlaceholder={tokenKnown ? "已加密保存在本机（与远程入口共用），留空则沿用" : "在 Cloudflare 控制台 → 我的个人资料 → API 令牌 创建"}
+					/>
 					<div className="rounded-xl bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-600 dark:bg-zinc-800/50 dark:text-zinc-300">
 						<div className="mb-1 font-medium">Token 需要这些权限（可以在已有 Token 上「编辑」添加，Token 字符串不变）：</div>
 						<ul className="space-y-0.5">
@@ -517,19 +533,7 @@ function NamedTunnelSection({ defaultZone, hasToken }: { defaultZone: string; ha
 				</>
 			)}
 			{err && <div className="text-sm text-red-600">{err}</div>}
-			{steps.length > 0 && !info?.config && (
-				<ul className="space-y-1 rounded-xl border border-zinc-200 p-3 text-sm dark:border-zinc-800">
-					{steps.map((x) => (
-						<li key={x.step} className="flex items-start gap-2">
-							{x.state === "running" ? <Loader2 size={15} className="mt-0.5 animate-spin text-accent" /> : x.state === "ok" ? <CheckCircle2 size={15} className="mt-0.5 text-emerald-500" /> : <XCircle size={15} className="mt-0.5 text-red-500" />}
-							<span>
-								{x.step}
-								{x.detail && <span className="ml-1.5 break-all text-xs text-zinc-500">{x.detail}</span>}
-							</span>
-						</li>
-					))}
-				</ul>
-			)}
+			{steps.length > 0 && !info?.config && <CloudflareStepsList steps={steps} />}
 		</section>
 	);
 }

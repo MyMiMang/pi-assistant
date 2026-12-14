@@ -1,27 +1,7 @@
 /**
- * 思考强度七档滑块 + AI DIY 动效的**生产贯通**验证（真实 server + 真实构建 + Chromium；AI 用假 API 响应注入）。
- *
- * 两条贯通路径：
- *  A) 端到端滑块：七档 / 子集 / 默认 off / 跟随 / snap 提交 / pointerup 才写 / pointercancel·blur·Esc 不写 /
- *     点同一档不关弹层也不多发请求 / 键盘逐档 / 390 宽四主题不溢出。
- *  B) DIY 动效 → 滑块：AI 生成带 motion 的主题 → 预览里真实 CSS 生效 → 保存刷新后
- *     `--mo-style=steps` 真的走 data 属性分支（手柄 transition none、预览动效 steps(3,end)、时长 × --mo-scale）；
- *     reduce 下组件不播预览（无 pa-think-pulse）；**主题实时切换 steps↔smooth 不需要重挂组件、焦点保持**；
- *     preview 取消完整还原。
- *
- * 另含 C）默认思考强度保存的「最后一次为准」：迟到的失败(A) 不覆盖用户后一次选择(B)、
- *     最新一次失败回落到服务端真值、关设置（卸载）后在飞响应不落地。
- *
- * 全是真实 server（临时 PIA_DATA_DIR + PIA_MOCK + PIA_OFFLINE，不碰钥匙串 / 真实 Key / 真实库 / 付费模型）+
- * 真实 React 构建 + 真实 CSS 引擎；AI 草稿用 `page.route` 注入合法 manifest（服务端 motion 校验另有单测）。
- *
+ * 思考强度滑块 + AI DIY 动效生产贯通验证（真实临时 server + 真实构建 + Chromium）。
  * 运行前先构建：npm run build -w @pi-assistant/web
- * 运行：node e2e/thinking-slider-ui.mjs
- *   ONLY='^A[12] '    只跑名字匹配的步骤（探路 / 冒烟用，避免第一步挂掉还要把整串跑完）
- *   FAILFAST=1        第一个失败立即退出（配合 ONLY 用）
- *   DEBUG_SLIDER=1    打印页面请求 / 点击目标 / 模态状态（定位夹具问题时用）
- * 临时目录：每次 mkdtemp（data / workspace / HOME / TMPDIR 都在里面），finally 只删本次目录；
- * server 用独立进程组启动，收尾按组 SIGTERM→SIGKILL，异常/超时不留孤儿。
+ * 运行：node e2e/thinking-slider-ui.mjs（支持 ONLY / FAILFAST / DEBUG_SLIDER）
  */
 import { spawn } from "node:child_process";
 import { createServer as createNetServer } from "node:net";
@@ -40,7 +20,7 @@ const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/M
 // DATA / WORKSPACE / HOME / TMPDIR 全在里面，绝不碰用户真实数据目录、HOME 或别人的临时目录
 const RUN_DIR = mkdtempSync(join(tmpdir(), "pia-e2e-thinking-slider-"));
 const DATA = join(RUN_DIR, "data");
-const WORKSPACE = join(RUN_DIR, "workspace");
+const WORKSPACE = join(DATA, "workspace");
 const FAKE_HOME = join(RUN_DIR, "home");
 mkdirSync(DATA, { recursive: true });
 mkdirSync(FAKE_HOME, { recursive: true });
@@ -77,9 +57,7 @@ const step = async (name, fn) => {
 const waitFor = async (fn, ms = 30_000) => {
 	const end = Date.now() + ms;
 	while (Date.now() < end) {
-		try {
-			if (await fn()) return;
-		} catch {}
+		try { if (await fn()) return; } catch {}
 		await new Promise((r) => setTimeout(r, 120));
 	}
 	throw new Error("timeout");
@@ -131,7 +109,7 @@ const MANIFEST_AI_V2 = manifestFor("e2e-ai-motion", "E2E AI 动效", { style: "s
 
 let browser;
 try {
-	await waitFor(async () => (await fetch(`${BASE}/api/system`)).ok);
+	await waitFor(async () => (await fetch(`${BASE}/api/system`)).ok, 60_000);
 	await j("/api/settings", "PUT", { onboarded: true });
 	const agent = await j("/api/agents", "POST", { name: "滑块测试" });
 	// 真实 Pi 目录：glm-5.2 七档全有；my-private-model 只到 high；plain-noreason 非推理（只有 off）
@@ -251,12 +229,15 @@ try {
 			heads: el.querySelectorAll(".pa-think-head").length,
 			cur: el.querySelector(".pa-think-cur")?.textContent ?? "",
 			model: el.querySelector(".pa-think-model")?.textContent ?? "",
+			modelName: el.querySelector(".pa-think-model .truncate")?.textContent ?? el.querySelector(".pa-think-model")?.textContent ?? "",
 			rows: el.children.length,
 			first: el.firstElementChild?.className ?? "",
 		}));
 		if (head.heads !== 1) throw new Error(`紧凑层应有且只有一个滑块头部：${JSON.stringify(head)}`);
-		if (head.cur !== LABEL[LEVELS[wantNow]]) throw new Error(`头部应显示当前档中文「${LABEL[LEVELS[wantNow]]}」：${JSON.stringify(head)}`);
-		if (head.model !== MAIN) throw new Error(`头部应显示实际选中的模型名「${MAIN}」（不是写死的示例名）：${JSON.stringify(head)}`);
+		const wantCur = LABEL[LEVELS[wantNow]];
+		if (head.cur !== wantCur && head.cur !== `跟随·${wantCur}`) throw new Error(`头部应显示当前档中文「${wantCur}」（或跟随默认）：${JSON.stringify(head)}`);
+		if (head.modelName !== MAIN || !head.model.includes(MAIN)) throw new Error(`头部应显示实际选中的模型名「${MAIN}」（不是写死的示例名）：${JSON.stringify(head)}`);
+		if (!head.model.includes("切换/搜索")) throw new Error(`紧凑层模型入口应提示「切换/搜索」：${JSON.stringify(head)}`);
 		if (!head.first.includes("pa-think")) throw new Error(`头部应是滑块的第一行：${JSON.stringify(head)}`);
 		// 旧实现在滑块外还有一行「思考强度」小标题（与头部重复）；这里检查没有这段重复文字
 		const dupTitle = await root.evaluate((el) => [...el.children].filter((c) => c.textContent.trim() === "思考强度").length);
@@ -404,35 +385,42 @@ try {
 	});
 
 	await step("A6 子集：切到只支持 low..max 的模型 → 刻度只剩支持的档（不凭空补，也不吞）", async () => {
+		const want = catalog.find((m) => m.provider === prov.id && m.id === SUBSET).thinking;
 		await j(`/api/agents/${agent.id}`, "PATCH", { model: { provider: prov.id, id: SUBSET } });
 		await page.reload();
 		await page.getByTestId("model-picker").waitFor();
-		const root = await openComposerMenu();
-		// 刷新后目录重新加载：等刻度出现（空 = 还在加载，不是这个模型没有档位）
-		await waitFor(async () => (await stepsOf(root).count()) > 0);
+		let root = await openComposerMenu();
+		// 上一步 A4 显式设了 off（SUBSET 不支持），中转模型先按严格契约给出「原档位不可用」和仅支持的选项按钮；
+		// 选定合法档位（如 medium）后进入滑块，刻度只剩目录支持的档位。
+		await waitFor(async () => (await root.locator('[data-testid^="thinking-"]').count()) > 0 && ((await stepsOf(root).count()) > 0 || (await root.locator('[data-testid="thinking-medium"]').count()) > 0));
+		if ((await stepsOf(root).count()) === 0) {
+			if (await root.locator('[data-testid="thinking-off"]').count()) throw new Error("原档位不可用列表不应包含 SUBSET 不支持的 off");
+			await root.locator('[data-testid="thinking-medium"]').click();
+			await page.getByTestId(COMPACT).waitFor({ state: "detached" });
+			root = await openComposerMenu();
+			await waitFor(async () => (await stepsOf(root).count()) > 0);
+		}
 		const ids = await stepsOf(root).evaluateAll((els) => els.map((e) => e.getAttribute("data-testid").replace("thinking-", "")));
-		const want = catalog.find((m) => m.provider === prov.id && m.id === SUBSET).thinking;
 		if (JSON.stringify(ids) !== JSON.stringify(want)) throw new Error(`子集应等于目录：${JSON.stringify({ ids, want })}`);
 		if (ids.includes("off") || ids.includes("minimal")) throw new Error(`该模型不支持 off/minimal，不该补：${JSON.stringify(ids)}`);
 	});
 
-	const setModel = async (id) => {
-		await j(`/api/agents/${agent.id}`, "PATCH", { model: { provider: prov.id, id } });
+	const setModel = async (id, provider = prov.id) => {
+		await j(`/api/agents/${agent.id}`, "PATCH", { model: { provider, id } });
 		await page.reload();
 		await page.getByTestId("model-picker").waitFor();
 	};
 
-	await step("A7 非推理模型（只有 off）：紧凑层不画滑块、如实说明只有一档；目录层不重复强度块", async () => {
+	await step("A7 非推理模型（自定义中转 reasoning=false）：紧凑层不画滑块、如实给出状态说明；目录层不重复强度块", async () => {
 		await setModel("plain-noreason");
 		// 紧凑层仍打开（要能看 Fast / 换模型），只是不画滑块
 		await page.getByTestId("model-picker").click();
 		await page.getByTestId(COMPACT).waitFor();
-		// 目录加载中只显示加载态；等空态落地（Pi 对非推理模型只给一档 off → fixed，不是 unsupported）
-		await waitFor(async () => (await page.getByTestId("thinking-fixed").count()) === 1 || (await page.getByTestId("thinking-unsupported").count()) === 1);
+		// 目录加载中只显示加载态；等真实非滑块说明落地（自定义中转 reasoning=false 走服务默认 / 原档位不可用，内置非推理走 fixed / unsupported）
+		await waitFor(async () => (await page.locator('[data-testid="model-picker-compact"] .pa-think-empty').count()) === 1 && (await page.getByTestId("thinking-loading").count()) === 0);
 		if (await page.locator('[data-testid="model-picker-compact"] .pa-think-handle').count()) throw new Error("单档 / 非推理不应画滑块");
-		if (await page.getByTestId("thinking-fixed").count()) {
-			if (!/只有一档/.test(await page.getByTestId("thinking-fixed").innerText())) throw new Error("应如实说明这个模型只有一档");
-		} else if (!(await page.getByTestId("thinking-unsupported").count())) throw new Error("应如实说明这个模型不支持调整思考强度");
+		const emptyText = await page.locator('[data-testid="model-picker-compact"] .pa-think-empty').innerText();
+		if (!/(只有一档|不支持调整思考强度|不在当前模型的可选档位中|由服务决定)/.test(emptyText)) throw new Error(`非推理模型说明文案异常：${emptyText}`);
 		// 目录层只选模型：同一套强度 / Fast 不再重复
 		await page.getByTestId(COMPACT).getByTestId("thinking-model").click();
 		await page.getByTestId("model-menu").waitFor();
@@ -442,16 +430,25 @@ try {
 		await page.getByTestId(COMPACT).waitFor();
 	});
 
-	await step("A8 跟随语义只出现在子代理（助理级）：主会话没有「跟随」reset 项", async () => {
+	await step("A8 跟随语义：中转模型可回到跟随默认，非中转内置模型主会话没有「跟随」reset 项", async () => {
 		await setModel(MAIN);
-		const root = await openComposerMenu();
-		if (await root.locator('[data-testid="thinking-follow"]').count()) throw new Error("主会话不该有「跟随」条");
+		const relayRoot = await openComposerMenu();
+		if (!(await relayRoot.locator('[data-testid="thinking-follow"]').count())) throw new Error("自定义中转模型应保留「跟随默认」reset 入口");
 		await page.keyboard.press("Escape");
+		// 切回内置 Mock（非 scoped 模型）：主会话没有跟随语义，不摆 reset
+		const mockEntry = catalog.find((m) => m.provider === "mock");
+		if (mockEntry) {
+			await setModel(mockEntry.id, "mock");
+			const mockRoot = await openComposerMenu();
+			if (await mockRoot.locator('[data-testid="thinking-follow"]').count()) throw new Error("主会话非中转模型不该有「跟随」条");
+			await page.keyboard.press("Escape");
+			await setModel(MAIN);
+		}
 	});
 
-	await step("A9 390 宽 × 四主题（noir/glass/warm/pixel）：弹层不横向溢出；pixel 走 steps 分支", async () => {
+	await step("A9 390 宽 × 内置与自定义主题（default / smooth / steps）：弹层不横向溢出；steps 主题走 steps 分支", async () => {
 		await page.setViewportSize({ width: 390, height: 780 });
-		for (const skin of ["noir", "glass", "warm", "pixel"]) {
+		for (const skin of ["default", `custom-${SMOOTH_ID}`, `custom-${STEPS_ID}`]) {
 			await page.goto(`${BASE}/?agent=${agent.id}&settings=appearance`);
 			await page.getByTestId("settings-dialog").waitFor();
 			await page.locator(`[data-theme-id="${skin}"]`).click();
@@ -463,8 +460,8 @@ try {
 			if (overflow > 2) throw new Error(`${skin} 390 溢出 ${overflow}px`);
 			const root = popover();
 			const mo = await moStyleOf(root);
-			if (skin === "pixel") {
-				if (mo !== "steps") throw new Error(`pixel 应走 steps 分支：${mo}`);
+			if (skin === `custom-${STEPS_ID}`) {
+				if (mo !== "steps") throw new Error(`steps 主题应走 steps 分支：${mo}`);
 			} else if (mo === "steps") throw new Error(`${skin} 不该有 steps 分支：${mo}`);
 			await page.keyboard.press("Escape");
 		}
@@ -521,15 +518,15 @@ try {
 
 	await step("B3 主题实时切换 steps↔smooth：不重挂组件、焦点保持、computed 真的变（A 修复的核心）", async () => {
 		if (await page.getByTestId(COMPACT).count()) await page.keyboard.press("Escape");
-		// 真实打开主题设计面板（AI 草稿假响应：第一版 steps）
+		// 真实打开主题工作台 → AI 生成页签（假响应：第一版 steps，续改切 smooth，再续改切回 steps）
 		await page.goto(`${BASE}/?agent=${agent.id}&settings=appearance`);
 		await page.getByTestId("settings-dialog").waitFor();
 		await page.locator(`[data-theme-id="custom-${STEPS_ID}"]`).click();
 		await page.getByTestId("open-theme-designer").click();
+		await page.getByTestId("theme-studio-tab-ai").click();
 		await page.getByTestId("theme-prompt").fill("离散一点");
 		await page.getByTestId("theme-generate").click();
-		await page.getByTestId("theme-apply").waitFor();
-		if ((await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--mo-style").trim())) !== "steps") throw new Error("预览应是 steps");
+		await waitFor(async () => (await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--mo-style").trim())) === "steps");
 		// 弹层用真实 chip 的自身 click 打开（不经鼠标命中：设计面板是模态，挡住了芯片）；之后不再有任何 mousedown
 		await page.evaluate(() => document.querySelector('[data-testid="model-picker"]').click());
 		const root = popover();
@@ -539,15 +536,8 @@ try {
 		await root.locator(".pa-think-handle").focus();
 		const before = await handleStyle(root);
 		if (before.transitionDuration !== "0s") throw new Error(`steps 下应无过渡：${JSON.stringify(before)}`);
-		// 真实 onChange（主题设计面板的「动效微调」下拉）→ revisePreview：同一 custom id 只改 <style> 文本
-		await page.getByTestId("theme-motion").evaluate((el) => (el.open = true));
-		const changed = await page.evaluate(() => {
-			const sel = document.querySelector('[data-testid="theme-motion-style"]');
-			sel.value = "smooth";
-			sel.dispatchEvent(new Event("change", { bubbles: true }));
-			return sel.value;
-		});
-		if (changed !== "smooth") throw new Error("下拉没切到 smooth");
+		// 触发真实 AI 续改（按钮 DOM click，不产生 mousedown 关弹层 / 抢焦点）：同一 custom id 只改 <style id="pa-theme-preview"> 文本
+		await page.evaluate(() => document.querySelector('[data-testid="theme-generate"]').click());
 		await waitFor(async () => (await moStyleOf(popover())) === "smooth");
 		const after = popover();
 		if ((await after.evaluate((el) => el.dataset.e2eMark)) !== "same-node" || marked !== "same-node") throw new Error("切主题后滑块被重挂了（DOM 标记丢失）");
@@ -556,12 +546,8 @@ try {
 		if (!String(focused).includes("pa-think-handle")) throw new Error(`切主题不应丢焦点：${focused}`);
 		const hs = await handleStyle(after);
 		if (hs.transitionDuration === "0s") throw new Error(`smooth 下应恢复过渡：${JSON.stringify(hs)}`);
-		// 再切回 steps：仍然同节点
-		await page.evaluate(() => {
-			const sel = document.querySelector('[data-testid="theme-motion-style"]');
-			sel.value = "steps";
-			sel.dispatchEvent(new Event("change", { bubbles: true }));
-		});
+		// 再续改切回 steps：仍然同节点、焦点保持
+		await page.evaluate(() => document.querySelector('[data-testid="theme-generate"]').click());
 		await waitFor(async () => (await moStyleOf(popover())) === "steps");
 		const back = popover();
 		if ((await back.evaluate((el) => el.dataset.e2eMark)) !== "same-node") throw new Error("切回 steps 重挂了");

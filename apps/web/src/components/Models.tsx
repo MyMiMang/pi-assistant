@@ -3,7 +3,7 @@
  * 全部数据来自服务端的 Pi provider 目录，Pi 新增 provider/登录方式时这里自动支持。
  */
 import { CodexAccountsSection } from "./CodexAccountsSection";
-import { ModelOptions, modelLabel } from "./ModelOptions";
+import { modelLabel } from "./ModelOptions";
 import { PROVIDER_ICONS } from "./provider-icons";
 import { Brain, CheckCircle2, ChevronDown, Copy, ExternalLink, KeyRound, Loader2, LogOut, Pencil, Plus, Search, Sparkles, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
@@ -459,7 +459,7 @@ export function DefaultModelPicker({ providerId, onSaved, compact }: { providerI
 	const cur = system?.defaultModel ?? null;
 	const models = (d?.models ?? []).filter((m) => !providerId || m.provider === providerId);
 	const entry = models.find((m) => m.provider === cur?.provider && m.id === cur?.id);
-	const levels = entry?.thinking ?? [];
+	const levels = (entry?.thinking ?? []).filter((l) => l !== "persistent");
 	const scoped = !!entry?.effectiveCapability;
 	const curThinking = thinking && levels.includes(thinking) ? thinking : scoped ? undefined : levels[0];
 	const strength = curThinking && (scoped || levels.length > 1) ? THINKING_LABEL[curThinking] ?? curThinking : scoped ? "服务默认" : "";

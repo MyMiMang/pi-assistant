@@ -5,7 +5,7 @@ import { subscribeNativeTools, type NativeToolEvent } from "./cli-models/session
 // 仅在事件回调里调用这两个函数；index 转出本模块时不会读取尚未初始化的绑定。
 import { messageText } from "./session-fork.ts";
 import { modelErrorMessage } from "./models-registry.ts";
-import { isAbortedMessage } from "./run-result.ts";
+import { assistantOutput, isAbortedMessage } from "./run-result.ts";
 export type { NativeToolEvent } from "./cli-models/session-context.ts";
 
 const normalizedUsage = (u: Usage) => ({ input: u.input ?? 0, output: u.output ?? 0, cacheRead: u.cacheRead ?? 0, cacheWrite: u.cacheWrite ?? 0, reasoning: u.reasoning ?? 0, cost: u.cost?.total ?? 0 });
@@ -18,6 +18,7 @@ export type AgentEvent =
 	| { type: "thinking_delta"; delta: string }
 	| {
 			type: "assistant_end";
+			thinking?: string;
 			text: string;
 			error?: string;
 			aborted?: boolean;
@@ -65,7 +66,7 @@ function entryIdOfMessage(session: AgentSession, message: unknown): string | nul
 }
 
 export function subscribeSession(session: AgentSession, listener: (e: AgentEvent) => void): () => void {
-	let active = true;
+	let active = true, delivered = false, streamed = "";
 	const fn = (event: AgentEvent) => { if (active) listener(event); };
 	const unsubscribePi = session.subscribe((e: AgentSessionEvent) => {
 		const ev = e as { type: string; [k: string]: any };
@@ -79,15 +80,19 @@ export function subscribeSession(session: AgentSession, listener: (e: AgentEvent
 				break;
 			}
 			case "message_start":
-				if (ev.message?.role === "assistant") fn({ type: "assistant_start" });
+				if (ev.message?.role === "assistant") { streamed = ""; fn({ type: "assistant_start" }); }
 				else if (ev.message?.role === "user") fn({ type: "user_start", text: messageText(ev.message) });
 				break;
 			case "message_update":
 				if (ev.assistantMessageEvent?.type === "text_delta") fn({ type: "text_delta", delta: ev.assistantMessageEvent.delta });
-				else if (ev.assistantMessageEvent?.type === "thinking_delta") fn({ type: "thinking_delta", delta: ev.assistantMessageEvent.delta });
+				else if (ev.assistantMessageEvent?.type === "thinking_delta") {
+					streamed += ev.assistantMessageEvent.delta;
+					fn({ type: "thinking_delta", delta: ev.assistantMessageEvent.delta });
+				}
 				break;
 			case "message_end": {
 				const persisted = ev.message as { role?: string; toolCallId?: string } | undefined;
+				if (persisted?.role === "toolResult") delivered = true;
 				if (persisted?.role === "user" || persisted?.role === "assistant" || persisted?.role === "toolResult") {
 					const role = persisted.role;
 					const message = persisted;
@@ -101,12 +106,17 @@ export function subscribeSession(session: AgentSession, listener: (e: AgentEvent
 				if (ev.message?.role === "assistant") {
 					const m = ev.message;
 					const aborted = isAbortedMessage(m);
+					const output = assistantOutput(m, streamed);
+					streamed = "";
+					const error = m.stopReason === "error" || m.errorMessage ? modelErrorMessage(m.errorMessage) : delivered ? undefined : output.error;
+					if (!error && !aborted && output.delivered) delivered = true;
 					fn({
 						type: "assistant_end",
-						text: messageText(m),
-						error: aborted ? undefined : m.stopReason === "error" || m.errorMessage ? modelErrorMessage(m.errorMessage) : undefined,
+						text: output.text,
+						...(output.thinking && { thinking: output.thinking }),
+						error: aborted ? undefined : error,
 						aborted,
-						hasToolCalls: Array.isArray(m.content) && m.content.some((b: { type?: string }) => b.type === "toolCall"),
+						hasToolCalls: output.hasToolCalls,
 						provider: m.provider,
 						model: m.model,
 						usage: m.usage ? normalizedUsage(m.usage) : undefined,
@@ -115,16 +125,18 @@ export function subscribeSession(session: AgentSession, listener: (e: AgentEvent
 				break;
 			}
 			case "tool_execution_start":
+				delivered = true;
 				fn({ type: "tool_start", id: ev.toolCallId, name: ev.toolName, args: ev.args ?? {} });
 				break;
 			case "tool_execution_update": fn({ type: "tool_update", id: ev.toolCallId, name: ev.toolName }); break;
 			case "tool_execution_end": {
+				delivered = true;
 				const r = ev.result as { content?: { type: string; text?: string }[] } | undefined;
 				const resultText = Array.isArray(r?.content) ? r!.content.map((c) => (c.type === "text" ? (c.text ?? "") : `[${c.type}]`)).join("\n") : String(r ?? "");
 				fn({ type: "tool_end", id: ev.toolCallId, name: ev.toolName, isError: !!ev.isError, resultText });
 				break;
 			}
-			case "agent_settled": fn({ type: "settled", aborted: !!ev.aborted }); break;
+			case "agent_settled": delivered = false; streamed = ""; fn({ type: "settled", aborted: !!ev.aborted }); break;
 			case "auto_retry_start": fn({ type: "retry_start", attempt: ev.attempt, max: ev.maxAttempts }); break;
 			case "auto_retry_end": fn({ type: "retry_end", success: !!ev.success, attempt: ev.attempt, finalError: ev.finalError }); break;
 			case "compaction_start": fn({ type: "compaction_start", reason: ev.reason }); break;
@@ -133,7 +145,7 @@ export function subscribeSession(session: AgentSession, listener: (e: AgentEvent
 				break;
 		}
 	});
-	const unsubscribeNative = subscribeNativeTools(session.sessionId, fn);
+	const unsubscribeNative = subscribeNativeTools(session.sessionId, e => { if (e.type === "native_tool") delivered = true; fn(e); });
 	return () => {
 		active = false;
 		try { unsubscribePi(); } finally { unsubscribeNative(); }

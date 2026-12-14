@@ -1,16 +1,14 @@
-/**
- * Pi 的思考档位（`ModelThinkingLevel`）与「一组模型可用档位」的合并规则。
- *
- * 为什么放在 shared：界面（apps/web）和服务端（packages/server）都要用它，避免两边各写一份、
- * 出现「主会话有 xhigh、子代理下拉没有」这种不一致。Pi SDK 是唯一事实来源，这里只做映射与合并，
- * **不凭空发明档位**（xhigh / max 只保留 SDK 对某个模型明确给出的那些）。
- */
-
-/** 与 Pi SDK 一致的档位顺序（off → max）；界面显示顺序也用它。 */
-export const THINKING_LEVEL_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** Pi 只接收标准档；原生命令行可在模型目录里另行声明扩展档。 */
+export const PI_THINKING_LEVEL_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type PiThinkingLevel = (typeof PI_THINKING_LEVEL_ORDER)[number];
+export const EXTENDED_THINKING_LEVELS = ["ultra", "persistent"] as const;
+export const THINKING_LEVEL_ORDER = [...PI_THINKING_LEVEL_ORDER, ...EXTENDED_THINKING_LEVELS] as const;
 export type ThinkingLevel = (typeof THINKING_LEVEL_ORDER)[number];
 
-export const isThinkingLevel = (v: unknown): v is ThinkingLevel => typeof v === "string" && (THINKING_LEVEL_ORDER as readonly string[]).includes(v);
+export const isPiThinkingLevel = (v: unknown): v is PiThinkingLevel => typeof v === "string" && (PI_THINKING_LEVEL_ORDER as readonly string[]).includes(v);
+export const isExtendedThinkingLevel = (v: unknown): v is (typeof EXTENDED_THINKING_LEVELS)[number] => typeof v === "string" && (EXTENDED_THINKING_LEVELS as readonly string[]).includes(v);
+export const isThinkingLevel = (v: unknown): v is ThinkingLevel => isPiThinkingLevel(v) || isExtendedThinkingLevel(v);
+export const toPiThinkingLevel = (level: string): PiThinkingLevel => isPiThinkingLevel(level) ? level : isExtendedThinkingLevel(level) ? "max" : "off";
 
 /**
  * 一组模型支持档位的**并集**，按 Pi 档位顺序去重。

@@ -214,7 +214,7 @@ test("真实无头 Chromium：B1–B3 响应式空间、正常流滚动锚点、
 	if (!executablePath) return void t.skip("未检测到本地 Chrome 可执行文件");
 
 	const { jsCode, cssCode } = await buildFrontendTestBundle(HARNESS, [
-		"App.tsx", "components/Chat.tsx", "components/RoomChat.tsx", "components/RemotePeerBanner.tsx",
+		"App.tsx", "components/Chat.tsx", "components/RoomChat.tsx", "components/RoomComposer.tsx", "components/RoomModals.tsx", "components/RemotePeerBanner.tsx",
 		"components/Settings.tsx", "components/SettingsShell.tsx", "components/ModelServices.tsx",
 		"components/HostControl.tsx", "components/ContextRing.tsx", "components/CompactDialog.tsx",
 		"components/SidePanel.tsx", "components/Sidebar.tsx", "components/Attachments.tsx",
@@ -361,6 +361,37 @@ test("真实无头 Chromium：B1–B3 响应式空间、正常流滚动锚点、
 		assert.ok(b1_1220.chat.right <= b1_1220.ws.left + 1);
 		await page.evaluate(() => (window as any).__api.closeWs());
 		await page.waitForFunction(() => !document.querySelector(".pa-app.side-drawer"));
+
+		// ---------- B1b：离屏消息滚动 + 草稿输入 + 工作区放大/恢复并排不丢失聊天滚动位置 ----------
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.evaluate((msgs) => {
+			(window as any).__api.useStore.setState({
+				layout: { sideW: 264, sideCollapsed: false, previewW: 560 },
+				messages: { a1: msgs },
+				msgState: { a1: { conv: "c1", loaded: true, loading: false, hasMore: false, error: null, window: null } },
+			});
+			(window as any).__api.openWs();
+		}, chatMsgsC1);
+		await page.waitForSelector('[data-testid="right-workspace"][data-mode="docked"]');
+		await page.waitForSelector('[data-mid="m-26"]');
+		await page.locator(".pa-scroll").evaluate((el) => { el.scrollTop = 280; });
+		await page.waitForFunction(() => document.querySelector(".pa-scroll")?.scrollTop === 280);
+		await page.locator(".pa-composer textarea").fill("聊天草稿保持不变");
+		const chatWBefore = await page.evaluate(() => (window as any).__api.rect("main.pa-chat")?.width ?? 0);
+		await page.click('[data-testid="workspace-expand"]');
+		await page.waitForSelector('[data-testid="right-workspace"][data-mode="expanded"]');
+		const expandGeo = await page.evaluate(() => ({
+			chatW: (window as any).__api.rect("main.pa-chat")?.width ?? 0,
+			wsW: (window as any).__api.rect('[data-testid="right-workspace"]')?.width ?? 0,
+		}));
+		assert.ok(Math.abs(expandGeo.chatW - chatWBefore) <= 1, `放大工作区期间聊天区宽度应不变以防重排，before=${chatWBefore} after=${expandGeo.chatW}`);
+		assert.ok(expandGeo.wsW >= 1438, `放大工作区应占满视口宽度，实测 ${expandGeo.wsW}`);
+		await page.click('[data-testid="workspace-restore"]');
+		await page.waitForSelector('[data-testid="right-workspace"][data-mode="docked"]');
+		const topAfterRestore = await page.evaluate(() => document.querySelector(".pa-scroll")?.scrollTop ?? -1);
+		assert.ok(Math.abs(topAfterRestore - 280) <= 1, `放大并恢复并排后应保持 scrollTop=280，实测 ${topAfterRestore}`);
+		await page.locator(".pa-composer textarea").fill("");
+		await page.evaluate(() => (window as any).__api.closeWs());
 
 		await page.setViewportSize({ width: 820, height: 800 });
 		await page.evaluate(() => (window as any).__api.useStore.setState({ settings: "models" }));

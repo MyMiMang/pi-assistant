@@ -10,7 +10,7 @@ import { type PetState, STATE_LABEL, STATE_ROW } from "../pet/atlas";
 import { PetSprite } from "../pet/PetSprite";
 import { readZip } from "../pet/zip";
 import { useStore } from "../store";
-import { Badge, Button, cx, Help, Input, useConfirm } from "./ui";
+import { Badge, Button, cx, Help, Input, Select, useConfirm } from "./ui";
 
 interface Pet {
 	id: string;
@@ -118,20 +118,20 @@ export function PetSettings() {
 				</label>
 				{s.enabled && launcher && launcher !== "tray" && <p className="mt-2 text-xs text-mut2">现在不是从电脑版打开的，桌宠只在安装版的电脑程序里出现。可以先看 <a className="text-accent underline" href="/pet" target="_blank" rel="noreferrer">预览</a>。</p>}
 				<div className="mt-4 grid gap-4 sm:grid-cols-2">
-					<label className="text-sm">
+					<div className="text-sm">
 						<span className="mb-1 flex items-center gap-1 text-mut">
 							跟随
 							<Help>「自动」会跟着最需要你关注的助理：先是等你批准的，再是正在干活的，最后是最近聊过的。</Help>
 						</span>
-						<select className="pa-input h-9 w-full rounded-lg border border-line bg-card px-2" value={s.follow} onChange={(e) => save({ follow: e.target.value })} data-testid="pet-follow">
-							<option value="auto">自动</option>
-							{agents.map((a) => (
-								<option key={a.id} value={a.id}>
-									{a.name}
-								</option>
-							))}
-						</select>
-					</label>
+						<Select
+							className="w-full"
+							value={s.follow}
+							onChange={(v) => void save({ follow: v })}
+							testId="pet-follow"
+							ariaLabel="跟随"
+							options={[{ value: "auto", label: "自动" }, ...agents.map((a) => ({ value: a.id, label: a.name }))]}
+						/>
+					</div>
 					<label className="text-sm">
 						<span className="mb-1 block text-mut">大小 {Math.round(s.scale * 100)}%</span>
 						<input type="range" min={0.6} max={1.4} step={0.1} value={s.scale} onChange={(e) => save({ scale: Number(e.target.value) })} className="w-full" data-testid="pet-scale" />
@@ -206,21 +206,16 @@ export function PetSettings() {
 						{agents.map((a) => (
 							<div key={a.id} className="flex items-center gap-3 px-3 py-2 text-sm">
 								<span className="min-w-0 flex-1 truncate">{a.name}</span>
-								<select
-									className="h-8 rounded-lg border border-line bg-card px-2 text-sm"
+								<Select
+									className="h-8 max-w-[180px] text-sm"
 									value={petOf[a.id] ?? s.defaultPet}
-									onChange={async (e) => {
-										await api(`/api/agents/${a.id}/pet`, { method: "PUT", json: { pet: e.target.value } });
-										setPetOf({ ...petOf, [a.id]: e.target.value });
+									onChange={async (v) => {
+										await api(`/api/agents/${a.id}/pet`, { method: "PUT", json: { pet: v } });
+										setPetOf({ ...petOf, [a.id]: v });
 									}}
-									aria-label={`${a.name} 的宠物`}
-								>
-									{pets.map((p) => (
-										<option key={p.id} value={p.id}>
-											{p.name}
-										</option>
-									))}
-								</select>
+									ariaLabel={`${a.name} 的宠物`}
+									options={pets.map((p) => ({ value: p.id, label: p.name }))}
+								/>
 							</div>
 						))}
 					</div>

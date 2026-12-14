@@ -133,19 +133,21 @@ const CHROME = process.env.CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromi
 test("共用浏览器：两个助理连同一个浏览器，各自只看到自己打开的标签页；cookie 共用；isolated 不带 cookie", { skip: !CHROME && "没有 Chrome", timeout: 60_000 }, async () => {
 	// 和助理电脑一样：一个 Chromium 进程，每个助理一条自己的 CDP 连接
 	const port = 9400 + (P % 500);
-	const ud = mkdtempSync(join(tmpdir(), "pia-cdp-"));
-	const proc = spawn(CHROME!, ["--headless=new", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${ud}`, "about:blank"], { stdio: "ignore" });
-	let browser!: Awaited<ReturnType<typeof chromium.connectOverCDP>>, browser2!: typeof browser;
-	for (let i = 0; i < 50 && !browser; i++) browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(async () => (await new Promise((r) => setTimeout(r, 200)), undefined as never));
-	browser2 = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+	// 用 Playwright 的临时配置和隔离启动参数，避免裸启 Chrome 在 macOS 写测试 Cookie 时等待系统授权。
+	const host = await chromium.launchPersistentContext("", { executablePath: CHROME!, headless: true, args: ["--no-sandbox", "--remote-debugging-port=" + port] });
+	let browser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | undefined, browser2: typeof browser;
 	try {
+		const endpoint = "http://127.0.0.1:" + port;
+		browser = await chromium.connectOverCDP(endpoint);
+		browser2 = await chromium.connectOverCDP(endpoint);
+		const shared = browser;
 		const base = browser.contexts()[0];
 		const base2 = browser2.contexts()[0];
 		await base.addCookies([{ name: "sid", value: "login-ok", url: "https://example.test/" }]);
 		const { BrowserPages } = await import("../src/browser-pages.ts");
 		const mk = (ctx: typeof base) => {
 			const pi = fakePi();
-			const session = new BrowserPages(`test-${Math.random()}`, { context: async () => ({ ctx, runtimeId: "shared-test" }), isolated: () => browser.newContext(), paused: () => false });
+			const session = new BrowserPages(`test-${Math.random()}`, { context: async () => ({ ctx, runtimeId: "shared-test" }), isolated: () => shared.newContext(), paused: () => false });
 			browserExtension({ session, mode: () => "sandbox", workspace: tmpdir(), isPaused: () => false, request: async () => ({ approved: true }), handoff: async () => "", shared: true })(pi as never);
 			return pi;
 		};
@@ -165,9 +167,9 @@ test("共用浏览器：两个助理连同一个浏览器，各自只看到自�
 		assert.match(await a.call("browser_context", { mode: "shared" }), /切回/);
 		assert.match(await a.call("browser_tabs", {}), /甲的页面/);
 	} finally {
-		await browser.close().catch(() => {});
-		await browser2.close().catch(() => {});
-		proc.kill();
+		await browser?.close().catch(() => {});
+		await browser2?.close().catch(() => {});
+		await host.close();
 	}
 });
 

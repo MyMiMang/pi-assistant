@@ -4,7 +4,7 @@ import { previewRelayAddition } from "../pi-adapter/relay-add-preview.ts";
 import { effectiveApi, effectiveBaseUrl, guessFromUrl } from "../pi-adapter/relay-protocols.ts";
 import { registryAsrProviders } from "../voice/index.ts";
 import { Hono } from "hono";
-import { modelLimitText, THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
+import { modelLimitText, PI_THINKING_LEVEL_ORDER } from "@pi-assistant/shared";
 import { reasoningParameterError } from "../model-errors.ts";
 import { bus } from "../bus.ts";
 import { addClaudeCustomModel, claudeCustomModels, removeClaudeCustomModel } from "../claude-custom-models.ts";
@@ -14,6 +14,7 @@ import { saveDefaultModel } from "../agent-runtime/compaction-selection.ts";
 import { codexVault } from "../codex-accounts/vault.ts";
 import { answerLogin, cancelLogin, isCodexLogin, loginLog, startLogin } from "../login-flows.ts";
 import { customProviders, defaultModel, defaultModelSetting, defaultThinking, defaultThinkingSetting, isThinkingLevel, models, providerNames, providerReferences, clearProviderReferences, withProviderName } from "../models.ts";
+import { codexModelMeta } from "../pi-adapter/cli-models/codex.ts";
 import { fastCapability } from "../pi-adapter/fast-mode.ts";
 import { getModelPicks, recordModelPick } from "../model-picks.ts";
 import { buildRegistry, type RegistryImageProvider, type RegistryProviderHint } from "../model-registry.ts";
@@ -170,7 +171,10 @@ export function mountModelRoutes(app: Hono<Env>) {
 		return c.json(models.listModels(c.req.query("provider") || undefined).map((m) => {
 			const meta = custom.get(JSON.stringify([m.provider, m.id]));
 			const capability = meta?.effectiveCapability;
-			return { ...withProviderName(m, names), ...(meta ? { reasoning: meta.reasoning, thinkingLevelSource: capability ? capability.levelsSource : meta.thinkingLevelSource } : {}), ...(capability ? { effectiveCapability: capability, thinking: THINKING_LEVEL_ORDER.filter((level) => capability.reasoning === true && (typeof capability.levels?.[level] === "string" || (level === "off" && capability.levels?.off === null))) } : {}), fast: fastCapability(m.api, m.provider) };
+			const codex = m.provider === "codex" ? codexModelMeta(models, m.id) : undefined;
+			const fast = codex?.serviceTiers && !codex.serviceTiers.some(t => t === "fast" || t === "priority")
+				? { capability: "unsupported", reason: "该模型未声明支持高速档" } : fastCapability(m.api, m.provider);
+			return { ...withProviderName(m, names), ...(meta ? { reasoning: meta.reasoning, thinkingLevelSource: capability ? capability.levelsSource : meta.thinkingLevelSource } : {}), ...(capability ? { effectiveCapability: capability, thinking: PI_THINKING_LEVEL_ORDER.filter((level) => capability.reasoning === true && (typeof capability.levels?.[level] === "string" || (level === "off" && capability.levels?.off === null))) } : {}), fast, ...(codex?.upgrade && { upgrade: codex.upgrade }) };
 		}));
 	});
 	app.get("/api/models/registry", (c) => c.json(registryJson()));
@@ -277,6 +281,7 @@ export function mountModelRoutes(app: Hono<Env>) {
 	app.put("/api/models/default", async (c) => {
 		const b = await c.req.json<{ provider?: string; model?: string; thinking?: string }>();
 		if (b.thinking !== undefined) {
+			if (b.thinking === "persistent") return c.json({ error: "持续工作模式耗时久且消耗较多额度，不能设为全局默认档，请仅在具体助理上按需开启" }, 400);
 			if (!isThinkingLevel(b.thinking)) return c.json({ error: "思考强度不对" }, 400);
 			setSetting("defaultThinking", b.thinking);
 		}

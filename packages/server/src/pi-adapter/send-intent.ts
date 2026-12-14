@@ -1,3 +1,5 @@
+import { isExtendedThinkingLevel } from "@pi-assistant/shared";
+import type { PiModels } from "./models-registry.ts";
 import { randomUUID } from "node:crypto";
 import { channelCapabilities } from "./channel-capabilities.ts";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
@@ -28,6 +30,23 @@ function wireThinking(intent: ThinkingIntent, capability: SendCapability) {
 const sessions = new WeakMap<AgentSession, ReturnType<typeof attachSendIntent>>();
 export const sendIntentOf = (session: AgentSession) => sessions.get(session);
 
+// Pi 只保存标准档。没有主会话发送意图的帮手也要在同一帧边界按实际模型校验，换模型/重检不沿用旧能力。
+const extended = new WeakMap<AgentSession, { models: PiModels; id: string; level: string }>();
+export function setCodexEffort(session: AgentSession, models: PiModels, level?: string) {
+	const model = session.model;
+	if (model && channelCapabilities(model).passthroughExtendedEffort && isExtendedThinkingLevel(level)) {
+		extended.set(session, { models, id: model.id, level });
+	} else extended.delete(session);
+}
+export function codexFrameEffort(session: AgentSession, model: Model<Api>) {
+	const entry = extended.get(session);
+	if (!entry || model.id !== entry.id || !channelCapabilities(model).passthroughExtendedEffort) return;
+	const intent = sendIntentOf(session)?.thinking();
+	const wanted = intent && intent.kind !== "unset" ? intent.level : entry.level;
+	const level = entry.models.clampThinking(model.provider, model.id, wanted);
+	return isExtendedThinkingLevel(level) ? level : undefined;
+}
+
 export function attachSendIntent(session: AgentSession, lookup: (model: Model<Api>) => SendCapability | undefined, available: (model: Model<Api>) => boolean) {
 	const agent = session.agent;
 	const stream = agent.streamFunction;
@@ -55,13 +74,17 @@ export function attachSendIntent(session: AgentSession, lookup: (model: Model<Ap
 	let restore: (() => void) | undefined;
 	const reset = () => { restore?.(); restore = undefined; };
 	const setting = (model: Model<Api>) => {
-		const capability = lookup(model);
+		const capability = channelCapabilities(model).passthroughExtendedEffort ? undefined : lookup(model);
 		return { capability, effort: capability && wireThinking(thinking, capability) };
 	};
 	agent.streamFunction = (model, context, options) => {
+		const channel = channelCapabilities(model);
+		if (channel.passthroughExtendedEffort && thinking.kind !== "unset" && isExtendedThinkingLevel(thinking.level)) {
+			options = { ...options, codexEffort: thinking.level } as typeof options;
+		}
 		const { capability, effort } = setting(model);
 		// agy 以目录中的完整模型 ID 选档，不能使用 SDK 收敛后的 reasoning。
-		if (channelCapabilities(model).rawEffort) {
+		if (channel.rawEffort) {
 			const agyEffort = thinking.kind === "unset" ? undefined : thinking.level;
 			options = { ...options, agyEffort } as typeof options;
 		}
@@ -176,6 +199,7 @@ export function attachSendIntent(session: AgentSession, lookup: (model: Model<Ap
 		hasRetainedImages() {
 			return agent.state.messages.some((m) => { const key = nativeKey(m); return key !== undefined && owners.has(key); });
 		},
+		thinking: () => thinking,
 		setThinking(intent: ThinkingIntent) { thinking = intent; },
 		validate(model: Model<Api> | undefined) { if (model) setting(model); },
 		strict(model: Model<Api> | undefined) { return model ? setting(model).effort !== undefined : false; },

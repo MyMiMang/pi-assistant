@@ -58,6 +58,8 @@ function TargetApp() {
 	const L = resolveLayout(width, layout, dockShown);
 	const workspaceExpanded = useWorkspace((s) => s.expanded);
 	const workspaceCoversChat = dockShown && (!L.previewDocked || workspaceExpanded);
+	// 并排工作区放大为 fixed 全屏时保留原宽位，避免背后被覆盖的 .pa-chat 骤然变宽触发重排与滚动位置被裁切
+	const reserveExpandedWorkspace = dockShown && L.previewDocked && workspaceExpanded;
 	const settingsOpen = !!settings;
 	const drawerOpen = L.sideDrawer && drawer && !workspaceCoversChat;
 	const drawerInert = settingsOpen || workspaceCoversChat || (L.sideDrawer && !drawer);
@@ -217,7 +219,7 @@ function TargetApp() {
 	return (
 		<div
 			className={`pa-app ${L.sideDocked ? "side-docked" : "side-hidden"} ${L.sideDrawer ? "side-drawer" : ""}`}
-			style={{ ["--side-w" as string]: `${layout.sideW}px` }}
+			style={{ ["--side-w" as string]: `${layout.sideW}px`, ...(reserveExpandedWorkspace ? { paddingRight: `${L.previewW}px` } : undefined) }}
 		>
 			<div className="pa-bg-layer" aria-hidden="true">
 				<i className="pa-b1" />

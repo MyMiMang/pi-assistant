@@ -1,19 +1,6 @@
 /**
- * 思考强度离散滑块：纯逻辑 + 静态 DOM 夹具（node:test）。
+ * 思考强度离散滑块：纯逻辑 + 静态 DOM + 环境动效（node:test，不启浏览器、不碰真实数据）。
  * 运行：node --import tsx --test e2e/thinking-slider-frontend.test.mjs
- *
- * 覆盖用户要求的分支：七档 / 单模型子集 / 多模型并集（不取交集吞 xhigh·max）/ 默认 /
- * 跟随 / 降级（不静默假装保留）/ 提交与不重复提交（保存失败不留假值的组件侧保证）/
- * 主会话·群聊·子代理同一组件 / 键盘·触控边界 / 390 与主题·减少动态效果标记。
- *
- * 不启动服务、不连模型、不碰真实数据：DOM 部分是 React 服务端静态渲染（无浏览器、
- * 无 jsdom），验证结构与 aria；观感 / 真机 / 真持久化仍需在测试槽跑 e2e/ui 脚本。
- *
- * 另含两块「修完 A / C」的定向断言：
- * - A：主题实时切换时 `--mo-style` 的订阅回读（假 DOM + 假 MutationObserver，验证「不重挂组件」）；
- * - C：保存思考强度的「最后一次为准」代次守卫（迟到失败 / 切助理 / 新成功）；
- * - D：胶囊内环境动效（色流 / 光晕 / 粒子）：档位属性、真实键帧、七档递进、steps 与 reduce、
- *   只动 `.pa-think-*`、不写死颜色（读 `themes/thinking-slider-motion.css` 静态断言，不启浏览器）。
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -23,46 +10,47 @@ import * as React from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-// tsx 从 e2e 目录解析 tsconfig，JSX 走经典转换，需要 React 在作用域里（产品构建走 react-jsx，不受影响）
 globalThis.React = React;
-import { THINKING_LEVEL_ORDER, thinkingLevelsFor, thinkingLevelsUnion } from "@pi-assistant/shared";
-import {
-	THINKING_PREVIEW_MS,
-	THINKING_STAR_COUNT,
-	fitThinkingLevel,
-	orderedThinkingLevels,
-	shouldCommitThinking,
-	sliderIndexForKey,
-	sliderIndexFromX,
-	thinkingSliderView,
-	thinkingStars,
-} from "../apps/web/src/thinking-slider.ts";
+import { EXTENDED_THINKING_LEVELS, PI_THINKING_LEVEL_ORDER, THINKING_LEVEL_ORDER, thinkingLevelsFor, thinkingLevelsUnion } from "@pi-assistant/shared";
+import { THINKING_DESC, THINKING_LABEL, THINKING_PREVIEW_MS, THINKING_STAR_COUNT, fitThinkingLevel, orderedThinkingLevels, shouldCommitThinking, sliderIndexForKey, sliderIndexFromX, thinkingSliderView, thinkingStars } from "../apps/web/src/thinking-slider.ts";
 import { ThinkingSlider } from "../apps/web/src/components/ThinkingSlider.tsx";
 import { readMoStyle, watchMoStyle } from "../apps/web/src/themes/motion-signals.ts";
 import { LatestWrite } from "../apps/web/src/latest-write.ts";
 
+const PI_ALL = [...PI_THINKING_LEVEL_ORDER];
 const ALL = [...THINKING_LEVEL_ORDER];
 const html = (props) => renderToStaticMarkup(createElement(ThinkingSlider, { onPick: () => {}, ...props }));
 const count = (s, needle) => s.split(needle).length - 1;
 
-test("七档：顺序与 Pi SDK 一致，非法/重复输入被规范化且不发明档位", () => {
-	assert.deepEqual(ALL, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-	assert.deepEqual(orderedThinkingLevels(["max", "off", "bogus", "high", "off"]), ["off", "high", "max"]);
+test("九档（标准七档 + 原生扩展两档）：顺序与 shared 契约一致，非法/重复输入被规范化且不发明档位", () => {
+	assert.deepEqual(PI_ALL, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+	assert.deepEqual([...EXTENDED_THINKING_LEVELS], ["ultra", "persistent"]);
+	assert.deepEqual(ALL, ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+	assert.equal(THINKING_LABEL.ultra, "超深");
+	assert.equal(THINKING_LABEL.persistent, "持续工作");
+	assert.ok(THINKING_DESC.ultra && THINKING_DESC.persistent);
+	assert.deepEqual(orderedThinkingLevels(["persistent", "max", "off", "bogus", "ultra", "high", "off"]), ["off", "high", "max", "ultra", "persistent"]);
 	assert.deepEqual(orderedThinkingLevels(null), []);
 });
 
-test("七档：星点密度递增、off 完全静态；预览时长 320–700ms 且 off 不播", () => {
+test("九档：星点密度非递减、off 完全静态；预览时长 320–700ms 且 off 不播", () => {
 	assert.equal(THINKING_STAR_COUNT.off, 0);
 	const counts = ALL.map((l) => THINKING_STAR_COUNT[l]);
 	assert.deepEqual(counts, [...counts].sort((a, b) => a - b), "星点数应随档位非递减");
 	assert.equal(THINKING_STAR_COUNT.max, 16);
+	assert.equal(THINKING_STAR_COUNT.ultra, 20);
+	assert.equal(THINKING_STAR_COUNT.persistent, 24);
 	assert.equal(THINKING_PREVIEW_MS.off, 0);
-	for (const l of ALL.slice(1)) {
-		assert.ok(THINKING_PREVIEW_MS[l] >= 320 && THINKING_PREVIEW_MS[l] <= 700, `${l} 预览时长应在 320–700ms`);
-	}
+	assert.equal(THINKING_PREVIEW_MS.medium, 480);
+	assert.equal(THINKING_PREVIEW_MS.max, 700);
+	assert.equal(THINKING_PREVIEW_MS.ultra, 700);
+	assert.equal(THINKING_PREVIEW_MS.persistent, 700);
+	for (const l of ALL.slice(1)) assert.ok(THINKING_PREVIEW_MS[l] >= 320 && THINKING_PREVIEW_MS[l] <= 700, `${l} 预览时长应在 320–700ms`);
 	assert.deepEqual(thinkingStars("off", "s"), []);
 	assert.equal(thinkingStars("medium", "s").length, 5);
 	assert.equal(thinkingStars("max", "s").length, 16);
+	assert.equal(thinkingStars("ultra", "s").length, 20);
+	assert.equal(thinkingStars("persistent", "s").length, 24);
 });
 
 test("星点布局是确定性的：同档同种子完全一致，种子不同则不同，坐标有界", () => {
@@ -186,22 +174,35 @@ test("主会话 / 群聊 / 子代理同一组件：相同输入产生相同视�
 });
 
 // ---------------------------------------------------------------- 静态 DOM 夹具
-test("DOM：七档全量渲染 role=slider + aria，7 个刻度按钮；档位中文名在 aria / tooltip 里可读（不挤一排小标签）", () => {
-	const m = html({ testid: "thinking", levels: ALL, current: "medium" });
-	assert.ok(m.includes('role="slider"'));
-	assert.ok(m.includes('aria-valuemin="0"'));
-	assert.ok(m.includes('aria-valuemax="6"'));
-	assert.ok(m.includes('aria-valuenow="3"'));
-	assert.ok(m.includes('aria-valuetext="思考强度：中"'));
-	for (const l of ALL) assert.ok(m.includes(`data-testid="thinking-${l}"`), `有 ${l} 刻度`);
-	assert.equal(count(m, "pa-think-step"), ALL.length);
-	assert.equal(count(m, "pa-think-tick"), ALL.length);
-	for (const label of ["关闭", "极简", "低", "中", "高", "超高", "最大"]) assert.ok(m.includes(`aria-label="${label}"`), `刻度 ${label} 可读`);
-	assert.ok(m.includes("pa-think-track") && m.includes("pa-think-handle") && m.includes("pa-think-head"));
-	// 最终视觉：手柄里不再有档位文字、也没有一排 7 个小标签；当前档在顶部标题行
-	assert.ok(!m.includes("pa-think-handle-label"), "手柄内无文字");
-	assert.ok(!m.includes("pa-think-labels"), "不再挤一排小标签");
-	assert.ok(m.includes('class="pa-think-cur"') && m.includes(">中</b>"), "顶部显示当前档中文名");
+test("DOM：标准七档与扩展九档均正确渲染 role=slider + aria、刻度按钮、持续工作提醒与帮助文案", () => {
+	const m7 = html({ testid: "thinking", levels: PI_ALL, current: "medium" });
+	assert.ok(m7.includes('role="slider"'));
+	assert.ok(m7.includes('aria-valuemin="0"'));
+	assert.ok(m7.includes('aria-valuemax="6"'));
+	assert.ok(m7.includes('aria-valuenow="3"'));
+	assert.ok(m7.includes('aria-valuetext="思考强度：中"'));
+	for (const l of PI_ALL) assert.ok(m7.includes(`data-testid="thinking-${l}"`), `有 ${l} 刻度`);
+	assert.equal(count(m7, "pa-think-step"), PI_ALL.length);
+	assert.equal(count(m7, "pa-think-tick"), PI_ALL.length);
+	for (const label of ["关闭", "极简", "低", "中", "高", "超高", "最大"]) assert.ok(m7.includes(`aria-label="${label}"`), `刻度 ${label} 可读`);
+	assert.ok(m7.includes("pa-think-track") && m7.includes("pa-think-handle") && m7.includes("pa-think-head"));
+	assert.ok(!m7.includes("pa-think-handle-label"), "手柄内无文字");
+	assert.ok(!m7.includes("pa-think-labels"), "不再挤一排小标签");
+	assert.ok(m7.includes('class="pa-think-cur"') && m7.includes(">中</b>"), "顶部显示当前档中文名");
+	assert.ok(!m7.includes('data-testid="thinking-persistent-note"'), "非 persistent 档不显示持续工作提醒");
+
+	const m9 = html({ testid: "thinking", levels: ALL, current: "persistent" });
+	assert.ok(m9.includes('aria-valuemax="8"'));
+	assert.ok(m9.includes('aria-valuenow="8"'));
+	assert.ok(m9.includes('aria-valuetext="思考强度：持续工作"'));
+	assert.equal(count(m9, "pa-think-step"), ALL.length);
+	assert.ok(m9.includes('aria-label="超深"') && m9.includes('aria-label="持续工作"'));
+	assert.ok(m9.includes('data-testid="thinking-persistent-note"'), "persistent 档显示持续工作提醒");
+	assert.ok(m9.includes("持续工作模式耗时久且消耗较多额度，建议仅在复杂任务上按需开启"));
+
+	const mUltra = html({ testid: "thinking", levels: ALL, current: "ultra" });
+	assert.ok(mUltra.includes('aria-valuetext="思考强度：超深"'));
+	assert.ok(!mUltra.includes('data-testid="thinking-persistent-note"'), "ultra 档不误显 persistent 提醒");
 });
 
 test("DOM：星点在轨道里、手柄是空圆钮；模型名可截断且不伪全七档", () => {
@@ -220,7 +221,7 @@ test("DOM：跟随的 reset 不是 off，主会话无 reset", () => {
 	assert.ok(!main.includes('data-testid="thinking-follow"'), "主会话没有跟随语义就不摆 reset");
 });
 
-test("DOM：off 无星点、max 16 点；初始静止不播预览动画（无 pa-think-pulse）", () => {
+test("DOM：off 无星点、max 16 点、ultra 20 点、persistent 24 点；初始静止不播预览动画（无 pa-think-pulse）", () => {
 	const off = html({ testid: "thinking", levels: ALL, current: "off" });
 	assert.equal(count(off, "pa-think-star"), 0);
 	assert.ok(off.includes('aria-valuenow="0"'));
@@ -228,6 +229,8 @@ test("DOM：off 无星点、max 16 点；初始静止不播预览动画（无 pa
 	const max = html({ testid: "thinking", levels: ALL, current: "max" });
 	assert.equal(count(max, "pa-think-star"), THINKING_STAR_COUNT.max);
 	assert.equal(THINKING_STAR_COUNT.max, 16);
+	assert.equal(count(html({ testid: "thinking", levels: ALL, current: "ultra" }), "pa-think-star"), 20);
+	assert.equal(count(html({ testid: "thinking", levels: ALL, current: "persistent" }), "pa-think-star"), 24);
 });
 
 test("DOM：跟随显示 reset 动作与实际生效档位，不是第 8 档", () => {
@@ -300,8 +303,8 @@ test("DOM：非推理 / 固定档模型仍显示 Fast，不把 Fast 绑在 >1 �
 test("DOM：紧凑弹层的模型名是带箭头的可点击入口；没有模型时显示「选择模型」而不是假模型名", () => {
 	const m = html({ testid: "thinking", levels: ALL, current: "medium", modelName: "真实模型名", onModelClick: () => {} });
 	assert.ok(m.includes('data-testid="thinking-model"'), "模型名是按钮");
-	assert.ok(m.includes('aria-label="当前模型：真实模型名，点按选择模型"'));
-	assert.ok(m.includes("选择模型"), "有箭头语义");
+	assert.ok(m.includes('aria-label="当前模型：真实模型名，点按搜索或切换模型"'));
+	assert.ok(m.includes("切换/搜索"), "有切换/搜索提示");
 	const empty = html({ testid: "thinking", levels: [], current: null, onModelClick: () => {} });
 	assert.ok(empty.includes('data-testid="thinking-model"'));
 	assert.ok(empty.includes(">选择模型<"));
@@ -529,7 +532,7 @@ test("D 真实在跑：粒子 / 色流 / 光晕都是 infinite 键帧，不是�
 	assert.match(motionCss, /\[data-pa-think-level="off"\][^{]*\{[^}]*animation:\s*none/, "off 档应直接停掉环境动效");
 });
 
-test("D 七档有差异且递进：off 全静止，档位越高周期越短、浓度越高，至少 3 种不同性格", () => {
+test("D 九档有差异且递进：off 全静止，档位越高周期越短、浓度越高，至少 3 种不同性格", () => {
 	const off = levelBlock("off");
 	assert.match(off, /--pa-think-amb-name:\s*none/, "off 不播环境动效");
 	assert.equal(numVar(off, "--pa-think-flow-alpha"), 0, "off 无光带");

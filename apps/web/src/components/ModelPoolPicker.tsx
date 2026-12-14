@@ -25,6 +25,25 @@ export interface ModelEntry {
 	star?: boolean;
 	/** 这个模型的 Fast 能力（服务端按实际协议算；不按模型名猜） */
 	fast?: { capability: "supported" | "requestable-unverified" | "unsupported"; reason?: string };
+	/** 原生目录给出的模型升级 / 停用提示（仅展示用，不自动替用户换模型） */
+	upgrade?: { model: string; copy?: string; retirementAt?: number };
+}
+
+/** 格式化模型升级提示（兼容秒 / 毫秒级 retirementAt；无升级信息返回 null）。 */
+export function modelUpgradeHint(m: Pick<ModelEntry, "upgrade">): string | null {
+	const u = m.upgrade;
+	if (!u?.model) return null;
+	const copy = u.copy?.trim();
+	const base = copy ? (copy.includes(u.model) ? copy : `${copy}（可升级至 ${u.model}）`) : `建议升级至 ${u.model}`;
+	if (typeof u.retirementAt === "number" && Number.isFinite(u.retirementAt) && u.retirementAt > 0) {
+		const ms = u.retirementAt < 1e12 ? u.retirementAt * 1000 : u.retirementAt;
+		const d = new Date(ms);
+		if (!Number.isNaN(d.getTime())) {
+			const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+			return `${base} · 预计 ${ymd} 停用`;
+		}
+	}
+	return base;
 }
 
 const POP_GAP = 8;
@@ -118,8 +137,9 @@ export function usePopover(placement: "up" | "down" = "down", opts?: { onEscape?
 }
 
 function PoolOption({ m, checked, id, onToggle }: { m: ModelEntry; checked: boolean; id: string; onToggle: (m: ModelEntry, checked: boolean) => void }) {
+	const upgradeHint = modelUpgradeHint(m);
 	return (
-		<label className={cx("flex w-full cursor-pointer items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", checked && "bg-hover")} data-testid={`${id}-option`} data-model={pickKey(m)}>
+		<label className={cx("flex w-full cursor-pointer items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-hover", checked && "bg-hover")} data-testid={`${id}-option`} data-model={pickKey(m)} title={upgradeHint ? `${m.name} · ${upgradeHint}` : m.name}>
 			<input type="checkbox" className="mt-1 shrink-0 accent-[var(--acc)]" checked={checked} onChange={(e) => onToggle(m, e.target.checked)} data-testid={`${id}-check`} />
 			<span className="min-w-0 flex-1">
 				<span className="block truncate">
@@ -130,6 +150,11 @@ function PoolOption({ m, checked, id, onToggle }: { m: ModelEntry; checked: bool
 					<span className="block truncate text-[11px] text-mut">
 						{m.badge ? `${m.badge} · ` : ""}
 						{m.note ?? ""}
+					</span>
+				)}
+				{upgradeHint && (
+					<span className="block truncate text-[11px] text-amber-600 dark:text-amber-400" data-testid={`${id}-upgrade-hint`}>
+						{upgradeHint}
 					</span>
 				)}
 			</span>

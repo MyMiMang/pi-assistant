@@ -155,7 +155,7 @@ export async function startBridge(proxy: ProxySettings, loginOnly = false): Prom
  * 用同一个本地桥发一次标准 HTTP 请求（GET/POST…），支持 headers、body、AbortSignal 与超时。
  * 全程纯 Node，经 CONNECT 隧道复用桥的远程 DNS 与纯 TCP 语义，绝不直连本机网络。
  */
-export async function fetchThroughBridge(bridgeUrl: string, raw: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
+export async function fetchThroughBridge(bridgeUrl: string, raw: string, init: RequestInit & { timeoutMs?: number; maxResponseBytes?: number } = {}): Promise<Response> {
  const proxy = new URL(bridgeUrl);
  const url = new URL(raw);
  if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw new Error("代理请求地址无效");
@@ -195,7 +195,16 @@ export async function fetchThroughBridge(bridgeUrl: string, raw: string, init: R
   const call = request({ hostname, port, method: init.method ?? "GET", path: url.pathname + url.search, headers: Object.fromEntries(headers), signal,
    createConnection: () => transport }, response => {
    const chunks: Buffer[] = [];
-   response.on("data", (chunk: Buffer) => chunks.push(chunk));
+   let size = 0;
+   response.on("data", (chunk: Buffer) => {
+    if (settled) return;
+    size += chunk.length;
+    if (init.maxResponseBytes !== undefined && size > init.maxResponseBytes) {
+     abort(new Error("体检响应过大"));
+     return;
+    }
+    chunks.push(chunk);
+   });
    response.on("error", error => abort(error));
    response.on("end", () => {
     if (settled) return;

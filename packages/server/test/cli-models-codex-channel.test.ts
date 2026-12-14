@@ -553,3 +553,19 @@ test("真实 Pi oneShot：Fast 开启或显式传入档位，摘要/无工具 tu
 		assert.equal(channel.store.get("fast-summary-direct"), undefined);
 	} finally { await disposeSession(session); }
 });
+
+test("单次整理：扩展档与 payload 钩子都不能把持续工作或超深送进 turn/start", async () => {
+	setScenario("text");
+	for (const codexEffort of ["ultra", "persistent"]) {
+		const start = logLines().length;
+		for (const override of [false, true]) {
+			const result = await run(ctx([user("只整理")], []), { codexEffort, piaContextSummary: true,
+				...(override && { onPayload: (p: unknown) => ({ ...(p as object), effort: codexEffort }) }),
+			});
+			assert.equal(result.message.stopReason, "stop", result.message.errorMessage ?? "摘要应正常结束");
+		}
+		const turns = logLines().slice(start).filter(r => r.method === "turn/start");
+		assert.equal(turns.length, 2);
+		for (const turn of turns) assert.equal(turn.params.effort, undefined);
+	}
+});

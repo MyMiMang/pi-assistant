@@ -40,7 +40,8 @@ export { subscribeContextSession as subscribeSession, contextUsage, sessionStats
 export type { AgentEvent, NativeToolEvent } from "./session-events.ts";
 export { recallQueuedSteer } from "./queue-recall.ts";
 export { activateNewExtensionTools, loadedResources } from "./session-tools.ts";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { toPiThinkingLevel } from "@pi-assistant/shared";
+import { setCodexEffort } from "./send-intent.ts";
 import type { PiModels } from "./models-registry.ts";
 import { INTERJECTION_PREFIX } from "./run-result.ts";
 
@@ -215,7 +216,7 @@ export async function createPiSession(o: CreateSessionOptions): Promise<AgentSes
 		agentDir: o.agentDir,
 		modelRuntime: o.models.runtime,
 		model,
-		thinkingLevel: (o.thinking ?? "off") as ModelThinkingLevel,
+		thinkingLevel: toPiThinkingLevel(o.thinking ?? "off"),
 		resourceLoader,
 		sessionManager,
 		settingsManager,
@@ -223,6 +224,7 @@ export async function createPiSession(o: CreateSessionOptions): Promise<AgentSes
 		...(o.excludeTools?.length ? { excludeTools: o.excludeTools } : {}),
 		...(o.customTools?.length ? { customTools: o.customTools } : {}),
 	});
+	setCodexEffort(session, o.models, o.thinking);
 	installLimitLearning(session); installCodexFailover(session); attachContextSendBudget(session, o.modelSelectionSignal, o.codexSandbox); // session_start 连接 MCP
 	await session.bindExtensions({ onError: (e) => console.warn("[ext]", (e as { error?: unknown }).error ?? e) });
 	if (o.sessionFile) refreshResumedTools(session, o.tools);
@@ -251,8 +253,8 @@ export function promptSession(session: AgentSession, text: string, images?: { ty
 	const cmd = leading ? `${leading} ` : "";
 	if (isSessionBusy(session)) {
 		const steered = `${cmd}${INTERJECTION_PREFIX}\n${text}`;
-		// Pi 1.7 在 _startRun 前异步 preflight；这时用公开 steer 入队，不能再启动 prompt。
-		return session.isStreaming ? session.prompt(steered, { streamingBehavior: "steer", ...img }) : session.steer(steered, images).then(() => {});
+		// Pi 1.10 的 prompt 在异步预检后才判断是否排队；忙时直接用公开 steer，避免跨过工具边界误开新轮。
+		return session.steer(steered, images).then(() => {});
 	}
 	return runWithContextRecovery(session, () => session.prompt(`${cmd}${text}`, img), { text: `${cmd}${text}`, images }, once);
 }
@@ -331,8 +333,10 @@ export async function applyModelSettings(session: AgentSession, models: PiModels
 	}
 	syncContextOwnership(session);
 	const level = models.clampThinking(model.provider, model.id, thinking);
-	if (session.thinkingLevel !== level) {
-		session.setThinkingLevel(level as ModelThinkingLevel);
+	setCodexEffort(session, models, level);
+	const piLevel = toPiThinkingLevel(level);
+	if (session.thinkingLevel !== piLevel) {
+		session.setThinkingLevel(piLevel);
 		changed = true;
 	}
 	return changed;

@@ -8,10 +8,13 @@
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { codexAccountHome } from "../src/codex-accounts/cli-sync.ts";
 
 type Json = Record<string, any>;
 const serverDir = join(import.meta.dirname, "..");
@@ -97,4 +100,97 @@ test("启动时 codex 已装好且已登录就直接注册", async () => {
 	const info = await api("/api/models/codex");
 	assert.equal(info.registered, true);
 	assert.deepEqual(await codexModels(api), ["gpt-6-luna", "gpt-6.1-sol"]);
+});
+
+test("顶部登录：先设文件存储；首登兼容仅写标记；已有账号隔离回灌，失败或取消不污染当前账号", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pia-cx-login-"));
+	const cmd = join(dir, "codex.mjs");
+	const modeFile = join(dir, "mode");
+	// 只替换 login / login status；模型目录等仍走现有假 CLI。登录子进程只允许写测试目录。
+	writeFileSync(cmd, `#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [verb, sub] = process.argv.slice(2);
+if (verb !== "login") await import(${JSON.stringify(pathToFileURL(FAKE).href)});
+else {
+	const home = process.env.CODEX_HOME;
+	if (!home?.startsWith(${JSON.stringify(join(tmpdir(), "pia-cx-http-"))}) || process.env.HOME !== home ||
+		process.env.USERPROFILE !== home || process.env.XDG_CONFIG_HOME !== join(home, ".config")) process.exit(41);
+	const auth = join(home, "auth.json");
+	const marker = join(home, "marker");
+	if (sub === "status") {
+		const ok = existsSync(marker) || (existsSync(auth) && JSON.parse(readFileSync(auth)).tokens?.id_token);
+		console.log(ok ? "Logged in using ChatGPT" : "Not logged in");
+		process.exit(ok ? 0 : 1);
+	}
+	if (!readFileSync(join(home, "config.toml"), "utf8").startsWith('cli_auth_credentials_store = "file"')) process.exit(42);
+	const mode = readFileSync(${JSON.stringify(modeFile)}, "utf8");
+	if (mode.startsWith("marker")) writeFileSync(marker, "");
+	else writeFileSync(auth, JSON.stringify({ tokens: { account_id: mode, access_token: "access-" + mode,
+		refresh_token: "refresh-" + mode, id_token: mode === "partial" ? undefined : "id-" + mode } }));
+	writeFileSync(join(${JSON.stringify(dir)}, mode + ".home"), home);
+	if (mode === "fail") process.exit(43);
+	if (mode === "cancel") setInterval(() => {}, 1000);
+}
+`, { mode: 0o755 });
+	const { api, dataDir } = await start({ PIA_CODEX_COMMAND: cmd });
+	const root = join(dataDir, "cli-agents", "codex"), home = join(root, "home");
+	const card = "/api/models/codex", accounts = "/api/codex-accounts";
+	assert.equal((await api(card)).loggedIn, false);
+	mkdirSync(home, { recursive: true });
+	writeFileSync(join(home, "config.toml"), 'cli_auth_credentials_store = "keyring"\n[custom]\nkeep = true\n');
+
+	async function login(mode: string) {
+		const file = join(dir, mode + ".home");
+		writeFileSync(modeFile, mode);
+		assert.equal((await api(card + "/login", { method: "POST" })).started, true);
+		const end = Date.now() + 15_000;
+		if (mode === "cancel") {
+			while (!existsSync(file) && Date.now() < end) await wait(20);
+			assert.ok(existsSync(file));
+			assert.equal((await api(card + "/cancel", { method: "POST" })).ok, true);
+		}
+		let info = await api(card);
+		while (info.operation && Date.now() < end) { await wait(30); info = await api(card); }
+		assert.equal(info.operation, undefined);
+		if (mode === "fail") assert.match(info.error, /退出码 43/);
+		else assert.equal(info.error, undefined);
+		const used = readFileSync(file, "utf8");
+		if (mode.startsWith("marker") || mode === "first") assert.equal(used, home);
+		else {
+			assert.ok(used.startsWith(join(root, "login-staging-")));
+			assert.equal(existsSync(used), false);
+		}
+		assert.equal(readdirSync(root).some(name => name.startsWith("login-staging-")), false);
+		assert.equal(info.loggedIn, true);
+		assert.equal(info.registered, true);
+		return api(accounts);
+	}
+	assert.deepEqual((await login("marker")).accounts, []);
+	assert.equal(readFileSync(join(home, "config.toml"), "utf8"), 'cli_auth_credentials_store = "file"\n[custom]\nkeep = true\n');
+	// 曾经删掉的首登账号还留有文件时，退出码 0 但只写标记也不能把它恢复。
+	writeFileSync(join(home, "auth.json"), JSON.stringify({ tokens: { account_id: "deleted", access_token: "old", id_token: "old-id" } }));
+	assert.deepEqual((await login("marker-only")).accounts, []);
+	const first = await login("first");
+	assert.equal(first.accounts.length, 1);
+	assert.equal(first.accounts[0].source, "oauth");
+	assert.equal(first.accounts[0].hasIdToken, true);
+	const firstAuth = join(codexAccountHome(dataDir, first.activeId), "auth.json");
+	const original = readFileSync(firstAuth, "utf8");
+	assert.equal(JSON.parse(original).tokens.id_token, "id-first");
+	const second = await login("second");
+	assert.equal(second.accounts.length, 2);
+	assert.equal(second.accounts.find((a: Json) => a.active).accountId, "second");
+	assert.notEqual(second.activeId, first.activeId);
+	assert.equal(second.cliLoggedIn, true);
+	const secondAuth = join(codexAccountHome(dataDir, second.activeId), "auth.json");
+	const selected = readFileSync(secondAuth, "utf8");
+	assert.equal(JSON.parse(selected).tokens.id_token, "id-second");
+	for (const mode of ["partial", "fail", "cancel"]) {
+		const result = await login(mode);
+		assert.equal(result.activeId, second.activeId);
+		assert.deepEqual(result.accounts, second.accounts);
+		assert.equal(readFileSync(firstAuth, "utf8"), original);
+		assert.equal(readFileSync(secondAuth, "utf8"), selected);
+	}
 });
