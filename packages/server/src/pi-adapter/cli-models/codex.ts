@@ -10,6 +10,7 @@
  * - 没有工具的请求（Pi 整理上下文时的总结等）：`ephemeral` 线程单次跑完，不留痕。
  */
 import { isExtendedThinkingLevel } from "@pi-assistant/shared";
+import { codexCompactLimit, type CliLimitOverride } from "../../cli-model-limits.ts";
 import { replaceCodexCatalog } from "./codex-catalog.ts";
 export { codexModelMeta } from "./codex-catalog.ts";
 import { mkdirSync } from "node:fs";
@@ -31,6 +32,8 @@ export const CODEX_PROVIDER = "codex";
 export const CODEX_API = "codex-app-server";
 
 export interface CodexDeps {
+	contextOverride?: (modelId: string) => CliLimitOverride | undefined;
+	onContextWindowObserved?: (modelId: string, contextWindow: number) => void;
 	/** 数据目录：对照表放 `<dataDir>/cli-models/codex-threads.json`，工作目录放 `<dataDir>/cli-models/work` */
 	dataDir: string;
 	commandArgs?: () => string[];
@@ -49,6 +52,8 @@ export interface CodexDeps {
 type Item = CodexEvent | { type: "exit"; exit: RpcExit };
 
 interface CodexLive extends CliLive {
+	modelId: string;
+	overridden: boolean;
 	threadId: string;
 	/** `turn/start` 回包后才有的 turn id */
 	ready: Promise<string>;
@@ -64,6 +69,15 @@ const RESUME_FAILED = /no rollout|not found|no thread|could not find|不存在/i
 
 function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 	const cwdOf = deps.cwd ?? (() => join(deps.dataDir, "cli-models", "work"));
+	const threadConfig = (model: string) => {
+		const ov = deps.contextOverride?.(model);
+		if (!ov?.contextWindow && !ov?.autoCompactLimit) return;
+		const compact = codexCompactLimit(ov);
+		return {
+			...(ov.contextWindow && { model_context_window: ov.contextWindow }),
+			...(compact && { model_auto_compact_token_limit: compact }),
+		};
+	};
 
 	/** 打断进行中的一轮（尽力而为）：挂着的工具请求回「已取消」，再 `turn/interrupt`。 */
 	function interrupt(l: CodexLive): void {
@@ -79,13 +93,16 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 			const scope = codexAccountScope(deps.dataDir);
 			const parts = [toolsPromptComposite(model, tools, prompt), sandbox ?? 'read-only'];
 			if (scope !== 'default') parts.push(scope);
+			const config = threadConfig(model);
+			if (config) parts.push(JSON.stringify(config));
 			return JSON.stringify(parts);
 		},
 		isResumeFailure: (msg) => RESUME_FAILED.test(msg),
 		async launch(req: LaunchRequest) {
 			const cwd = cwdOf();
 			mkdirSync(cwd, { recursive: true });
-			const common = { cwd, approvalPolicy: "never", sandbox: req.oneShot ? 'read-only' : req.sandbox ?? 'read-only', baseInstructions: req.systemPrompt ?? null, model: req.model };
+			const config = req.oneShot ? undefined : threadConfig(req.model);
+			const common = { cwd, ...(config && { config }), approvalPolicy: "never", sandbox: req.oneShot ? 'read-only' : req.sandbox ?? 'read-only', baseInstructions: req.systemPrompt ?? null, model: req.model };
 			const input = blocksToCodexInput(typeof req.input === "string" ? [{ type: "text", text: req.input }] : req.input);
 			const dynamicTools = req.resumeSessionId ? [] : req.tools.map(t => ({ type: "function", name: toCodexToolName(t.name), description: t.description, inputSchema: t.inputSchema }));
 			// 只覆盖本轮；关闭时省略，保留用户配置的默认档位，摘要请求不附加。
@@ -120,7 +137,7 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 			ready.catch(() => {});
 			const queue = new EventQueue<Item | { type: "aborted" }>();
 			const conv = createCodexEventConverter(threadId);
-			const l: CodexLive = { key: req.key, threadId, ready, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, responded: false };
+			const l: CodexLive = { modelId: req.model, overridden: !!config?.model_context_window, key: req.key, threadId, ready, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite, responded: false };
 			// 接收方先登记再发 turn/start，别漏掉最早的事件
 			l.offs.push(
 				hub.subscribe(threadId, {
@@ -180,6 +197,8 @@ function codexBackend(deps: CodexDeps, hub: CodexHub): CliBackend<CodexLive> {
 					return [{ type: "fail", reason: "error", message: `Codex 进程意外退出（退出码 ${x.code ?? x.signal ?? "未知"}）${x.stderr ? `：${x.stderr}` : ""}` }];
 				}
 				case "usage":
+					// 即使运行途中已恢复自动，也不学习旧线程回显的手动窗口。
+					if (item.contextWindow && !l.overridden) deps.onContextWindowObserved?.(l.modelId, item.contextWindow);
 					return [...first, { type: "usage", usage: item.usage, mode: "set" }];
 				case "tool_request":
 					l.pending = { callId: item.callId, rpcId: item.rpcId };
@@ -217,7 +236,15 @@ export async function registerCodexModels(models: PiModels, channel: CodexChanne
 		baseUrl: "codex://local",
 		streamSimple: channel.streamSimple as never,
 		predictFrame: channel.predictFrame,
-		models: list.map((m) => ({ id: m.id, name: `Codex · ${m.name}`, reasoning: m.efforts.length > 0, thinkingLevelMap: thinkingMapOf(m.efforts), image: m.image, contextWindow: 258_400, maxTokens: 64_000 })),
+		models: list.map(m => {
+			const window = m.contextWindow ?? channel.hub.configLimits?.contextWindow;
+			return {
+				id: m.id, name: `Codex · ${m.name}`, reasoning: m.efforts.length > 0,
+				thinkingLevelMap: thinkingMapOf(m.efforts), image: m.image,
+				contextWindow: window ?? 258_400, contextWindowSource: window ? "official" : "default",
+				officialAutoCompactLimit: channel.hub.configLimits?.autoCompactLimit, maxTokens: 64_000,
+			};
+		}),
 	});
 	replaceCodexCatalog(models, list);
 	return list;

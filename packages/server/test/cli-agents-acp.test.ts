@@ -94,6 +94,14 @@ test("OpenCode 环境：白名单（不带密钥）、固定开关、隔离的�
 	assert.deepEqual(buildOpencodeArgs("/d/work"), ["acp", "--cwd", "/d/work"]);
 	assert.ok(opencodeProfile.runFiles({ systemPrompt: prompt })[0].content.includes(prompt), "系统提示只在配置文件里");
 	assert.equal(opencodeProfile.runFiles({ systemPrompt: prompt })[0].mode, 0o600);
+	assert.ok(!Object.hasOwn(JSON.parse(opencodeConfig(prompt, {})), "provider"));
+	assert.deepEqual(JSON.parse(opencodeConfig(prompt, {
+		"host/name/one": { contextWindow: 200000, maxTokens: 12000 },
+		"host/name/two": { contextWindow: 32000 }, "other/x": { maxTokens: 3000 },
+	})).provider, {
+		host: { models: { "name/one": { limit: { context: 200000, output: 12000 } }, "name/two": { limit: { context: 32000 } } } },
+		other: { models: { x: { limit: { output: 3000 } } } },
+	});
 });
 
 test("工具桥的 mcpServers：http 类型，令牌放 Authorization 头（数组形式）", () => {
@@ -126,6 +134,8 @@ test("opencode models --verbose 解析：只留支持工具调用的；名字分
 	assert.deepEqual(list[0].efforts, ["low", "high", "none"]);
 	assert.equal(list[1].image, true);
 	assert.deepEqual([list[2].contextWindow, list[2].maxTokens], [200000, 32000]);
+	assert.equal(list[2].contextWindowSource, "official");
+	assert.equal(list[3].contextWindowSource, "default");
 	assert.deepEqual([list[3].contextWindow, list[3].maxTokens], [128_000, 16_000], "取不到时保守默认");
 	assert.deepEqual(parseOpencodeModels(""), []);
 });

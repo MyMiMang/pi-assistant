@@ -2,6 +2,8 @@
  * 单聊项目的接口（docs/design/group-team.md §13，写法照 routes/rooms.ts 的项目路由）：列项目、确认 / 先不做 / 停下 / 归档。
  * 立项本身由助理在单聊里用 chat_plan 出方案卡。
  */
+import { fireAgentReceipt, getAgentReceipt, projectOwner } from "../agent-receipts.ts";
+import { insertMessage } from "../messages.ts";
 import type { Hono } from "hono";
 import { chatProjectJson, chatProjectsOf, closeChatProject, confirmChatProject, dismissChatProject, stopChatProject } from "../chat-projects/store.ts";
 import { confirmWakeText } from "../chat-projects/rules.ts";
@@ -23,7 +25,15 @@ export function mountChatProjectRoutes(app: Hono<Env>) {
 		const cid = c.req.param("cid");
 		try {
 			const { project, revised } = confirmChatProject(cid, c.req.param("pid"));
-			void runtime(project.agent_id, cid).nudge(confirmWakeText(project.title, project.id, revised)).catch(() => {});
+			const linked = projectOwner(cid,project.card_message_id);
+			const failed = () => {
+				const current = linked && getAgentReceipt(linked.id);
+				if (linked && (current?.execution_gen !== linked.execution_gen || current.status !== "pending")) return;
+				const error = "方案已确认，但助理没有恢复执行，请检查模型后继续";
+				insertMessage({ agentId:project.agent_id,conversationId:cid,role:"system",status:"error",content:error,meta:{error,turnSource:linked?.source_message_id} });
+				if (linked) fireAgentReceipt(linked.id,"interrupted",error,undefined,linked.execution_gen);
+			};
+			void runtime(project.agent_id,cid).nudge(confirmWakeText(project.title,project.id,revised),{confirmDelivery:true,receiptSource:linked?.source_message_id}).then(ok => { if (!ok) failed(); },failed);
 			return c.json({ ok: true, project: chatProjectJson(project) });
 		} catch (e) {
 			return projectErr(c, e);

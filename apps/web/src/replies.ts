@@ -138,8 +138,31 @@ export function optimisticMessage(clientId: string, text: string, attachments: A
 
 // ------------------------------------------------------------------ 发送 payload（typed adapter 复用)
 // 客户端只传 replyToId（+ 幂等 clientId）；作者 / 摘录 / 接收人由服务端可信解析。
-export function agentSendBody(text: string, attachmentIds: string[], conversationId?: string | null, replyToId?: string | null, clientId?: string | null) {
-	return { text, attachments: attachmentIds, conversationId, ...(replyToId ? { replyToId } : {}), ...(clientId ? { clientId } : {}) };
+export interface ContinueDelegationPayload {
+	continueDelegationId: string;
+	expectedVersion?: number;
+}
+export function agentSendBody(
+	text: string,
+	attachmentIds: string[],
+	conversationId?: string | null,
+	replyToId?: string | null,
+	clientId?: string | null,
+	continueDelegation?: ContinueDelegationPayload | null,
+) {
+	return {
+		text,
+		attachments: attachmentIds,
+		conversationId,
+		...(replyToId ? { replyToId } : {}),
+		...(clientId ? { clientId } : {}),
+		...(continueDelegation?.continueDelegationId
+			? {
+					continueDelegationId: continueDelegation.continueDelegationId,
+					...(typeof continueDelegation.expectedVersion === "number" ? { expectedVersion: continueDelegation.expectedVersion } : {}),
+				}
+			: {}),
+	};
 }
 export function roomSendBody(text: string, mentions: string[], attachmentIds: string[], replyToId?: string | null, clientId?: string | null) {
 	return { text, mentions, attachments: attachmentIds, ...(replyToId ? { replyToId } : {}), ...(clientId ? { clientId } : {}) };

@@ -1,9 +1,7 @@
-import { validateReceipt } from "./agent-receipts.ts";
-import { registerAgentReceipt, withReceipt, observeReceiptSend } from "../agent-receipts.ts";
+import { mountAgentMessageRoutes } from "./agent-messages.ts";
 /** 从 http.ts 拆出的路由（行为不变）。 */
 import { recallUserMessage } from "../recall.ts";
 import { deleteAgentSubagentLimits } from "../subagents.ts";
-import { isStopCommand } from "../interject.ts";
 import { saveAgentModel } from "../agent-runtime/compaction-selection.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,8 +11,8 @@ import { mountUploadRoutes } from "./uploads.ts";
 import { bus } from "../bus.ts";
 import { config } from "../config.ts";
 import { db, now } from "../db.ts";
-import { attachmentInputFor, fileInfo, getFile, insideWorkspace, listFiles, listWorkspace, mimeOf } from "../files.ts";
-import { compactToolMessage, getMessageByClientId, lastContextTokens, insertMessage, listMessages, toMessage, type MessageRow } from "../messages.ts";
+import { getFile, insideWorkspace, listFiles, listWorkspace, mimeOf } from "../files.ts";
+import { compactToolMessage, lastContextTokens, insertMessage, toMessage, type MessageRow } from "../messages.ts";
 import { acceptsExtendedThinking, defaultModel, defaultThinkingSetting, isThinkingLevel, models, withProviderName } from "../models.ts";
 import { cliServiceFor } from "../cli-services.ts";
 import { sessionStats } from "../pi-adapter/index.ts";
@@ -27,7 +25,7 @@ import { createConversation, currentConversation, deleteConversation, getConvers
 import { forkConversation, ForkError } from "../fork.ts";
 import { globalMemoryProviderId, listMemoryProviders, memory } from "../memory/index.ts";
 import { assignedSkillIds, setAssignedSkillIds } from "../skill-assignments.ts";
-import { enabledSkillsFor, resolveSelectedSkills } from "../skill-scope.ts";
+import { enabledSkillsFor } from "../skill-scope.ts";
 import { createRoutine, deleteAgentRoutines, listRoutines, rescheduleAgentRoutines, type RoutineInput } from "../routines.ts";
 import { actionShot, clearActions, listActions } from "../action-log.ts";
 import { cancelFollowup, proactiveJson, runHeartbeat, saveProactive } from "../proactive.ts";
@@ -36,7 +34,6 @@ import { hostAgentsChanged } from "../host-control.ts";
 import { onAgentChanged, onAgentDeleted } from "../rooms/index.ts";
 import { copyAgentToUser } from "../rooms/copy.ts";
 import { getMessage } from "../messages.ts";
-import { buildReplySnapshot, formatQuotedContext, ReplyError, resolveReplyTarget } from "../replies.ts";
 import { by, localOnly, roomErr, sendFile, type Env } from "./common.ts";
 import { deskChanged } from "./desktop.ts";
 import { syncSidecarWanted } from "./memory.ts";
@@ -171,71 +168,7 @@ export function mountAgentRoutes(app: Hono<Env>) {
 		if (!f) return c.json({ error: "not_found" }, 404);
 		return c.body(readFileSync(join(dir, f)), 200, { "content-type": `image/${f.split(".").pop() === "jpeg" ? "jpeg" : f.split(".").pop()}`, "cache-control": "private, max-age=31536000, immutable" });
 	});
-	app.get("/api/agents/:id/messages", (c) => {
-		const before = c.req.query("before");
-		const beforeSeq = c.req.query("beforeSeq");
-		const after = c.req.query("after");
-		const afterSeq = c.req.query("afterSeq");
-		return c.json(
-			listMessages(c.req.param("id"), { compact: c.req.query("compact")==="1",
-				conversationId: c.req.query("conversation") || undefined,
-				before: before ? Number(before) : undefined,
-				// 稳定游标：同一毫秒的多条消息不会被分页边界跳过 / 重复；不传时保持旧行为
-				beforeSeq: beforeSeq ? Number(beforeSeq) : undefined,
-				// 前向分页（历史窗口「加载较新消息」）：与 before 对称的复合游标，不传时保持旧行为
-				after: after ? Number(after) : undefined,
-				afterSeq: afterSeq ? Number(afterSeq) : undefined,
-				limit: Number(c.req.query("limit") ?? 200),
-			}),
-		);
-	});
-	app.post("/api/agents/:id/messages", async (c) => {
-		const id = c.req.param("id");
-		if (!getAgent(id)) return c.json({ error: "not_found" }, 404);
-		const b = await c.req.json<{ text: string; attachments?: string[]; conversationId?: string; replyToId?: string; clientId?: string; skills?: unknown; receipt?: unknown; delegated?: boolean }>();
-		if (b.delegated !== undefined && typeof b.delegated !== "boolean") return c.json({ error: "invalid_delegated" }, 400);
-		const conv = b.conversationId && getConversation(b.conversationId)?.agent_id === id ? b.conversationId : currentConversation(id);
-		// 幂等：同 clientId 重复投递直接返回已存在的那条，不再唤醒（也不再校验技能，重试幂等优先）
-		if (b.clientId) {
-			const dup = getMessageByClientId({ conversationId: conv, clientId: b.clientId });
-			if (dup) return c.json(withReceipt(dup));
-		}
-		const receipt = b.receipt === undefined ? undefined : validateReceipt(b.receipt, id, conv);
-		if (receipt && "error" in receipt) return c.json(receipt.error, receipt.status);
-		// 本次选用技能：只接受 canonical id，服务端按该助理分配表重新校验（fail closed，不自动启用、不接受路径 / 正文）
-		let selectedSkills: NonNullable<ReturnType<typeof resolveSelectedSkills>> = [];
-		if (b.skills !== undefined) {
-			if (!Array.isArray(b.skills) || !b.skills.every((x) => typeof x === "string" && x.length > 0 && x.length <= 200)) return c.json({ error: "invalid_skills" }, 400);
-			// 第一版一次只选一个：Pi 原生 `/skill:` 只展开开头一个命令
-			if (b.skills.length > 1) return c.json({ error: "本次只能选一个技能", code: "too_many_skills" }, 400);
-			const resolved = resolveSelectedSkills(id, b.skills as string[]);
-			if (!resolved) return c.json({ error: "技能未启用或不存在", code: "skill_not_enabled" }, 400);
-			selectedSkills = resolved;
-		}
-		// 引用：服务端解析，失败 fail closed（不落库、不唤醒）
-		let snapshot = null;
-		if (b.replyToId) {
-			try {
-				const target = resolveReplyTarget({ scope: { kind: "conversation", id: conv }, messageId: b.replyToId });
-				snapshot = buildReplySnapshot(target, { kind: "conversation", id: conv });
-			} catch (e) {
-				if (e instanceof ReplyError) return c.json({ error: e.message, code: e.code }, e.status as 400 | 403 | 404);
-				throw e;
-			}
-		}
-		const files = (b.attachments ?? []).map(getFile).filter((f) => f && f.agent_id === id) as NonNullable<ReturnType<typeof getFile>>[];
-		if (files.length !== (b.attachments?.length ?? 0)) return c.json({ error: "部分附件已不可用；本次未送达。" }, 400);
-		const text = (b.text ?? "").slice(0, 100_000);
-		if (!text.trim() && !files.length) return c.json({ error: "empty" }, 400);
-		if (runtime(id, conv).session?.isCompacting && (!isStopCommand(text) || files.length)) return c.json({ error: "正在整理上下文，本次未发送。请等整理结束后再发送。" }, 409);
-		const msg = insertMessage({ agentId: id, conversationId: conv, role: "user", content: text, replyToId: b.replyToId ?? null, replySnapshot: snapshot, clientId: b.clientId ?? null, meta: { attachments: files.map(fileInfo), from: by(c), ...(b.replyToId ? { replyTo: b.replyToId } : {}) } });
-		// 正在工作时：停止词立即停；其他消息插进正在进行的任务（delivery: queued → delivered）
-		const registered = receipt && "value" in receipt ? registerAgentReceipt(receipt.value!, id, conv, msg.id) : undefined;
-		const r = runtime(id, conv);
-		const busy = r.busy;
-		observeReceiptSend(registered?.id, r.send(text, files.map((f) => attachmentInputFor(id, f)), { messageId: msg.id, quote: snapshot ? formatQuotedContext(snapshot) : undefined, skills: selectedSkills.length ? selectedSkills : undefined, delegated: b.delegated ?? /^【[^】]*(?:总管|派单|审查|整改)[^】]*】/.test(text.trimStart()) }));
-		return c.json(withReceipt(busy ? { ...msg, meta: { ...msg.meta, delivery: isStopCommand(text) && !files.length ? "stop" : "queued" } } : msg));
-	});
+	mountAgentMessageRoutes(app);
 	app.post("/api/agents/:id/abort", async (c) => {
 		const conv = c.req.query("conversation");
 		await runtime(c.req.param("id"), conv || undefined).abort();

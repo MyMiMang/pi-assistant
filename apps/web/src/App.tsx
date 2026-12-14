@@ -138,6 +138,7 @@ function TargetApp() {
 						return;
 					}
 					// 重连后重新拉取快照，保证所有设备一致
+					useStore.setState((st) => ({ delegationsVersion: st.delegationsVersion + 1 }));
 					const cur = useStore.getState();
 					void cur.loadSystem().catch(() => {});
 					void cur.loadAgents().then(() => {

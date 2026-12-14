@@ -3,6 +3,8 @@
  * 方案：docs/design/cli-models.md §4.2。只取 `models`，回包里的 `account` 等字段一概不读。
  */
 
+import { detectLimits } from "../pi-adapter/model-limits.ts";
+
 export interface ClaudeModelInfo {
 	/** Pi 模型 id = claude `/model` 菜单里的 `value`，原样传给 `--model` */
 	id: string;
@@ -13,6 +15,8 @@ export interface ClaudeModelInfo {
 	/** 支持的思考强度档位（`supportsEffort` 为假时为空） */
 	efforts: string[];
 	contextWindow: number;
+	contextWindowSource?: "official" | "default";
+	maxTokens?: number;
 }
 
 const PREFIX = "Claude Code · ";
@@ -43,13 +47,16 @@ export function parseClaudeModels(raw: unknown[] | null): ClaudeModelInfo[] {
 		const value = str(m?.value);
 		if (!m || !value || seen.has(value)) continue;
 		seen.add(value);
+		const limits = detectLimits(m);
 		const efforts = m.supportsEffort === true && Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.filter((e): e is string => typeof e === "string") : [];
 		out.push({
 			id: value,
 			name: PREFIX + baseName(value, str(m.displayName), str(m.description)),
 			reasoning: m.supportsEffort === true,
 			efforts,
-			contextWindow: value.includes("[1m]") ? 1_000_000 : 200_000,
+			contextWindow: limits.contextWindow ?? (value.includes("[1m]") ? 1_000_000 : 200_000),
+			contextWindowSource: limits.contextWindow || value.includes("[1m]") ? "official" : "default",
+			...(limits.maxTokens && { maxTokens: limits.maxTokens }),
 		});
 	}
 	const count = new Map<string, number>();
@@ -96,7 +103,8 @@ export function validateClaudeModelId(raw: unknown): string | null {
 }
 
 function extraInfo(id: string, label: string, efforts: string[]): ClaudeModelInfo {
-	return { id, name: `${PREFIX}${label}`, reasoning: efforts.length > 0, efforts, contextWindow: 200_000 };
+	return { id, name: `${PREFIX}${label}`, reasoning: efforts.length > 0, efforts,
+		contextWindow: id.includes("[1m]") ? 1_000_000 : 200_000, contextWindowSource: id.includes("[1m]") ? "official" : "default" };
 }
 
 /**

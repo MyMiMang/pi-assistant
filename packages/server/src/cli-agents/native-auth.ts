@@ -4,13 +4,17 @@ import { join } from "node:path";
 import type { AcpProfile } from "./acp-process.ts";
 import { RpcClient, RpcError } from "./jsonrpc-stdio.ts";
 import { nativeAcpDefinition, type NativeAcpId } from "@pi-assistant/shared";
+import { detectLimits } from "../pi-adapter/model-limits.ts";
 import { nativeProfile } from "./native-profile.ts";
 import { terminalAuth } from "./terminal-auth.ts";
 import { nativeMcpTransport } from "./native-mcp.ts";
 
 export type NativeId = NativeAcpId;
 export interface NativeAuthMethod { id: string; name: string }
-export interface NativeModel { id: string; name: string; image: boolean }
+export interface NativeModel {
+ id: string; name: string; image: boolean;
+ contextWindow?: number; maxTokens?: number; contextWindowSource?: "official";
+}
 export interface NativeDetection {
  installed: boolean; loggedIn: boolean; loginUnverified?: boolean; error?: string;
  authMethods: NativeAuthMethod[]; models: NativeModel[];
@@ -31,12 +35,19 @@ export function nativeAuthMethods(value: unknown): NativeAuthMethod[] {
 }
 export function nativeModels(value: unknown, image: boolean, legacy?: unknown): NativeModel[] {
  const option = (Array.isArray(value) ? value : []).map(obj).find((o) => o.category === "model");
+ const entry = (o: Record<string, unknown>, id: unknown): NativeModel[] => {
+  if (typeof id !== "string") return [];
+  const { contextWindow, maxTokens } = detectLimits(o);
+  return [{ id, name: typeof o.name === "string" ? o.name : id, image,
+   ...(contextWindow && { contextWindow, contextWindowSource: "official" as const }),
+   ...(maxTokens && { maxTokens }) }];
+ };
  const flatten = (v: unknown): NativeModel[] => (Array.isArray(v) ? v : []).flatMap((raw) => {
   const o = obj(raw);
-  return Array.isArray(o.options) ? flatten(o.options) : typeof o.value === "string" ? [{ id: o.value, name: typeof o.name === "string" ? o.name : o.value, image }] : [];
+  return Array.isArray(o.options) ? flatten(o.options) : entry(o, o.value);
  });
  const modern = flatten(option?.options);
- const available = (Array.isArray(obj(legacy).availableModels) ? obj(legacy).availableModels as unknown[] : []).map(obj).flatMap(m => typeof m.modelId === "string" ? [{ id: m.modelId, name: typeof m.name === "string" ? m.name : m.modelId, image }] : []);
+ const available = (Array.isArray(obj(legacy).availableModels) ? obj(legacy).availableModels as unknown[] : []).map(obj).flatMap(m => entry(m, m.modelId));
  return [...new Map((modern.length ? modern : available).map((m) => [m.id, m])).values()];
 }
 async function withClient<T>(i: NativeAuthInput, run: (c: RpcClient, dir: string) => Promise<T>): Promise<T> {

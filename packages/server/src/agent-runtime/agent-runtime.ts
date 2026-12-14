@@ -1,4 +1,7 @@
-import { onReceiptTargetSettled, onReceiptTargetError, disposeAgentReceipts } from "../agent-receipts.ts";
+import { AgentModelSelection } from "./model-selection.ts";
+import { TurnInputs } from "./turn-inputs.ts";
+import { owner, setTurnSourceReader } from "./delegation-store.ts";
+import { onReceiptTargetError, disposeAgentReceipts } from "../agent-receipts.ts";
 /** 每个对话一个运行时（独立的 Pi 会话）：发消息 / 插话 / 停止 / 群聊回合 / 整理上下文 / 隐藏触发。 */
 import { attachModelIntent, createAgentSession } from "./agent-session.ts";
 import { listSubagents, stopAgentSubagents, stopConversationSubagents, isLiveSubagent, agentFast } from "../subagents.ts";
@@ -9,7 +12,6 @@ import { wechatAllowed } from "../wechat.ts";
 import { accountsFor } from "../email.ts";
 import { cancelAdvances, drainAdvances, listAdvances } from "../proactive-advance.ts";
 import { hiddenConversation } from "../proactive.ts";
-import { isExtendedThinkingLevel } from "@pi-assistant/shared";
 import { NUDGE_TYPE } from "@pi-assistant/ext-skills";
 import { conversationForkParent, currentConversation, getConversation, setConversationSession } from "../conversations.ts";
 import { skillsVersion } from "../skills.ts";
@@ -18,15 +20,14 @@ import { mcpVersion } from "../mcp.ts";
 import { packagesVersion } from "../pi-packages.ts";
 import { db } from "../db.ts";
 import { type AttachmentInput, isImageAttachment, prepareAttachments } from "../attachments.ts";
-import { sendIntentOf, type ThinkingIntent } from "../pi-adapter/send-intent.ts";
+import { sendIntentOf } from "../pi-adapter/send-intent.ts";
 import { scopedProtocol } from "../pi-adapter/relay-capabilities.ts";
 import { isStopCommand } from "../interject.ts";
 import { forgetRoomConversation, insertMessage, updateMessage } from "../messages.ts";
-import { cliServiceFor, cliModelError, resolveCliModel } from "../cli-services.ts";
-import { agySelectionError, legacyAgySelection } from "../pi-adapter/cli-models/antigravity.ts";
-import { customProviders, defaultModel, defaultModelSetting, defaultThinking, defaultThinkingSetting, models } from "../models.ts";
+import { cliServiceFor } from "../cli-services.ts";
+import { defaultModelSetting, models } from "../models.ts";
 import { composeQuotedInput } from "../replies.ts";
-import { trimOversizedSessionFile, abortSession, type AgentSession, type SkillInvocationInput, compactSession, triggerHidden, applyModelSettings, disposeSession, injectContext, isSessionBusy, recallQueuedSteer, lastAssistantText, modelErrorMessage, promptSession, skillCommand, sessionFileOf, sessionStats, subscribeSession, INTERJECTION_PREFIX } from "../pi-adapter/index.ts";
+import { trimOversizedSessionFile, abortSession, clearQueued, type AgentSession, type SkillInvocationInput, compactSession, triggerHidden, applyModelSettings, disposeSession, injectContext, isSessionBusy, lastAssistantText, modelErrorMessage, promptSession, skillCommand, sessionFileOf, sessionStats, subscribeSession } from "../pi-adapter/index.ts";
 import { attachFastMode } from "../pi-adapter/fast-mode.ts";
 import { requests } from "../requests.ts";
 import { computerFor, desktopStatus } from "../desktop.ts";
@@ -43,7 +44,7 @@ import { sendBgResult } from "../pi-adapter/bg-shell.ts";
 const hostKey = (agentId: string) =>
 	hostAllowedFor(agentId) ? `${hostSettings().approvedHash}:${tierOf(agentId)}` : hostNeedsApps(agentId) ? "needs-apps" : "off";
 
-export class AgentRuntime {
+export class AgentRuntime extends AgentModelSelection {
 	session: AgentSession | null = null;
 	private modelKey = "";
 	private unsub: (() => void) | null = null;
@@ -58,70 +59,9 @@ export class AgentRuntime {
 	/** 只有宿主发起的技能用途推断允许无输出结束，普通请求与真实错误照常可见。 */
 	private allowEmptyNudge = false;
 	constructor(
-		readonly id: string,
+		id: string,
 		readonly conversationId: string,
-	) {}
-
-	thinkingFor(a: AgentRow) {
-		const m = this.modelFor(a);
-		const legacy = this.legacyAgyFor(a);
-		return legacy?.effort ?? (m ? models.clampThinking(m.provider, m.id, a.thinking ?? defaultThinking()) : "off");
-	}
-
-	/** 旧目录猜出的档位不再有效时拦住本次发送；保留原选择，不替用户换档。 */
-	private outdatedThinkingError() {
-		const a = getAgent(this.id);
-		if (!a?.thinking_explicit || !a.thinking) return;
-		const pick = this.modelFor(a);
-		if (!pick) return;
-		const provider = customProviders?.list().find((p) => p.id === pick.provider);
-		const model = provider?.models.find((m) => m.id === pick.id);
-		const selected = a.thinking;
-		if (!model?.thinkingLevelSource || model.thinkingLevelSource === "user" || typeof model.thinkingLevelMap?.[selected] !== "string" || models.supportedThinking(pick.provider, pick.id).includes(selected)) return;
-		return `原选的「${selected}」思考档仅来自旧目录推导，当前渠道未确认。请重新选择思考档位；本次未发送。`;
-	}
-
-	private setSendThinking(s: AgentSession, a: AgentRow) {
-		const legacy = this.legacyAgyFor(a);
-		if (legacy) { sendIntentOf(s)?.setThinking({ kind: "manual", level: legacy.effort! }); return; }
-		const manual = a.thinking && (a.thinking_explicit || s.model?.provider === "antigravity");
-		const inherited = defaultThinkingSetting();
-		const intent: ThinkingIntent = manual && a.thinking ? { kind: a.thinking === "off" ? "off" : "manual", level: a.thinking }
-			: !a.thinking && inherited ? { kind: "default", level: inherited } : { kind: "unset" };
-		const selected = a.thinking ?? inherited;
-		if (s.model && selected && (s.model.provider === "codex" || isExtendedThinkingLevel(selected))) {
-			sendIntentOf(s)?.setThinking({ kind: manual ? "manual" : "default", level: models.clampThinking(s.model.provider, s.model.id, selected) });
-		} else sendIntentOf(s)?.setThinking(intent);
-	}
-
-	private configuredModelFor(a: AgentRow) {
-		return a.model_provider && a.model_id ? { provider: a.model_provider, id: a.model_id } : null;
-	}
-
-	legacyAgyFor(a: AgentRow) {
-		const pick = this.configuredModelFor(a) ?? defaultModelSetting();
-		return pick?.provider === "antigravity" ? legacyAgySelection(models, pick.id) : undefined;
-	}
-
-	modelSelectionFor(a: AgentRow) {
-		const configured = this.configuredModelFor(a);
-		const inherited = configured ? null : defaultModelSetting();
-		const pick = configured ?? (inherited?.provider === "antigravity" ? inherited : null);
-		const legacy = this.legacyAgyFor(a);
-		if (legacy && (!a.thinking || a.thinking === legacy.effort)) return { model: { provider: "antigravity", id: legacy.familyId }, usesDefault: !configured };
-		if (pick && (cliServiceFor(pick.provider) || models.getModel(pick.provider, pick.id))) return { model: pick, usesDefault: !configured };
-		return { model: defaultModel(), usesDefault: true };
-	}
-
-	modelFor(a: AgentRow) { return this.modelSelectionFor(a).model; }
-
-	private exactAgyError() {
-		const a = getAgent(this.id);
-		const pick = a && (this.configuredModelFor(a) ?? defaultModelSetting());
-		if (pick?.provider !== "antigravity") return;
-		const legacy = legacyAgySelection(models, pick.id);
-		return agySelectionError(models, pick.id, a?.thinking ?? (legacy ? undefined : defaultThinkingSetting() ?? undefined));
-	}
+	) { super(id); this.inputs = new TurnInputs(conversationId,this.steering); }
 
 	/** 原选失效时，只有普通文本可以使用原有的默认模型回落。 */
 	private selectionGuard(files?: AttachmentInput[]) {
@@ -134,18 +74,6 @@ export class AgentRuntime {
 			const pick = this.configuredModelFor(a) ?? defaultModelSetting();
 			if (pick && !cliServiceFor(pick.provider) && !models.getModel(pick.provider, pick.id)) return "原选模型已停用或移除，请重新选择模型；本次未发送。";
 		};
-	}
-
-	async resolveModel(a: AgentRow) {
-		const pick = this.modelFor(a);
-		if (pick) await resolveCliModel(models, pick).catch((error) => {
-			if (this.modelFor(a)?.id === pick.id) throw error;
-		});
-		return this.modelFor(a);
-	}
-
-	private unavailableModel() {
-		return cliModelError(getAgent(this.id)?.model_provider) ?? "还没有可用的模型。请先在「设置 › 模型与渠道」里登录一个模型服务并选择默认模型。";
 	}
 
 	async ensure(): Promise<AgentSession | null> {
@@ -163,15 +91,23 @@ export class AgentRuntime {
 	}
 
 	/** 后台命令结束了：这一轮还在跑 → 插话（steer）；已空闲 → 开新一轮接着处理（Pi sendCustomMessage 公开接口） */
-	async deliverBgResult(text: string) {
+	async deliverBgResult(text: string, source?:string) {
 		const s = await this.ensure();
-		if (!s) return;
+		if (!s) {
+			if (source) onReceiptTargetError(this.id,this.conversationId,this.unavailableModel(),source);
+			return;
+		}
+		const ack = source ? this.inputs.expect(text,source) : undefined;
 		setAgentStatus(this.id, "running");
 		try {
 			await sendBgResult(s, text);
+			if (ack && !isSessionBusy(s)) this.inputs.ack(text,false);
+			if (ack && !await ack) throw new Error("后台任务结果没有进入会话");
 		} catch (e) {
 			const error = modelErrorMessage(e);
-			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error } });
+			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error,turnSource:source } });
+			this.inputs.ack(text,false);
+			onReceiptTargetError(this.id,this.conversationId,error,source ?? null);
 			if (!isSessionBusy(s)) { this.touch(); settleAgent(this.id); }
 		}
 	}
@@ -212,7 +148,7 @@ export class AgentRuntime {
 		if (this.session && isSessionBusy(this.session)) return this.session; // 运行中先不切换
 		await this.clearSession();
 		if (revision !== this.sessionRevision) return null;
-		this.pendingUserEntries.length = 0;
+		this.inputs.entries.length = 0;
 		const sessionFile = getConversation(this.conversationId)?.session_file;
 		const effectiveFile = sessionFile ? await trimOversizedSessionFile(sessionFile).catch(() => sessionFile) : sessionFile;
 		if (revision !== this.sessionRevision) return null;
@@ -238,23 +174,20 @@ export class AgentRuntime {
 		const unUser = subscribeSession(session, (e) => {
 			if (this.session !== session) return;
 			if (e.type === "assistant_start" || e.type === "compaction_start") setAgentStatus(this.id, "running");
-			if (e.type === "user_start") this.allowEmptyNudge = false;
-			if (e.type !== "user_start" || !e.text.startsWith(INTERJECTION_PREFIX) || /（(?:子代理|帮手)事件 /.test(e.text)) return;
-			const mid = this.steering.shift();
-			if (mid) (this.steerInputs.delete(mid), updateMessage(mid, { meta: { delivery: "delivered", deliveredAt: Date.now() } }));
+			if (e.type === "custom_start") this.inputs.ack(e.text,true);
+			if (e.type === "user_start") { this.allowEmptyNudge = false; this.inputs.start(e.text); }
 		});
-		const unBind = bindSession(session, this.id, this.conversationId, null, (aborted) => {
+		const unBind = bindSession(session, this.id, this.conversationId, null, (aborted, error) => {
 			if (this.session !== session || isSessionBusy(session)) return;
-			onReceiptTargetSettled(this.id, this.conversationId, aborted);
+			this.inputs.settle(this.id, aborted, false, error);
 			this.touch();
 			this.delegated = false;
 			intent.settled();
-			this.dropSteering(aborted ? "stopped" : "delivered");
 			settleAgent(this.id);
 			if (aborted) cancelAdvances(this.id, this.conversationId);
 			else drainAdvances(this.id, this.conversationId);
 			for (const w of [...this.waiters]) w(aborted);
-		}, undefined, this.pendingUserEntries, fast, () => this.allowEmptyNudge);
+		}, undefined, this.inputs.entries, fast, () => this.allowEmptyNudge, () => this.inputs.source);
 		this.unsub = () => (unUser(), unBind());
 		this.session = session;
 		this.modelKey = key;
@@ -293,20 +226,15 @@ export class AgentRuntime {
 
 	/** 已经发出、还没送进模型上下文的插话（用户消息 id，按顺序） */
 	private steering: string[] = [];
-	/** 还在排队的插话送进 Pi 的文字（撤回时按它在队列里找） */
-	private steerInputs = new Map<string, string>();
-	/** 已交给 Pi、还没落 meta.piEntryId 的 user 消息 id（按发送顺序）；与 entry_id(user) 事件 FIFO 配对 */
-	private pendingUserEntries: string[] = [];
-	private dropSteering(state: "stopped" | "delivered") {
-		const ids = this.steering.splice(0);
-		this.steerInputs.clear();
-		// 没送达的插话也从待映射队列里去掉，免得后面一条 user 消息误配到它
-		if (ids.length) this.pendingUserEntries = this.pendingUserEntries.filter((x) => !ids.includes(x));
-		for (const mid of ids) updateMessage(mid, { meta: { delivery: state } });
-	}
+	private readonly inputs: TurnInputs;
+	get inputSource() { return this.inputs.source; }
+	continueSource(source:string) { this.inputs.continueSource(source); }
+	exclusiveInput(mid: string) { return this.inputs.exclusive(mid) && !this.preparing && !this.ensuring; }
+	ownsInput(mid: string) { return this.inputs.owns(mid); }
+	queuedInput(mid: string) { return this.inputs.isQueued(mid); }
 
 	/** 空闲开始新轮；忙时停止词中止，其余消息走 steer 并映射送达状态。 */
-	async send(text: string, files?: AttachmentInput[], opts: { messageId?: string; quote?: string; skills?: SkillInvocationInput[]; delegated?: boolean } = {}): Promise<"started" | "steered" | "stopped" | "none"> {
+	async send(text: string, files?: AttachmentInput[], opts: { messageId?: string; quote?: string; skills?: SkillInvocationInput[]; delegated?: boolean; receiptSource?: string } = {}): Promise<"started" | "steered" | "stopped" | "none"> {
 		this.touch();
 		if ((this.busy || listSubagents(this.id).some((r) => isLiveSubagent(r.status))) && !files?.length && isStopCommand(text)) {
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "stop" } });
@@ -324,13 +252,14 @@ export class AgentRuntime {
 		const blocked = this.exactAgyError() ?? selectionError() ?? (this.busy ? undefined : this.outdatedThinkingError());
 		const s = blocked ? null : await this.ensure();
 		const error = blocked ?? this.exactAgyError() ?? selectionError();
+		if (opts.receiptSource && !owner(this.conversationId,opts.receiptSource)) return "none";
 		if (!s || error) {
 			if (error && opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "failed" } });
-			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: error ?? this.unavailableModel(), status: "error", meta: { action: "open-models" } });
+			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: error ?? this.unavailableModel(), status: "error", meta: { action: "open-models", turnSource: opts.receiptSource ?? opts.messageId } });
 			return "none";
 		}
 		const steer = isSessionBusy(s);
-		const question = steer && !files?.length ? this.pendingFreeTextQuestion() : undefined;
+		const question = steer && !opts.delegated && !files?.length ? this.pendingFreeTextQuestion() : undefined;
 		if (question) {
 			requests.resolve(question.id, { answer: text }, "user");
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "delivered", deliveredAt: Date.now() } });
@@ -344,21 +273,23 @@ export class AgentRuntime {
 			try {
 				skillCmd = skillCommand(s, opts.skills);
 			} catch (e) {
-				insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `本次选用的技能不可用：${e instanceof Error ? e.message : String(e)}`, status: "error" });
+				insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `本次选用的技能不可用：${e instanceof Error ? e.message : String(e)}`, status: "error", meta: {turnSource:opts.receiptSource ?? opts.messageId} });
 				return "none";
 			}
 		}
 		const unsent = (reason: string) => {
 			if (opts.messageId) {
-				this.steering = this.steering.filter((x) => x !== opts.messageId);
-				this.steerInputs.delete(opts.messageId);
-				this.pendingUserEntries = this.pendingUserEntries.filter((x) => x !== opts.messageId);
+				this.inputs.forget(opts.messageId);
 				updateMessage(opts.messageId, { meta: { delivery: "failed" } });
 			}
-			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `本次未送达：${reason}`, status: "error" });
+			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `本次未送达：${reason}`, status: "error", meta: {turnSource:opts.receiptSource ?? opts.messageId} });
 		};
 		const input = await this.withAttachments(s, fullText, files, () => unsent("会话结束前未能送出图片。请重新发送。")).catch((e: unknown) => { unsent(modelErrorMessage(e)); });
 		if (!input) return "none";
+		if (opts.receiptSource && !owner(this.conversationId,opts.receiptSource)) {
+			if ("cancel" in input) input.cancel?.();
+			return "none";
+		}
 		const changed = selectionError();
 		if (changed) {
 			if ("cancel" in input) input.cancel?.();
@@ -367,28 +298,26 @@ export class AgentRuntime {
 		}
 		setAgentStatus(this.id, "running");
 		const queued = isSessionBusy(s);
-		if (queued && opts.messageId) {
-			this.steering.push(opts.messageId);
-			this.steerInputs.set(opts.messageId, input.text);
-			updateMessage(opts.messageId, { meta: { delivery: "queued" } });
-		}
-		// 记入待映射队列：Pi 落盘时按同一顺序回填 meta.piEntryId（插话要等到工具边界才落盘）
-		if (opts.messageId) this.pendingUserEntries.push(opts.messageId);
+		if (opts.messageId) this.inputs.stage(opts.messageId,input.text,queued,opts.receiptSource);
+		else if (opts.receiptSource) this.inputs.continueSource(opts.receiptSource);
 		// A delegated steer also locks the enclosing turn. A normal steer cannot unlock it.
 		if (!queued) this.delegated = !!opts.delegated;
 		else if (opts.delegated) this.delegated = true;
 		promptSession(s, input.text, input.images, skillCmd, input.once).catch((e: unknown) => {
 			if ("cancel" in input) input.cancel?.();
-			if (this.session !== s) return;
+			if (this.session !== s) { onReceiptTargetError(this.id,this.conversationId,e,opts.receiptSource ?? opts.messageId ?? null); return; }
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "failed" } });
 			if (opts.messageId) {
-				this.steering = this.steering.filter((x) => x !== opts.messageId);
-				this.steerInputs.delete(opts.messageId);
-				this.pendingUserEntries = this.pendingUserEntries.filter((x) => x !== opts.messageId);
+				this.inputs.forget(opts.messageId);
 			}
 			const error = modelErrorMessage(e);
-			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error } });
-			if (!isSessionBusy(s)) { onReceiptTargetError(this.id, this.conversationId, error); this.delegated = false; this.touch(); settleAgent(this.id); }
+			insertMessage({ agentId: this.id, conversationId: this.conversationId, role: "system", content: `出错了：${error}`, status: "error", meta: { kind: "model-error", error, turnSource:opts.receiptSource ?? opts.messageId } });
+			onReceiptTargetError(this.id,this.conversationId,error,opts.receiptSource ?? opts.messageId ?? null);
+			if (!isSessionBusy(s)) {
+				clearQueued(s);
+				this.inputs.settle(this.id,false,true);
+				this.delegated = false; this.touch(); settleAgent(this.id);
+			}
 		});
 		return queued ? "steered" : "started";
 	}
@@ -397,17 +326,7 @@ export class AgentRuntime {
 	 * 撤回一条还没送达的插话（单聊 / 群里成员的对话共用）：还在 Pi 的排队里就拿掉（其余的原样排回），
 	 * 助理永远看不到它；已经读到了（或这一轮已结束）返回 false。
 	 */
-	recallSteering(mid: string): boolean {
-		const s = this.session;
-		const mine = this.steerInputs.get(mid);
-		if (!s || !mine || !this.steering.includes(mid)) return false;
-		if (!recallQueuedSteer(s, mine)) return false;
-		sendIntentOf(s)?.unstage(mine);
-		this.steering = this.steering.filter((x) => x !== mid);
-		this.pendingUserEntries = this.pendingUserEntries.filter((x) => x !== mid);
-		this.steerInputs.delete(mid);
-		return true;
-	}
+	recallSteering(mid: string): boolean { return this.inputs.recall(this.session,mid); }
 
 	private pendingFreeTextQuestion() {
 		return db.prepare(`SELECT id FROM requests
@@ -479,7 +398,7 @@ export class AgentRuntime {
 	/** 停止：清掉没送达的插话，拒绝等待中的审批，中止模型请求和正在跑的工具（命令子进程、电脑操作随 abort 信号结束） */
 	async abort(opts: { scope?: "agent" | "conversation" } = {}) {
 		this.sessionRevision++;
-		if (!this.busy) onReceiptTargetSettled(this.id, this.conversationId, true);
+		this.inputs.stop();
 		// 先同步失效推进队列与在飞回调，不能等模型abort异步完成再取消。
 		cancelAdvances(this.id, this.conversationId);
 		// 用户说停：这个对话登记中的任务等待一并取消，避免停下后又被唤醒
@@ -489,7 +408,7 @@ export class AgentRuntime {
 		this.cancelPending("用户停止了任务");
 		killConversationJobs(this.conversationId); // 这个对话里转到后台的命令一起结束
 		if (this.session) await abortSession(this.session);
-		this.dropSteering("stopped");
+		this.inputs.clear(true);
 		this.delegated = false;
 		this.touch();
 		settleAgent(this.id);
@@ -505,6 +424,7 @@ export class AgentRuntime {
 	}
 	private clearSession(logTag?: string): Promise<void> {
 		const s = this.session;
+		this.inputs.rejectHidden();
 		this.unsub?.(); this.unsub = null; this.session = null; this.modelKey = "";
 		return s ? disposeSession(s).catch((e) => { if (logTag) console.warn(logTag, e); }) : Promise.resolve();
 	}
@@ -528,9 +448,20 @@ export class AgentRuntime {
 
 	/** 让助理在后台接着做一轮（指令对模型可见，聊天里不显示）。返回 false 表示这一轮没能触发（无会话/模型或 Pi 报错）——
 	 *  调用方（如任务等待唤醒）据此重试，而不是把“静默失败”当成已唤醒。 */
-	async nudge(text: string, opts: { onlyIdle?: boolean; allowEmpty?: boolean } = {}): Promise<boolean> {
+	async nudge(text: string, opts: { onlyIdle?: boolean; allowEmpty?: boolean; confirmDelivery?: boolean; receiptSource?:string } = {}): Promise<boolean> {
 		const s = await this.ensure();
 		if (!s || (opts.onlyIdle && isSessionBusy(s))) return false;
+		if (opts.confirmDelivery) {
+			const ack = this.inputs.expect(text,opts.receiptSource);
+			setAgentStatus(this.id,"running");
+			void triggerHidden(s,NUDGE_TYPE,text).then(() => {
+				if (!isSessionBusy(s)) this.inputs.ack(text,false);
+			}, () => {
+				this.inputs.ack(text,false);
+				this.touch(); settleAgent(this.id);
+			});
+			return ack;
+		}
 		this.allowEmptyNudge = !!opts.allowEmpty && !!opts.onlyIdle;
 		setAgentStatus(this.id, "running");
 		try {
@@ -553,6 +484,7 @@ export class AgentRuntime {
 
 /** 每个对话一个运行时（独立的 Pi 会话） */
 export const runtimes = new Map<string, AgentRuntime>();
+setTurnSourceReader(cid => runtimes.get(cid)?.inputSource);
 /** 某个对话结束一轮后：助理所有对话都空闲了才标记为空闲 */
 export function settleAgent(agentId: string) {
 	const busy = [...runtimes.values()].some((r) => r.id === agentId && r.busy);

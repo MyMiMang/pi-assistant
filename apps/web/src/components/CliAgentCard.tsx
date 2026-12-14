@@ -13,6 +13,7 @@ import { agyQuotaUnsupportedMessage, isLocalAgyPage, isOfficialUnsupportedReason
 import { AgyAccountsSection } from "./AgyAccountsSection";
 import { AgyEgressSection } from "./AgyEgressSection";
 import { ClaudeEgressSection } from "./ClaudeEgressSection";
+import { CliModelLimitsSection } from "./CliModelLimitsSection";
 import { CodexAccountsSection } from "./CodexAccountsSection";
 import { ProviderQuotaSection, deleteCachedProviderQuota } from "./ProviderQuotaSection";
 import { Badge, Button, Fold, Help, Input } from "./ui";
@@ -439,6 +440,7 @@ export function CliAgentCard({ kind, onChanged, onStatus }: { kind: CliKind; onC
 			{err && info && <div role="alert" className="break-words text-xs text-red-500">{err}</div>}
 			{kind === "claude-code" && <ClaudeEgressSection disabled={busy || !!info?.operation} onChanged={() => void check(false)} />}
 			{kind === "claude-code" && <ClaudeCustomModels onChanged={onChanged} />}
+			{info?.registered && <CliModelLimitsSection kind={kind} onChanged={onChanged} />}
 			{/* 装好但没登录时仅隐藏纯「需要登录」提示；真实登录/运行/安装/网络失败一律展示 */}
 			{info && shouldShowCliError(info, acpRequired) && (
 				<div className="break-all text-[11px] text-red-500" role="alert" data-testid={`${kind}-error`}>

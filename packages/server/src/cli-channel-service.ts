@@ -7,6 +7,7 @@
  */
 import { existsSync } from "node:fs";
 import { bus } from "./bus.ts";
+import { forgetCliProviderLimits } from "./cli-model-limits.ts";
 import { config, env } from "./config.ts";
 import { modelErrorMessage, type PiModels } from "./pi-adapter/index.ts";
 
@@ -111,7 +112,7 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 			}
 			channel?.disposeAll();
 			const registered = await a.register(models, command);
-			if (stopped || attempt !== generation) { registered.disposeAll(); models.unregisterProvider(a.id); return false; }
+			if (stopped || attempt !== generation) { registered.disposeAll(); models.unregisterProvider(a.id); forgetCliProviderLimits(models, a.id); return false; }
 			channel = registered;
 			registeredOn = models;
 			cache = undefined;
@@ -152,7 +153,7 @@ export function createCliChannelService<S extends { installed: boolean; loggedIn
 				channel = undefined;
 				registeredOn = undefined;
 				cache = undefined;
-				models.unregisterProvider(a.id);
+				models.unregisterProvider(a.id); forgetCliProviderLimits(models, a.id);
 				bus.emit({ type: "models.changed", provider: a.id });
 			}
 			const wasRegistered = !!channel && registeredOn === models;

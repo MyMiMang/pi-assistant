@@ -4,6 +4,7 @@
  * 和群聊 room_plan / room_project_start / room_project_done 同一套方案和交付卡，只是执行者是助理自己和它的帮手。
  */
 import { Type } from "typebox";
+import { projectOwner } from "../agent-receipts.ts";
 import { basename } from "node:path";
 import { deliverySummary } from "../rooms/logic.ts";
 import { scheduleSettlement } from "../memory/settlement.ts";
@@ -21,7 +22,7 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], de
 type Pi = { registerTool: (t: unknown) => void };
 const errText = (e: unknown) => (e instanceof Error ? (e.message === "not_found" ? "项目不存在。" : e.message) : String(e));
 
-export function chatProjectTools(agentId: string, conversationId: string | null, opts?: { isDelegatedTurn?: () => boolean; memoryContext?: WriteContext }) {
+export function chatProjectTools(agentId: string, conversationId: string | null, opts?: { isDelegatedTurn?: () => boolean; continueSource?: (source: string) => void; memoryContext?: WriteContext }) {
 	return (pi: Pi) => {
 		if (!conversationId || !isChatConversation(conversationId)) return;
 		const mine = (projectId: string) => {
@@ -63,6 +64,9 @@ export function chatProjectTools(agentId: string, conversationId: string | null,
 				if (confirmable && !userRepliedToCard(proj)) return text("用户还没回复这份方案，不能替用户确认。");
 				try {
 					const { revised } = confirmChatProject(conversationId, proj.id);
+					// 聊天确认已经在用户发起的回合内，只接回原委派，不能再唤醒一次。
+					const linked = projectOwner(conversationId, proj.card_message_id);
+					if (linked) opts?.continueSource?.(linked.source_message_id);
 					return text(revised ? `已确认，项目「${proj.title}」按新方案继续。` : `已确认，项目「${proj.title}」开始了：按方案的阶段推进，每个阶段做完用 chat_stage_done 标记。`);
 				} catch (e) {
 					return text(errText(e));

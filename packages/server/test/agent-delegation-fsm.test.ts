@@ -119,6 +119,7 @@ test("结算：有方案卡待确认不得误判完成；报错落失败分类",
 	assert.equal(failed.status, "fired");
 	assert.equal(failed.outcome, "error");
 	assert.ok(R.receiptPrompt(failed).includes("失败分类：auth"));
+	assert.match(R.receiptPrompt(failed), /重新登录/);
 });
 
 test("卡住预警：一次提醒、恢复活动回到进行中；重启标记中断", async () => {
@@ -153,7 +154,10 @@ test("续跑/返工：次数上限与非法状态拦截", async () => {
 	const msg = insertMessage({ agentId: b.id, conversationId: b.cid, role: "user", content: "再来一次" });
 	R.reopenDelegation(r.id, "resume", msg.id);
 	let cur = R.getAgentReceipt(r.id)!;
-	assert.equal(cur.phase, "running");
+	assert.equal(cur.phase, "queued");
+	assert.equal(cur.execution_gen, 2);
+	R.markReceiptStarted(cur.id, 2);
+	assert.equal(phase(cur.id), "running");
 	assert.equal(cur.retry_count, 1);
 	db.prepare("UPDATE agent_receipts SET retry_count=max_retries WHERE id=?").run(r.id);
 	db.prepare("UPDATE agent_receipts SET phase='failed' WHERE id=?").run(r.id);
@@ -164,6 +168,8 @@ test("续跑/返工：次数上限与非法状态拦截", async () => {
 	assert.equal(phase(done.id), "completed");
 	const again = insertMessage({ agentId: b.id, conversationId: b.cid, role: "user", content: "返工" });
 	R.reopenDelegation(done.id, "rework", again.id);
+	assert.equal(phase(done.id), "queued");
+	R.markReceiptStarted(done.id, 2);
 	assert.equal(phase(done.id), "running");
 	assert.equal(R.getAgentReceipt(done.id)!.retry_count, 0);
 });
@@ -215,7 +221,10 @@ test("HTTP：委派列表、取消与续跑", async () => {
 	R.onReceiptTargetError(target.id, target.cid, new Error("fetch failed"));
 	const ok = await fetch(`${base}/api/delegations/${r2.id}/resume`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: "重试" }) });
 	assert.equal(ok.status, 200);
-	assert.equal(phase(r2.id), "running");
+	assert.equal((await ok.json() as any).delegation.phase, "queued");
+	for (let i = 0; phase(r2.id) === "queued" && i < 500; i++) await new Promise(resolve => setTimeout(resolve, 10));
+	assert.ok(R.getAgentReceipt(r2.id)?.started_at);
+	assert.ok(["running", "completed"].includes(phase(r2.id)!));
 });
 
 test("等待用户：tick 巡检与重启恢复都不得误结算", async () => {
@@ -328,4 +337,35 @@ test("现场摘要：工具消息正文为空时用 meta 给出可读描述", as
 	const parsed = JSON.parse(text) as { scene: { role: string; text: string }[] };
 	assert.equal(parsed.scene.length, 2);
 	assert.ok(parsed.scene.some(s => s.text === "我先跑测试"), "普通正文原样保留");
+});
+
+test("同链替代仅限原调用与目标，现场封口到本轮错误；工具保留失败建议和投递信息",async()=>{
+	const a=agent(), b=agent(), c=agent();
+	const make=(who:typeof a)=>{
+		const origin=insertMessage({agentId:b.id,conversationId:b.cid,role:"user",content:"初次"});
+		const r=R.registerAgentReceipt({agentId:who.id,conversationId:who.cid,correlationId:"chain"},b.id,b.cid,origin.id);
+		insertMessage({agentId:b.id,conversationId:b.cid,role:"assistant",status:"error",meta:{error:"401 登录过期"}});
+		R.fireAgentReceipt(r.id);
+		return r;
+	};
+	const other=make(c), old=make(a);
+	insertMessage({agentId:b.id,conversationId:b.cid,role:"user",content:"私人闲聊不应出现"});
+	const tools=fakePi(a);
+	const status=await tools.get("agent_delegation_status")!.execute("check",{ delegationId:old.id });
+	const body=JSON.parse(status.content[0].text!);
+	assert.equal(body.executionGen,1);
+	assert.match(body.advice,/登录/);
+	assert.match(body.error,/401/);
+	assert.match(JSON.stringify(body.scene),/401/);
+	assert.doesNotMatch(JSON.stringify(body.scene),/私人闲聊/);
+	const count=()=>db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=?").get(b.cid)?.n;
+	const prev=count();
+	const send=(extra:Record<string,unknown>)=>tools.get("agent_delegate")!.execute("go",{targetAgent:b.id,task:"继续做",...extra});
+	await send({supersedesDelegationId:other.id});
+	assert.equal(count(),prev);
+	const next=JSON.parse((await send({correlationId:"chain"})).content[0].text!);
+	assert.ok(next.delegationId);
+	assert.equal(R.getAgentReceipt(old.id)?.superseded_by,next.delegationId);
+	assert.equal(R.getAgentReceipt(old.id)?.phase,"failed");
+	assert.equal(R.getAgentReceipt(other.id)?.superseded_by,null);
 });

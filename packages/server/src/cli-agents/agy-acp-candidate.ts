@@ -60,6 +60,7 @@ export interface AgyAcpCandidateOptions {
 	/** 调用前闸门（按进程身份判定）；不给 = 只拦旧账号进程 */
 	toolGate?: (call: { toolUseId: string; name: string; args: unknown }, ctx: { pid: number | undefined; scope: string | null; key: string }) => { content: Array<{ type: "text"; text: string }>; isError?: boolean } | null;
 	processHooks?: AcpDeps["processHooks"];
+	onContextWindowObserved?: AcpDeps["onContextWindowObserved"];
 	models: CliModelSpec[];
 	notFound: string;
 	/** Pi 模型 id → 官方 ACP 认识的模型 id（家族 + 思考档位合并成变体 ID） */
@@ -171,6 +172,7 @@ export function createAgyAcpCandidate(o: AgyAcpCandidateOptions): AgyAcpCandidat
 			...(o.retirePerTurn ? { retirePerTurn: true } : {}),
 			toolGate: o.toolGate ?? agyAcpToolGate(o),
 			processHooks: o.processHooks,
+			onContextWindowObserved: o.onContextWindowObserved,
 			bridgeBaseUrl: o.bridgeBaseUrl,
 			command: o.command,
 			// 前置参数与子命令分开：acp.ts 最终拼 `[...commandArgs, ...profile.args]`，两边都别带 "acp" 重复

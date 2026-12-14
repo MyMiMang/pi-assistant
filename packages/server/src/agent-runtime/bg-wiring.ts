@@ -1,3 +1,4 @@
+import { linkWork, workOwner } from "./delegation-evidence.ts";
 /**
  * 长命令转后台的接线（逻辑在 ../bg-jobs.ts，Pi 部分在 ../pi-adapter/bg-shell.ts，设计见 docs/design/background-commands.md）：
  * - 所有者键：单聊 / 群里成员的对话 `conv:<对话>`（跨会话重建保留，停止时整批结束）；帮手 / 后台任务 / 巡检不转后台（没人插话，照旧等命令跑完）；
@@ -8,7 +9,6 @@ import { db } from "../db.ts";
 import { insertMessage } from "../messages.ts";
 import { bgHooks, jobLine, type BgJob, type BgOwner, killOwner } from "../bg-jobs.ts";
 import { injectContext, isSessionBusy } from "../pi-adapter/index.ts";
-import { sendBgResult } from "../pi-adapter/bg-shell.ts";
 import { roomHooks } from "./room-hooks.ts";
 import { runtime } from "./agent-runtime.ts";
 
@@ -43,17 +43,22 @@ async function deliver(j: BgJob, tail: string) {
 	const ok = j.status === "done";
 	insertMessage({ agentId: j.agentId, conversationId: j.conversationId, role: "system", content: `后台命令${ok ? "结束" : j.status === "timeout" ? "超时结束" : "出错结束"}：${short}`, meta: { system: "bg-job", jobId: j.id, jobStatus: j.status } });
 	const r = runtime(j.agentId, j.conversationId);
-	const s = await r.ensure();
-	if (!s) return;
 	const text = endNote(j, tail);
 	// 群里成员的对话：回合由群调度管，空闲时不自己开口，留到他下次发言前给他看
-	if (roomHooks?.info(j.agentId, j.conversationId) && !isSessionBusy(s)) return void (await injectContext(s, BG_NOTE_TYPE, text));
-	await r.deliverBgResult(text);
+	if (roomHooks?.info(j.agentId, j.conversationId)) {
+		const s = await r.ensure();
+		if (!s) return;
+		if (!isSessionBusy(s)) return void (await injectContext(s, BG_NOTE_TYPE, text));
+	}
+	await r.deliverBgResult(text, workOwner(j.conversationId, j.id)?.source_message_id);
 }
 
 /** 启动时调用一次：挂上持久化 / 通知钩子，并把上次没跑完的作业标成「中断」 */
 export function initBackgroundJobs() {
-	bgHooks.onStart = (j) => void db.prepare("INSERT OR REPLACE INTO bg_jobs(id, agent_id, conversation_id, command, status, started_at) VALUES(?,?,?,?,?,?)").run(j.id, j.agentId, j.conversationId, j.command.slice(0, 2000), "running", j.startedAt);
+	bgHooks.onStart = (j) => {
+		db.prepare("INSERT OR REPLACE INTO bg_jobs(id, agent_id, conversation_id, command, status, started_at) VALUES(?,?,?,?,?,?)").run(j.id, j.agentId, j.conversationId, j.command.slice(0, 2000), "running", j.startedAt);
+		if (j.conversationId) linkWork(j.conversationId,j.id);
+	};
 	bgHooks.onFinish = (j) => void db.prepare("UPDATE bg_jobs SET status = ?, ended_at = ?, exit_code = ? WHERE id = ?").run(j.status, j.endedAt ?? Date.now(), j.exitCode ?? null, j.id);
 	bgHooks.onEnd = (j, tail) => void deliver(j, tail).catch((e) => console.warn("[bg-job] 结果没能交给助理：", e instanceof Error ? e.message : e));
 	db.prepare("UPDATE bg_jobs SET status = 'interrupted', ended_at = ?, told = 0 WHERE status = 'running'").run(Date.now());

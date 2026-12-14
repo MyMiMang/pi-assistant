@@ -31,10 +31,11 @@ export type AgentEvent =
 	| { type: "tool_start"; id: string; name: string; args: Record<string, unknown> }
 	| { type: "tool_end"; id: string; name: string; isError: boolean; resultText: string }
 	| { type: "tool_update"; id: string; name: string } /** 工具还在跑又有新输出（长命令持续打印）：只当「有动静」，内容不转发 */
-	| { type: "settled"; aborted: boolean }
+	| { type: "settled"; aborted: boolean; error?: string }
 	| { type: "context_recovery"; entryId: string; recovering: boolean; outcome?: "recovered" | "handed_off" }
 	/** 一条用户消息真正进入了模型上下文（插话在下一个工具边界送达时触发） */
 	| { type: "user_start"; text: string }
+	| { type:"custom_start"; customType:string; text:string }
 	/**
 	 * 一条消息写进 Pi 会话文件后，它对应的 entry id（app 消息 ↔ Pi entry 的可信映射，用于「从消息另开会话分支」）。
 	 * 监听器先于 Pi 的持久化触发，所以这里在持久化之后的微任务里，用公开 `SessionManager.getEntries()`
@@ -81,6 +82,7 @@ export function subscribeSession(session: AgentSession, listener: (e: AgentEvent
 			}
 			case "message_start":
 				if (ev.message?.role === "assistant") { streamed = ""; fn({ type: "assistant_start" }); }
+				else if (ev.message?.role === "custom") fn({ type:"custom_start",customType:ev.message.customType,text:messageText(ev.message) });
 				else if (ev.message?.role === "user") fn({ type: "user_start", text: messageText(ev.message) });
 				break;
 			case "message_update":

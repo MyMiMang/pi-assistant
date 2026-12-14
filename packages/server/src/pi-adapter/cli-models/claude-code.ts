@@ -31,6 +31,8 @@ export const CLAUDE_CODE_PROVIDER = "claude-code";
 export const CLAUDE_CODE_API = "claude-code-cli";
 
 export interface ClaudeCodeDeps {
+	contextOverride?: (modelId: string) => { autoCompactLimit?: number } | undefined;
+	onContextWindowObserved?: (modelId: string, limits: { contextWindow: number; maxTokens?: number }) => void;
 	/** 数据目录：对照表放 `<dataDir>/cli-models/claude-sessions.json`，没给 cwd 时工作目录放 `<dataDir>/cli-models/work` */
 	dataDir: string;
 	commandArgs?: () => string[];
@@ -54,6 +56,7 @@ export interface ClaudeCodeDeps {
 type Item = ClaudeEvent | { type: "exit"; exit: ClaudeExit };
 
 interface ClaudeLive extends CliLive {
+	modelId: string;
 	run: ClaudeRun;
 	claudeSessionId?: string;
 	lastStop?: string;
@@ -76,7 +79,9 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 			const cwd = (deps.cwd ?? (() => join(deps.dataDir, "cli-models", "work")))();
 			mkdirSync(cwd, { recursive: true }); // 目录不存在时 spawn 会报 ENOENT
 			const baseEnv = managedCliEnv(deps.dataDir, "claude-code", { baseEnv: deps.baseEnv });
-			const { env, release } = await prepareClaudeEnv(buildClaudeEnv({ baseEnv, command, extra: deps.extraEnv?.() }), { conversation: true, signal: req.signal });
+			const compact = req.oneShot ? undefined : deps.contextOverride?.(req.model)?.autoCompactLimit;
+			const extra = { ...deps.extraEnv?.(), ...(compact && { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compact) }) };
+			const { env, release } = await prepareClaudeEnv(buildClaudeEnv({ baseEnv, command, extra }), { conversation: true, signal: req.signal });
 			try {
 				req.signal?.throwIfAborted();
 				const run = new ClaudeRun({
@@ -93,7 +98,7 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 					preparedEnv: env,
 					bridge: deps.bridge ?? toolBridge,
 				});
-				const lr: ClaudeLive = { key: req.key, run, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite };
+				const lr: ClaudeLive = { modelId: req.model, key: req.key, run, queue, pendingIds: new Set(), dead: false, offs: [], composite: req.composite };
 				void run.done.then((exit) => {
 					release();
 					queue.push({ type: "exit", exit });
@@ -127,6 +132,7 @@ function claudeBackend(deps: ClaudeCodeDeps): CliBackend<ClaudeLive> {
 				return [{ type: "responded" }];
 			}
 			if (item.type === "result") {
+				if (item.modelLimits) deps.onContextWindowObserved?.(lr.modelId, item.modelLimits);
 				if (item.isError) return [{ type: "fail", reason: "error", message: describeClaudeError(item.text), resumeFailed: RESUME_FAILED.test(item.text), fallbackUsage: item.usage }];
 				return [{ type: "finish", reason: lr.lastStop === "max_tokens" ? "length" : "stop", sessionId: item.sessionId || lr.claudeSessionId, fallbackUsage: item.usage }];
 			}
@@ -182,7 +188,9 @@ export async function registerClaudeCodeModels(models: PiModels, channel: Claude
 			thinkingLevelMap: thinkingMapOf(m.efforts),
 			image: true,
 			contextWindow: m.contextWindow,
-			maxTokens: 64_000,
+			contextWindowSource: m.contextWindowSource,
+			maxTokens: m.maxTokens ?? 64_000,
+			maxTokensSource: m.maxTokens ? "official" : "default",
 		})),
 	});
 	return list;

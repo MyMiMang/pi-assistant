@@ -2,14 +2,16 @@ import { SubagentTasks } from "./Subagents";
 import { AgentStatusLine } from "./MemberStatus";
 import { JumpToLatest } from "./JumpToLatest";
 import { HostControlBar, HostTierButton } from "./HostControl";
-import { DelegationBar } from "./DelegationBar";
+import { DelegationBar, formatDelegationActionError, useChatDelegationLink, usePendingDelegationJump } from "./DelegationBar";
+import { ContinueDelegationBar, IncomingDelegationBar } from "./IncomingDelegationBar";
+import type { DelegationItem } from "./delegation-helpers";
 import { ModelPicker } from "./ModelPicker";
 import { openAgentDetails } from "./InfoPane";
 import { WorkspaceButton } from "./WorkspaceStart";
 import { ContextRing } from "./ContextRing";
 import { ArrowUp, Menu, Square, Users } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, upload } from "../api";
+import { ApiError, api, upload } from "../api";
 import { t } from "../i18n";
 import { useStore } from "../store";
 import { resolveLayout, useWindowWidth } from "../layout";
@@ -80,6 +82,8 @@ export default function Chat({ agentId }: { agentId: string }) {
 	}, []);
 	const locateMsg = useCallback((mid: string) => locateAgentMessage(cbRef.current.convId, mid), []);
 	const { jump, retry: retryJump, jumpState, searchJump, clear, latest, readingHistory } = useMessageJump(scroller, locateMsg, openWindow, rKey, stick);
+	usePendingDelegationJump(agentId, convId, !!st?.loaded, jump);
+	const delLink = useChatDelegationLink(rKey, () => composer.current?.focus());
 	const returnLatest = useCallback(async () => {
 		const ok = await useStore.getState().returnToLatest(cbRef.current.agentId);
 		if (ok) latest();
@@ -209,6 +213,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 			</header>
 			<HostControlBar />
 			<DelegationBar agentId={agentId} conversationId={convId} />
+			<IncomingDelegationBar agentId={agentId} conversationId={convId} continueId={delLink.continueTarget?.delegationId ?? null} ordinarySent={delLink.ordinarySent} onJumpMessage={jump} onSelectContinue={delLink.selectContinue} onInvalidContinue={delLink.clearContinue} onClearOrdinarySent={delLink.clearOrdinary} />
 			<div
 				ref={scroller}
 				className="pa-scroll"
@@ -299,7 +304,7 @@ export default function Chat({ agentId }: { agentId: string }) {
 					</button>
 				</div>
 			)}
-			<Composer onSend={() => { if (!st?.window?.hasNewer) latest(); }} onSentInHistory={historySend.markSent} historySend={historySend.state} onViewLatest={() => void historySend.viewLatest()} onDismissHistorySend={historySend.dismiss} ref={composer} agentId={agentId} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
+			<Composer onSend={() => { if (!st?.window?.hasNewer) latest(); }} onBeforeSend={delLink.clearOrdinary} onOrdinarySent={delLink.noteOrdinarySent} onContinueConflict={delLink.refreshOnConflict} continueTarget={delLink.continueTarget} onCancelContinue={delLink.clearContinue} onSentInHistory={historySend.markSent} historySend={historySend.state} onViewLatest={() => void historySend.viewLatest()} onDismissHistorySend={historySend.dismiss} ref={composer} agentId={agentId} name={agent.name} model={agent.model?.id} running={running} drag={drag} replyKey={rKey} replyLabel={replyLabel} onJump={jump} jumpState={jumpState} onRetryJump={retryJump} wrapRef={composerWrap} />
 		</div>
 	);
 }
@@ -317,8 +322,9 @@ function ThreadSkeleton() {
 }
 
 // ------------------------------------------------------------------ 悬浮输入框：拖拽文件 / 粘贴图片
-function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void; focus: (atEnd?: boolean) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
+function Composer({ onSend, onBeforeSend, onOrdinarySent, onContinueConflict, continueTarget, onCancelContinue, onSentInHistory, historySend, onViewLatest, onDismissHistorySend, agentId, name, model, running, drag, ref, replyKey, replyLabel, onJump, jumpState, onRetryJump, wrapRef }: { onSend: () => void; onBeforeSend: () => void; onOrdinarySent: (m: Message) => void; onContinueConflict: () => void; continueTarget: DelegationItem | null; onCancelContinue: () => void; onSentInHistory: () => void; historySend: null | "sent" | "loading" | "error"; onViewLatest: () => void; onDismissHistorySend: () => void; agentId: string; name: string; model?: string; running: boolean; drag: boolean; ref: React.Ref<{ addFiles: (f: FileList | File[]) => void; focus: (atEnd?: boolean) => void }>; replyKey: string; replyLabel: string | null; onJump: (id: string) => void; jumpState: { s: "loading" | "notfound" | "error" } | null; onRetryJump: () => void; wrapRef?: React.RefObject<HTMLDivElement | null> }) {
 	const [sendErr, setSendErr] = useState("");
+	const agents = useStore((s) => s.agents);
 	// 草稿按「助理 + 对话」分桶（replyKey 复用回复草稿的键）：切对话 / fork 切换不丢字、不串对话
 	const draftKey = replyKey;
 	const text = useComposerDrafts((s) => s.drafts[draftKey] ?? "");
@@ -342,27 +348,42 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 			if (atEnd) el.setSelectionRange(el.value.length, el.value.length);
 		});
 	}, []);
-	const send = useQueuedComposerSend({
+	const send = useQueuedComposerSend<DelegationItem | null>({
 		draftKey,
 		replyKey,
 		files,
 		uploading,
 		setFiles,
 		clearFiles: clear,
+		extra: continueTarget,
+		onClearExtra: onCancelContinue,
 		onError: setSendErr,
-		onSubmit: ({ text: curText, files: curFiles, quote: curQuote, clientId }) => {
+		onSubmit: ({ text: curText, files: curFiles, quote: curQuote, extra: curContinue, clientId }) => {
 			const state = useStore.getState();
 			const convId = state.convs[agentId]?.current ?? state.msgState[agentId]?.conv ?? state.agents.find((a) => a.id === agentId)?.conversation_id ?? null;
-			const body = agentSendBody(curText, curFiles.map((f) => f.fileId), convId, curQuote?.messageId, clientId);
+			const activeContinue = curContinue && curContinue.targetAgentId === agentId && (!convId || curContinue.targetConversationId === convId) ? curContinue : null;
+			const body = agentSendBody(curText, curFiles.map((f) => f.fileId), convId, curQuote?.messageId, clientId, activeContinue ? { continueDelegationId: activeContinue.delegationId, expectedVersion: activeContinue.stateVersion } : null);
 			onSend();
+			onBeforeSend();
 			focusTa();
 			state.addOptimisticAgentMessage(agentId, convId, optimisticMessage(clientId, curText, curFiles, curQuote, { agentId, convId }));
 			return {
 				post: async () => {
-					const res = await api<Message>(`/api/agents/${agentId}/messages`, { method: "POST", json: body });
-					const stNow = useStore.getState();
-					stNow.reconcileAgentMessage(agentId, clientId, res);
-					if (stNow.msgState[agentId]?.window?.hasNewer) onSentInHistory();
+					try {
+						const res = await api<Message & { delegation?: DelegationItem }>(`/api/agents/${agentId}/messages`, { method: "POST", json: body });
+						const stNow = useStore.getState();
+						stNow.reconcileAgentMessage(agentId, clientId, res);
+						const inHistory = !!stNow.msgState[agentId]?.window?.hasNewer;
+						if (inHistory) onSentInHistory();
+						if (!activeContinue && !inHistory && res?.id && (!res.conversation_id || !convId || res.conversation_id === convId)) onOrdinarySent(res);
+						else if (res?.delegation) stNow.handle({ type: "agent_receipt.updated", delegation: res.delegation });
+					} catch (e) {
+						if (activeContinue && e instanceof ApiError && e.status === 409) {
+							onContinueConflict();
+							throw new ApiError(409, formatDelegationActionError(e, "委派状态已更新，未能续跑，已为你刷新").message, e.data);
+						}
+						throw e;
+					}
 				},
 				rollbackOptimistic: () => useStore.getState().removeOptimisticAgentMessage(agentId, clientId),
 			};
@@ -376,6 +397,11 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 			clearReplyDraft(replyKey);
 			return true;
 		}
+		if (e.key === "Escape" && continueTarget) {
+			e.preventDefault();
+			onCancelContinue();
+			return true;
+		}
 		return false;
 	}, replyKey);
 	if (ref && typeof ref === "object") (ref as React.RefObject<{ addFiles: typeof addFiles; focus: typeof focusTa } | null>).current = { addFiles, focus: focusTa };
@@ -384,6 +410,7 @@ function Composer({ onSend, onSentInHistory, historySend, onViewLatest, onDismis
 			<div className={cx("pa-composer @container", drag && "drag")}>
 				{drag && <div className="pointer-events-none pb-2 text-center text-sm text-accent">松开即可把文件发给 {name}</div>}
 				{quote && <ReplyBar reply={quote} quoteLabel={replyLabel} mentionLabel={null} onCancel={() => { clearReplyDraft(replyKey); focusTa(); }} onJump={onJump} jump={jumpState ? { s: jumpState.s, retry: onRetryJump } : null} />}
+				{continueTarget && <ContinueDelegationBar item={continueTarget} agents={agents} onCancel={() => { onCancelContinue(); focusTa(); }} />}
 				{historySend && <HistorySendNotice state={historySend} onViewLatest={onViewLatest} onDismiss={onDismissHistorySend} />}
 				{sendErr && <div className="pb-2 text-xs text-red-600 dark:text-red-400" data-testid="send-error">{sendErr}</div>}
 				<AttachTray files={files} pending={pending} uploading={uploading} error={upErr} onRemove={(id) => setFiles((x) => x.filter((y) => y.fileId !== id))} onRemovePending={removePending} />

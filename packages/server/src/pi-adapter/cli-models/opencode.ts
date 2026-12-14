@@ -3,7 +3,8 @@
  * 启动方式（参数 / 白名单环境 / 配置文件）在 `cli-agents/opencode-launch.ts`，模型列表来自 `opencode models --verbose`（`cli-agents/opencode-models.ts`）。
  * Pi 里的模型 id = OpenCode 的 `<provider>/<model>`（如 `opencode-go/deepseek-v4.1-flash`），名字带来源：Zen 免费 / Zen 按量 / Go 套餐 / 用户自己登录的 provider。
  */
-import { opencodeProfile } from "../../cli-agents/opencode-launch.ts";
+import { createHash } from "node:crypto";
+import { createOpencodeProfile, opencodeProfile, opencodeProviderLimits, type OpencodeOverrides } from "../../cli-agents/opencode-launch.ts";
 import { opencodeThinkingMap, type OpencodeModel } from "../../cli-agents/opencode-models.ts";
 import type { PiModels } from "../index.ts";
 import { createAcpChannel, type AcpChannelConfig, type AcpDeps } from "./acp.ts";
@@ -22,8 +23,20 @@ export const opencodeChannelConfig: AcpChannelConfig = {
 	resumeFailed: /session[^\n]*(not found|does not exist|unknown|invalid)|(not found|no such|unknown)[^\n]*session/i,
 };
 
-export type OpencodeDeps = AcpDeps;
-export const createOpencodeChannel = (deps: OpencodeDeps) => createAcpChannel(opencodeChannelConfig, deps);
+export type OpencodeDeps = AcpDeps & { contextOverrides?: () => OpencodeOverrides };
+export function createOpencodeChannel(deps: OpencodeDeps) {
+	const overrides = deps.contextOverrides;
+	if (!overrides) return createAcpChannel(opencodeChannelConfig, deps);
+	return createAcpChannel({
+		...opencodeChannelConfig,
+		profile: createOpencodeProfile(overrides),
+		// 线程对照表只保留指纹，不复制其他模型的设置；排序与实际配置一致。
+		sessionPolicy: () => {
+			const config = opencodeProviderLimits(overrides());
+			return config ? createHash("sha256").update(JSON.stringify(config)).digest("hex") : "";
+		},
+	}, deps);
+}
 export type OpencodeChannel = ReturnType<typeof createOpencodeChannel>;
 
 /** 用 `opencode models --verbose` 的结果（重新）注册 `opencode` 渠道；重新检测时再调一次就刷新列表。 */
@@ -38,7 +51,9 @@ export async function registerOpencodeModels(models: PiModels, channel: Opencode
 		predictFrame: channel.predictFrame,
 		models: list.map((m) => {
 			const map = opencodeThinkingMap(m.efforts);
-			return { id: m.id, name: m.name, reasoning: !!map && Object.values(map).some(Boolean), thinkingLevelMap: map, image: m.image, contextWindow: m.contextWindow, maxTokens: m.maxTokens };
+			return { id: m.id, name: m.name, reasoning: !!map && Object.values(map).some(Boolean), thinkingLevelMap: map, image: m.image,
+				contextWindow: m.contextWindow, contextWindowSource: m.contextWindowSource,
+				maxTokens: m.maxTokens, maxTokensSource: m.maxTokensSource };
 		}),
 	});
 }

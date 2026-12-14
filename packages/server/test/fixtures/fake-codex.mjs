@@ -55,7 +55,7 @@ const serverRequest = (method, params) => new Promise((resolve) => {
 });
 const note = (method, params) => out({ method, params });
 const usage = { totalTokens: 127, inputTokens: 100, cachedInputTokens: 3, cacheWriteInputTokens: 4, outputTokens: 20, reasoningOutputTokens: 5 };
-const tokenUsage = (threadId, turnId) => note("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total: usage, last: usage, modelContextWindow: 258400 } });
+const tokenUsage = (threadId, turnId) => note("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total: usage, last: usage, modelContextWindow: scenario() === "limits-live" ? 393216 : 258400 } });
 async function say(threadId, turnId, itemId, text) {
 	note("item/started", { threadId, turnId, item: { type: "agentMessage", id: itemId, text: "" } });
 	for (const part of text.match(/.{1,6}/gs) ?? []) note("item/agentMessage/delta", { threadId, turnId, itemId, delta: part });
@@ -143,7 +143,7 @@ async function runTurn(threadId, turnId, input) {
 
 const handlers = {
 	initialize: () => ({ userAgent: "fake/0.161.0", codexHome: "/tmp/fake", platformFamily: "unix", platformOs: "macos" }),
-	"config/read": () => ({ config: { model: "x", ...(mcp.length ? { mcp_servers: Object.fromEntries(mcp.map((n) => [n, { command: "x" }])) } : {}) }, origins: {} }),
+	"config/read": () => ({ config: { model: "x", ...(scenario() === "limits-official" && { model_context_window: 480000, model_auto_compact_token_limit: 410000 }), ...(mcp.length ? { mcp_servers: Object.fromEntries(mcp.map((n) => [n, { command: "x" }])) } : {}) }, origins: {} }),
 	"account/rateLimits/read": () => ({ ordinaryUsageAllowed: true, rateLimits: { planType: "plus", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 60, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } }),
 	"model/list": () => ({
 		data: [
@@ -152,6 +152,7 @@ const handlers = {
 			{ id: "hidden-one", model: "hidden-one", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], inputModalities: ["text"] },
 		].map((model) => {
 			const sc = scenario();
+			if (sc === "limits-official" && model.isDefault) return { ...model, maxContextTokens: 520000 };
 			if (sc === "models-extended") return model.isDefault ? {
 				...model, supportedReasoningEfforts: [...model.supportedReasoningEfforts, "ultra", "persistent"],
 				defaultReasoningEffort: "medium", defaultServiceTier: "default", serviceTiers: [{ id: "default" }],

@@ -13,8 +13,10 @@ import { after, before, test } from "node:test";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Message, type Model, type SimpleStreamOptions, type ToolResultMessage, type UserMessage } from "@earendil-works/pi-ai";
-import { Type } from "../src/pi-adapter/index.ts";
-import { OPENCODE_API, OPENCODE_PROVIDER, createOpencodeChannel } from "../src/pi-adapter/cli-models/opencode.ts";
+import { PiModels, Type } from "../src/pi-adapter/index.ts";
+import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { cliLimitOverrides, getCliModelLimitMeta, observeCliModelLimit, saveCliModelLimit } from "../src/cli-model-limits.ts";
+import { OPENCODE_API, OPENCODE_PROVIDER, createOpencodeChannel, registerOpencodeModels } from "../src/pi-adapter/cli-models/opencode.ts";
 import type { Env } from "../src/routes/common.ts";
 import { mountToolBridgeRoutes } from "../src/routes/tool-bridge.ts";
 
@@ -331,6 +333,42 @@ test("运行目录和环境：配置文件 0600 在 0700 目录、系统提示�
 	assert.ok(!JSON.stringify([d.argv, d.envKeys]).includes("绝密提示"), "系统提示不在命令行 / 环境变量里");
 	assert.ok(!d.envKeys.some((k: string) => /API_KEY|TOKEN|SECRET/.test(k)), "不带密钥");
 	setScenario("text");
+});
+
+test("OpenCode：usage_update 校准，窗口覆盖只在下轮换进程；配置不变复用，删除后恢复自动", async t => {
+	setScenario("text");
+	const registry = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
+	const p = OPENCODE_PROVIDER, id = "opencode/beam-free";
+	const ch = createOpencodeChannel({
+		dataDir, command: () => FAKE, bridgeBaseUrl: () => baseUrl, extraEnv,
+		contextOverrides: () => cliLimitOverrides(registry, p),
+		onContextWindowObserved: (mid, contextWindow) => observeCliModelLimit(registry, p, mid, { contextWindow }),
+	});
+	t.after(() => ch.disposeAll());
+	await registerOpencodeModels(registry, ch, [{id, name: id, providerID: "opencode", image: true, efforts: [], contextWindow: 128000, maxTokens: 16000}]);
+	const before = launches().length;
+	const history: Message[] = [];
+	const step = async () => {
+		history.push(user("测试窗口 " + history.length));
+		const r = await run(ctx([...history]), { sessionId: "opencode-limits" }, model(id), ch);
+		assert.equal(r.message.stopReason, "stop", r.message.errorMessage ?? "");
+		history.push(r.message);
+		return JSON.parse(readFileSync(launches().at(-1)!.configPath, "utf8"));
+	};
+	assert.equal((await step()).provider, undefined);
+	assert.equal(getCliModelLimitMeta(registry, p, id)?.contextWindowSource, "learned");
+	assert.equal(registry.getModel(p, id)?.contextWindow, 200000);
+	assert.ok(saveCliModelLimit(registry, p, { modelId: id, contextWindow: 250000, maxTokens: 24000 }));
+	assert.equal(launches().length, before + 1);
+	assert.deepEqual((await step()).provider.opencode.models["beam-free"].limit, { context: 250000, output: 24000 });
+	assert.equal(launches().length, before + 2);
+	await step();
+	assert.equal(launches().length, before + 2);
+	assert.equal(registry.getModel(p, id)?.contextWindow, 250000);
+	assert.ok(saveCliModelLimit(registry, p, { modelId: id }, true));
+	assert.equal((await step()).provider, undefined);
+	assert.equal(launches().length, before + 3);
+	assert.equal(registry.getModel(p, id)?.contextWindow, 200000);
 });
 
 test("关闭渠道：所有长驻进程结束，运行目录一个不剩", async () => {

@@ -11,8 +11,12 @@ import { isManagedCompaction, resetManagedCompaction } from "../pi-adapter/compa
 import { touchDelegationActivity } from "../agent-receipts.ts";
 
 /** 把一个 Pi 会话的事件落盘并广播。 */
-export function bindSession(session: AgentSession, agentId: string, conversationId: string | null, taskId: string | null, onSettled: (aborted: boolean) => void, subagentId?: string, pendingUserEntries?: string[], fastTracker?: FastTracker, allowEmpty?: () => boolean) {
-	const insert = (m: Parameters<typeof insertMessage>[0]) => insertMessage({ ...m, subagentId });
+export function bindSession(session: AgentSession, agentId: string, conversationId: string | null, taskId: string | null, onSettled: (aborted: boolean, error?: string) => void, subagentId?: string, pendingUserEntries?: string[], fastTracker?: FastTracker, allowEmpty?: () => boolean, source?: () => string | undefined) {
+	const insert = (m: Parameters<typeof insertMessage>[0]) => {
+		const turnSource = source?.();
+		return insertMessage({ ...m, subagentId, ...(turnSource ? {meta:{...m.meta, turnSource}} : {}) });
+	};
+	const activity = () => { if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId, undefined, source?.()); };
 	let cur: { id: string; text: string; thinking: string; flushAt: number; sealed?: boolean } | null = null;
 	let nativeMode = false;
 	const native = nativeAcpMessages((m) => insert({ ...m, agentId, conversationId, taskId }));
@@ -75,13 +79,13 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			case "assistant_start": {
 				// 先写库再显示：先插入空的“流式中”消息
-				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
+				activity();
 				nativeMode = false;
 				startFragment();
 				break;
 			}
 			case "text_delta":
-				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
+				activity();
 				if (nativeMode && (!cur || cur.sealed)) startFragment();
 				if (!cur) break;
 				cur.text += e.delta;
@@ -93,7 +97,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			case "thinking_delta":
 				// 只有思考、不吐正文也是真在干活：照常记活跃，避免误报「疑似卡住」。
-				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
+				activity();
 				// 原生思考：App 里实时显示在可折叠的「思考」里（不进正文、不发到外部渠道）
 				if (nativeMode && (!cur || cur.sealed)) startFragment();
 				if (!cur) break;
@@ -105,7 +109,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				}
 				break;
 			case "native_tool": {
-				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
+				activity();
 				nativeMode = true;
 				runVisible = true;
 				// 只在新步骤出现时封存正文；同一步更新不切片，不造额外分组 / 偏移。
@@ -123,7 +127,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			}
 			case "assistant_end": {
-				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
+				activity();
 				// 服务可能直接结束而没有start；正文、失败或空最终结果也必须照常落库。
 				if (!cur) {
 					const m = insert({ agentId, conversationId, taskId, role: "assistant", content: "", status: "streaming" });
@@ -143,7 +147,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				const { text, thinking: inline } = splitThinking(nativeMode ? cur.text : e.text);
 				// assistant_end 已统一检测未执行的工具调用；无 delta 的渠道也保留最终思考块。
 				const thinking = [nativeMode ? cur.thinking.trim() : e.thinking || cur.thinking.trim(), inline].filter(Boolean).join("\n\n");
-				const meta = { model: `${e.provider}/${e.model}`, ...(usage ? { usage } : {}), ...(thinking ? { thinking: thinking.slice(0, 20000) } : {}), ...(fm ? { fast: fm } : {}) };
+				const meta = { ...(e.hasToolCalls ? {toolStep:true} : {}), model: `${e.provider}/${e.model}`, ...(usage ? { usage } : {}), ...(thinking ? { thinking: thinking.slice(0, 20000) } : {}), ...(fm ? { fast: fm } : {}) };
 				lastAssistantMid = cur.id;
 				if (text.trim() || thinking || (e.hasToolCalls && !e.error)) runVisible = true;
 				if (e.error && !e.aborted) lastErrorMid = cur.id;
@@ -165,8 +169,9 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 			case "entry_id":
 				mapEntry(e);
 				break;
+			case "tool_update": activity(); break;
 			case "tool_start": {
-				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
+				activity();
 				// Model-only capability activation belongs to Pi history, not the chat timeline.
 				if (e.name === "activate_tools") break;
 				runVisible = true;
@@ -175,7 +180,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 				break;
 			}
 			case "tool_end": {
-				if (conversationId && !taskId && !subagentId) touchDelegationActivity(conversationId);
+				activity();
 				const mid = tools.get(e.id);
 				if (mid) updateMessage(mid, { status: e.isError ? "error" : "done", meta: { result: e.resultText.slice(0, 4000) } });
 				// 不从 tools 里删：toolResult 的 entry id 在 message_end 之后才到，那时还要用它落 meta.piEntryId（落完再删）
@@ -209,7 +214,7 @@ export function bindSession(session: AgentSession, agentId: string, conversation
 					updateMessage(cur.id, { content: cur.text, status: e.aborted ? "interrupted" : "error", meta: { ...(cur.thinking ? { thinking: cur.thinking.slice(0, 20000) } : {}), ...(!e.aborted ? { error: "回复流意外结束，服务未提供具体原因" } : {}) } });
 					cur = null;
 				}
-				onSettled(e.aborted);
+				onSettled(e.aborted, e.error);
 				break;
 			case "context_recovery": {
 				const row = db.prepare(`SELECT id FROM messages WHERE agent_id = ? AND conversation_id IS ? AND task_id IS ? AND subagent_id IS ?

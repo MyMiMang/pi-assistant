@@ -18,7 +18,7 @@ export type CodexEvent =
 	| SharedEvent
 	/** Codex 在等我们回包（`respondTo` 用的请求 id）；回包前这一轮不会往下走 */
 	| { type: "tool_request"; rpcId: number | string; callId: string; name: string; args: Record<string, unknown> }
-	| { type: "usage"; usage: TokenUsage }
+	| { type: "usage"; usage: TokenUsage; contextWindow?: number }
 	/** `turn/completed`：`status` 为 completed / interrupted / failed 等；失败时 `error` 是原因 */
 	| { type: "turn_end"; status: string; error?: string };
 
@@ -111,7 +111,8 @@ export function createCodexEventConverter(threadId: string): CodexEventConverter
 			}
 			case "thread/tokenUsage/updated": {
 				const tu = isObj(p.tokenUsage) ? p.tokenUsage : {};
-				return [{ type: "usage", usage: codexUsage(tu.last) }];
+				const contextWindow = num(tu.modelContextWindow ?? tu.model_context_window);
+				return [{ type: "usage", usage: codexUsage(tu.last), ...(Number.isSafeInteger(contextWindow) && contextWindow > 0 && { contextWindow }) }];
 			}
 			case "error":
 				if (p.willRetry !== true) lastError = errText(p.error) || lastError;

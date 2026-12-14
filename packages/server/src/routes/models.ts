@@ -9,6 +9,8 @@ import { reasoningParameterError } from "../model-errors.ts";
 import { bus } from "../bus.ts";
 import { addClaudeCustomModel, claudeCustomModels, removeClaudeCustomModel } from "../claude-custom-models.ts";
 import { cliServices } from "../cli-services.ts";
+import { cliLimitCapability, saveCliModelLimit } from "../cli-model-limits.ts";
+import { CLI_PROVIDER_IDS, getCliModelLimitMeta, listCliModelLimits } from "../pi-adapter/cli-models/provider.ts";
 import { getSetting, setSetting } from "../db.ts";
 import { saveDefaultModel } from "../agent-runtime/compaction-selection.ts";
 import { codexVault } from "../codex-accounts/vault.ts";
@@ -76,6 +78,24 @@ export function mountModelRoutes(app: Hono<Env>) {
    return c.json({ provider: providerView(saved) });
   } catch (e) { return errJson(c, e); }
  });
+	const limitsView = (provider: string) => ({
+		provider, ...cliLimitCapability(provider), models: listCliModelLimits(models, provider),
+	});
+	const limitsPath = "/api/models/:provider/limits";
+	app.get(limitsPath, c => {
+		const provider = c.req.param("provider");
+		if (!CLI_PROVIDER_IDS.includes(provider)) return c.json({ error: "不是本机编程工具" }, 404);
+		return c.json(limitsView(provider));
+	});
+	app.on(["PUT", "DELETE"], limitsPath, async c => {
+		const provider = c.req.param("provider");
+		const remove = c.req.method === "DELETE";
+		const body = remove ? { modelId: c.req.query("modelId") } : await c.req.json<unknown>().catch(() => null);
+		try {
+			if (!saveCliModelLimit(models, provider, body, remove)) return c.json({ error: "模型不存在" }, 404);
+			return c.json(limitsView(provider));
+		} catch (error) { return errJson(c, error); }
+	});
 	// 本机命令行渠道（Claude Code / Codex）：检测 + 重新检测（装好后就地注册渠道，不用重启服务）；只读本机状态，不读凭证
 	for (const svc of cliServices) {
 		for (const [action, run] of Object.entries(svc.actions ?? {})) {
@@ -171,10 +191,15 @@ export function mountModelRoutes(app: Hono<Env>) {
 		return c.json(models.listModels(c.req.query("provider") || undefined).map((m) => {
 			const meta = custom.get(JSON.stringify([m.provider, m.id]));
 			const capability = meta?.effectiveCapability;
+			const limits = CLI_PROVIDER_IDS.includes(m.provider) ? getCliModelLimitMeta(models, m.provider, m.id) : undefined;
+			const cli = limits && {
+				contextWindowSource: limits.contextWindowSource, contextWindowEditable: limits.editable,
+				contextWindowMode: limits.mode, autoCompactLimit: limits.autoCompactLimit,
+			};
 			const codex = m.provider === "codex" ? codexModelMeta(models, m.id) : undefined;
 			const fast = codex?.serviceTiers && !codex.serviceTiers.some(t => t === "fast" || t === "priority")
 				? { capability: "unsupported", reason: "该模型未声明支持高速档" } : fastCapability(m.api, m.provider);
-			return { ...withProviderName(m, names), ...(meta ? { reasoning: meta.reasoning, thinkingLevelSource: capability ? capability.levelsSource : meta.thinkingLevelSource } : {}), ...(capability ? { effectiveCapability: capability, thinking: PI_THINKING_LEVEL_ORDER.filter((level) => capability.reasoning === true && (typeof capability.levels?.[level] === "string" || (level === "off" && capability.levels?.off === null))) } : {}), fast, ...(codex?.upgrade && { upgrade: codex.upgrade }) };
+			return { ...withProviderName(m, names), ...cli, ...(meta ? { reasoning: meta.reasoning, thinkingLevelSource: capability ? capability.levelsSource : meta.thinkingLevelSource } : {}), ...(capability ? { effectiveCapability: capability, thinking: PI_THINKING_LEVEL_ORDER.filter((level) => capability.reasoning === true && (typeof capability.levels?.[level] === "string" || (level === "off" && capability.levels?.off === null))) } : {}), fast, ...(codex?.upgrade && { upgrade: codex.upgrade }) };
 		}));
 	});
 	app.get("/api/models/registry", (c) => c.json(registryJson()));

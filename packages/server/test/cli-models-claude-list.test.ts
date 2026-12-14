@@ -105,6 +105,14 @@ test("合并：别名在前、清单在后、按 id 去重；问不到时别名 
 	assert.deepEqual(fallback.map((m) => m.id), ["opus", "sonnet", "haiku", ...CLAUDE_EXTRA_MODELS.map((m) => m.id)]);
 });
 
+test("Claude Code 显式窗口和 [1m] 为官方值，普通别名只给默认预算", () => {
+	const list = parseClaudeModels([{ value: "alpha", context_window: 350000, max_tokens: 24000 }, { value: "opus[1m]" }, { value: "sonnet" }]);
+	assert.deepEqual(list.map(m => m.contextWindowSource), ["official", "official", "default"]);
+	assert.deepEqual(list.map(m => m.contextWindow), [350000, 1000000, 200000]);
+	assert.equal(list[0].maxTokens, 24000);
+	assert.equal(mergeClaudeModels([], ["my-model[1m]"]).at(-1)?.contextWindowSource, "official");
+});
+
 test("自定义 ID：校验规则、并入列表、思考强度按 haiku 判断、与清单重复不重复加", () => {
 	assert.equal(validateClaudeModelId("claude-opus-4-8"), null);
 	assert.equal(validateClaudeModelId("anthropic.claude-x:1/v2[1m]"), null);

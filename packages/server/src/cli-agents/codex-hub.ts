@@ -27,14 +27,18 @@ export interface CodexModelInfo {
 	efforts: string[];
 	/** model/list 声明的服务档位，仅供读取；不代表实际请求获准加速。 */
 	readonly serviceTiers?: string[];
+	readonly contextWindow?: number;
 	readonly defaultEffort?: string;
 	readonly defaultServiceTier?: string;
 	readonly upgrade?: { readonly model: string; readonly copy?: string; readonly retirementAt?: number };
 	image: boolean;
 }
 
+const positive = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+
 // 只投影公开目录字段，原始 upgradeInfo 不出协议层。
 function catalogDetails(m: Record<string, unknown>) {
+	const contextWindow = [m.contextWindow, m.context_window, m.maxContextTokens, m.max_context_tokens].find(positive);
 	const info = isObj(m.upgradeInfo) ? m.upgradeInfo : {};
 	const str = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : undefined;
 	const defaultEffort = str(m.defaultReasoningEffort);
@@ -43,6 +47,7 @@ function catalogDetails(m: Record<string, unknown>) {
 	const copy = str(info.upgradeCopy);
 	const { retirementAt } = info;
 	return {
+		...(contextWindow && { contextWindow }),
 		...(defaultEffort && { defaultEffort }), ...(defaultServiceTier && { defaultServiceTier }),
 		...(model && { upgrade: { model, ...(copy && { copy }), ...(typeof retirementAt === "number" && Number.isFinite(retirementAt) && { retirementAt }) } }),
 	};
@@ -70,6 +75,7 @@ export class CodexHub {
 	private client: RpcClient | undefined;
 	private starting: Promise<RpcClient> | undefined;
 	private mcp: string[] | undefined;
+	configLimits?: Readonly<{ contextWindow?: number; autoCompactLimit?: number }>;
 	private readonly sinks = new Map<string, ThreadSink>();
 	private readonly globalSinks = new Set<(method: string, params: unknown) => void>();
 	private readonly active = new Set<string>();
@@ -140,8 +146,14 @@ export class CodexHub {
 
 	/** 用户配置里的 MCP 名字：`config/read` 的 `config.mcp_servers` 的键；读不到再退而问 `mcpServerStatus/list`。 */
 	private async readMcpNames(c: RpcClient): Promise<string[]> {
+		this.configLimits = undefined;
 		try {
-			const r = await c.request<{ config?: { mcp_servers?: unknown } }>("config/read", { includeLayers: false }, INIT_TIMEOUT_MS);
+			const r = await c.request<{ config?: Record<string, unknown> }>("config/read", { includeLayers: false }, INIT_TIMEOUT_MS);
+			const { model_context_window: contextWindow, model_auto_compact_token_limit: autoCompactLimit } = r?.config ?? {};
+			this.configLimits = {
+				...(positive(contextWindow) && { contextWindow }),
+				...(positive(autoCompactLimit) && { autoCompactLimit }),
+			};
 			const m = r?.config?.mcp_servers;
 			return isObj(m) ? Object.keys(m) : [];
 		} catch {

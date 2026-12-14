@@ -153,7 +153,10 @@ export const subagentDriver: Parameters<typeof setSubagentDriver>[0] = {
 		const text = subagentNotifyText(r, event, artifacts);
 		await new Promise<void>((resolve, reject) => {
 			const unsub = subscribeSession(session, (e) => {
-				if (e.type === "user_start" && e.text.includes(marker)) { unsub(); resolve(); }
+				if (e.type === "user_start" && e.text.includes(marker)) {
+					if (r.parent_message_id) parent.continueSource(r.parent_message_id);
+					unsub(); resolve();
+				}
 				else if (e.type === "settled") { unsub(); reject(new Error("事件送达前主会话已停止")); }
 			});
 			setAgentStatus(r.agent_id, "running");

@@ -46,6 +46,14 @@ test("用量：取 last，inputTokens 含缓存要扣掉；别的线程的消息
 	const c = createCodexEventConverter(T);
 	assert.deepEqual(run(c, ["thread/tokenUsage/updated", { tokenUsage: { last: { inputTokens: 10, outputTokens: 2 } } }]), [{ type: "usage", usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 } }]);
 	assert.deepEqual(c.notification("thread/tokenUsage/updated", { threadId: "other", tokenUsage: { last: {} } }), []);
+	for (const key of ["modelContextWindow", "model_context_window"]) {
+		const [item] = run(c, ["thread/tokenUsage/updated", { tokenUsage: { [key]: 777777 } }]);
+		assert.equal(item.type === "usage" && item.contextWindow, 777777);
+	}
+	for (const value of [-1, 0, 0.5, "80000"]) {
+		const [item] = run(c, ["thread/tokenUsage/updated", { tokenUsage: { modelContextWindow: value } }]);
+		assert.ok(!Object.hasOwn(item, "contextWindow"));
+	}
 });
 
 test("turn/completed：状态和错误原因；重试中的 error 不算", () => {

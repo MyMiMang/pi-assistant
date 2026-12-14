@@ -163,6 +163,12 @@ if (scenario === "summary") {
 	const { handoff } = await import("./working-handoff.mjs");
 	streamText(handoff("Claude"));
 	result("summary");
+} else if (scenario === "limits-live") {
+	const text = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? "unset";
+	streamText(text);
+	out({ type: "result", session_id: sessionId, result: text, usage, modelUsage: {
+		"side-task": { contextWindow: 9999 }, "claude-sonnet-5": { contextWindow: 320000, maxOutputTokens: 48000 },
+	} });
 } else if (scenario === "text") {
 	streamText(`你好，收到：${first}`);
 	result(`你好，收到：${first}`);

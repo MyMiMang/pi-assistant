@@ -9,6 +9,20 @@ function run(lines: string[]): ClaudeEvent[] {
 	return lines.flatMap((l) => c.convert(l));
 }
 
+test("result 的窗口只认主模型或唯一条目，不能学习另一模型的用量", () => {
+	const report = (modelUsage: unknown, model = "") => {
+		const [event] = run([JSON.stringify({ type: "result", model, modelUsage })]);
+		assert.equal(event.type, "result");
+		return event.modelLimits;
+	};
+	const main = { contextWindow: 240000, maxOutputTokens: 24000, costUSD: 99 };
+	assert.deepEqual(report({ main }), { contextWindow: 240000, maxTokens: 24000 });
+	assert.deepEqual(report({ side: {}, main }, "main"), report({ main }));
+	assert.equal(report({ side: {}, main }), undefined);
+	assert.equal(report({ main: { contextWindow: -1 } }), undefined);
+	assert.equal(report({ main: { inputTokens: 99, maxOutputTokens: 600 } }), undefined);
+});
+
 test("init：会话 id、工具、模型", () => {
 	const ev = run([JSON.stringify({ type: "system", subtype: "init", session_id: "s1", tools: ["mcp__pia__echo_text"], model: "claude-sonnet-5", mcp_servers: [] })]);
 	assert.deepEqual(ev, [{ type: "init", sessionId: "s1", tools: ["mcp__pia__echo_text"], model: "claude-sonnet-5" }]);

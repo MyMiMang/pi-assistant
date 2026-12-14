@@ -6,7 +6,10 @@ import { Type } from "typebox";
 import { db } from "../db.ts";
 import { insertMessage } from "../messages.ts";
 import { currentConversation, getConversation } from "../conversations.ts";
-import { assertCanReopenDelegation, cancelAgentReceipt, getAgentReceipt, observeReceiptSend, registerAgentReceipt, reopenDelegation, touchDelegationActivity, type AgentReceipt } from "../agent-receipts.ts";
+import { getAgentReceipt, type AgentReceipt } from "../agent-receipts.ts";
+import { delegationFailureAdvice } from "../agent-delegation-fsm.ts";
+import { cancelDispatch, createDispatch, resumeDispatch, sendDispatch } from "./delegation-actions.ts";
+import { receiptWindow } from "./delegation-evidence.ts";
 import { validateReceipt } from "../routes/agent-receipts.ts";
 import { runtime } from "./agent-runtime.ts";
 
@@ -23,15 +26,6 @@ function resolveTarget(ref: string) {
 	throw new Error(`找不到助理「${ref}」`);
 }
 
-/** 向目标对话发一条指令并挂上委派回执，返回回执。 */
-function dispatch(input: { callerAgentId: string; callerConvId: string; targetAgentId: string; targetConvId: string; task: string; receipt?: { title?: string; doneCriteria?: string; correlationId?: string } }) {
-	const message = insertMessage({ agentId: input.targetAgentId, conversationId: input.targetConvId, role: "user", content: input.task });
-	const receipt = registerAgentReceipt({ agentId: input.callerAgentId, conversationId: input.callerConvId, correlationId: input.receipt?.correlationId }, input.targetAgentId, input.targetConvId, message.id, input.receipt);
-	const r = runtime(input.targetAgentId, input.targetConvId);
-	observeReceiptSend(receipt.id, r.send(input.task, [], { messageId: message.id, delegated: true }));
-	return receipt;
-}
-
 function owned(id: string, conversationId: string) {
 	const r = getAgentReceipt(id);
 	if (!r) throw new Error("委派不存在");
@@ -46,7 +40,10 @@ function brief(r: AgentReceipt) {
 		targetConversationId: r.target_conversation_id, phase: r.phase,
 		failureClass: r.failure_class, retryCount: r.retry_count, maxRetries: r.max_retries,
 		waitingReason: r.waiting_reason, lastActivityAt: r.last_activity_at, title: r.task_title,
-		doneCriteria: r.done_criteria, outcome: r.outcome,
+		doneCriteria: r.done_criteria, outcome: r.outcome, error:r.error, advice:delegationFailureAdvice(r.failure_class),
+		deliveryStatus:r.delivery_status, lastDeliveryError:r.last_delivery_error, deliveryAttempts:r.delivery_attempts,
+		executionGen:r.execution_gen, stateVersion:r.state_version, waitingKind:r.waiting_kind, handledAt:r.handled_at,
+		supersededBy:r.superseded_by, summary:r.summary,
 	};
 }
 
@@ -56,6 +53,7 @@ function readable(m: { role: string; content: string; meta: string | null }) {
 	if (body) return body.slice(0, 300);
 	let meta: Record<string, unknown> = {};
 	try { meta = JSON.parse(m.meta ?? "{}") as Record<string, unknown>; } catch { meta = {}; }
+	if (typeof meta.error === "string" && meta.error) return ("[错误] "+meta.error).slice(0,300);
 	const name = typeof meta.toolName === "string" ? meta.toolName : "";
 	const summary = typeof meta.summary === "string" ? meta.summary.trim() : "";
 	const status = typeof meta.result === "string" ? meta.result.trim().slice(0, 120) : "";
@@ -65,8 +63,9 @@ function readable(m: { role: string; content: string; meta: string | null }) {
 
 /** 目标对话自触发消息之后的最近 3 条精简现场。 */
 function scene(r: AgentReceipt) {
-	return (db.prepare("SELECT role,content,meta FROM messages WHERE conversation_id=? AND rowid>(SELECT rowid FROM messages WHERE id=?) AND task_id IS NULL AND subagent_id IS NULL ORDER BY rowid DESC LIMIT 3")
-		.all(r.target_conversation_id, r.source_message_id) as unknown as { role: string; content: string; meta: string | null }[])
+	const { where, args } = receiptWindow(r);
+	return (db.prepare("SELECT role,content,meta FROM messages WHERE "+where+" ORDER BY rowid DESC LIMIT 3")
+		.all(...args) as unknown as { role: string; content: string; meta: string | null }[])
 		.map(m => ({ role: m.role, text: readable(m) }));
 }
 
@@ -83,9 +82,10 @@ export function delegationTools(agentId: string, conversationId: string | null) 
 				title: Type.Optional(Type.String({ description: "一句话任务名，便于状态列表识别" })),
 				doneCriteria: Type.Optional(Type.String({ description: "可检查的完成标准" })),
 				conversationId: Type.Optional(Type.String({ description: "目标助理的对话 ID；不填用它的当前对话" })),
+				supersedesDelegationId: Type.Optional(Type.String({ description: "明确替代同一目标对话里你派出的旧失败或中断单" })),
 				correlationId: Type.Optional(Type.String({ description: "你自己的关联标识（≤120 字），回执会带回来" })),
 			}),
-			async execute(_id: string, p: { targetAgent: string; task: string; title?: string; doneCriteria?: string; conversationId?: string; correlationId?: string }) {
+			async execute(_id: string, p: { targetAgent: string; task: string; title?: string; doneCriteria?: string; conversationId?: string; correlationId?: string; supersedesDelegationId?: string }) {
 				try {
 					if (!p.task?.trim()) throw new Error("任务说明不能为空");
 					const target = resolveTarget(p.targetAgent);
@@ -93,7 +93,10 @@ export function delegationTools(agentId: string, conversationId: string | null) 
 					if (!getConversation(conv) || getConversation(conv)!.agent_id !== target.id) throw new Error("目标对话不属于该助理");
 					const check = validateReceipt({ agentId, conversationId, ...(p.correlationId ? { correlationId: p.correlationId } : {}) }, target.id, conv);
 					if ("error" in check) throw new Error(`派单被拒（${check.error.code}）${check.error.code === "receipt_cycle_detected" ? "：目标助理正在等你这条链上的回执，先把上一轮跑完再派。" : ""}`);
-					const receipt = dispatch({ callerAgentId: agentId, callerConvId: conversationId, targetAgentId: target.id, targetConvId: conv, task: p.task, receipt: { title: p.title, doneCriteria: p.doneCriteria, correlationId: check.value.correlationId } });
+					const dispatch = createDispatch({ agentId:target.id, conversationId:conv, role:"user", content:p.task },
+						check.value!, { title:p.title, doneCriteria:p.doneCriteria, supersedesDelegationId:p.supersedesDelegationId });
+					sendDispatch(dispatch);
+					const { receipt } = dispatch;
 					return text(JSON.stringify({ delegationId: receipt.id, targetAgentId: target.id, targetAgentName: target.name, targetConversationId: conv, phase: receipt.phase, reused: false }, null, 2));
 				} catch (e) {
 					return text(msg(e));
@@ -140,17 +143,18 @@ export function delegationTools(agentId: string, conversationId: string | null) 
 					const r = owned(p.delegationId, conversationId);
 					if (mode === "steer") {
 						if (!["queued", "running", "waiting_user", "stalled"].includes(r.phase)) throw new Error(`当前状态（${r.phase}）不能补充要求；返工用 rework，续跑用 resume`);
-						const m = insertMessage({ agentId: r.target_agent_id, conversationId: r.target_conversation_id, role: "user", content: p.text });
-						// 补充要求后刷新活动时间：卡住的单回到进行中，不被巡检误判完工。
-						runtime(r.target_agent_id, r.target_conversation_id).send(p.text, [], { messageId: m.id, delegated: true }).catch(() => {});
-						touchDelegationActivity(r.target_conversation_id);
-						return text(`已把补充要求插进对方当前任务（委派 ${r.id}，状态 ${r.phase}）。`);
+						const m = insertMessage({ agentId:r.target_agent_id, conversationId:r.target_conversation_id,
+							role:"user", content:p.text, meta:{delegated:true,delegationId:r.id,executionGen:r.execution_gen} });
+						const state = await runtime(r.target_agent_id,r.target_conversation_id).send(p.text,[],{
+							messageId:m.id, delegated:true, receiptSource:r.source_message_id,
+						});
+						if (state === "none" || state === "stopped") throw new Error("补充要求未能送达，请核验目标现场");
+						return text(state === "steered" ? "补充要求已排队，尚待目标接收。" : "目标已接受补充要求。");
 					}
-					// 先校验再插消息：超限或状态不合法时不在目标对话里留下脏消息。
-					assertCanReopenDelegation(r, mode === "rework" ? "rework" : "resume");
-					const m = insertMessage({ agentId: r.target_agent_id, conversationId: r.target_conversation_id, role: "user", content: p.text });
-					reopenDelegation(r.id, mode === "rework" ? "rework" : "resume", m.id);
-					observeReceiptSend(r.id, runtime(r.target_agent_id, r.target_conversation_id).send(p.text, [], { messageId: m.id, delegated: true }));
+					const dispatch = resumeDispatch(r.id,mode === "rework" ? "rework" : "resume", {
+						agentId:r.target_agent_id, conversationId:r.target_conversation_id, role:"user", content:p.text,
+					},r.state_version);
+					sendDispatch(dispatch);
 					return text(mode === "rework" ? `已打回返工（委派 ${r.id}），完成后会再收到回执。` : `已续跑（委派 ${r.id}，第 ${r.retry_count + 1} 次），完成后会再收到回执。`);
 				} catch (e) {
 					return text(msg(e));
@@ -169,9 +173,10 @@ export function delegationTools(agentId: string, conversationId: string | null) 
 			async execute(_id: string, p: { delegationId: string; reason?: string; abortTarget?: boolean }) {
 				try {
 					const r = owned(p.delegationId, conversationId);
-					const ok = cancelAgentReceipt(r.id, p.reason?.trim() || "调用方取消委派");
-					if (ok && p.abortTarget !== false) await runtime(r.target_agent_id, r.target_conversation_id).abort({ scope: "conversation" }).catch(() => {});
-					return text(ok ? `已取消委派 ${r.id}${p.abortTarget === false ? "" : "，并中止了对方当前这一轮"}。` : `委派 ${r.id} 已是终态（${r.phase}），无需取消。`);
+					const result = await cancelDispatch(r,p.reason?.trim() || "调用方取消委派",p.abortTarget !== false);
+					if (result.error) return text(result.error);
+					if (!result.ok) return text("委派已结束，无需取消。");
+					return text("已取消委派 "+r.id+(result.stopped ? "，并已停止目标回合。" : result.recalled ? "，已撤回排队消息。" : "，未中止其他工作。"));
 				} catch (e) {
 					return text(msg(e));
 				}

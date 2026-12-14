@@ -7,6 +7,8 @@
  *  - 方案卡复用群聊的 meta.kind = "room-plan"（带 conversationId），交付卡沿用 "project-delivery"，界面同一套组件。
  * 方案的规范化 / 渲染在 rooms/plan.ts，进度在 progress.ts，规则文字在 rules.ts，工具在 tools.ts。
  */
+import { fireAgentReceipt, projectOwner, syncDelegationCards } from "../agent-receipts.ts";
+import { turnSource } from "../agent-runtime/delegation-store.ts";
 import { db, now, uid } from "../db.ts";
 import type { fileInfo } from "../files.ts";
 import { getMessage, insertMessage, updateMessage } from "../messages.ts";
@@ -101,7 +103,7 @@ function settleCard(p: ChatProjectRow, status: "confirmed" | "dismissed" | "supe
 export function userRepliedToCard(p: ChatProjectRow) {
 	const m = p.card_message_id ? getMessage(p.card_message_id) : undefined;
 	if (m?.meta.status !== "pending") return false;
-	return !!db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND role = 'user' AND rowid > (SELECT rowid FROM messages WHERE id = ?) LIMIT 1").get(p.conversation_id, m.id);
+	return !!db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND role = 'user' AND COALESCE(json_extract(meta,'$.delegated'),0)<>1 AND rowid > (SELECT rowid FROM messages WHERE id = ?) LIMIT 1").get(p.conversation_id, m.id);
 }
 const notice = (p: ChatProjectRow, text: string, event: string) => insertMessage({ agentId: p.agent_id, conversationId: p.conversation_id, role: "system", content: text, meta: { kind: "chat-project", projectId: p.id, event } });
 
@@ -127,8 +129,11 @@ export function proposeChatPlan(o: { agentId: string; conversationId: string; ti
 		db.prepare("INSERT INTO chat_projects(id, conversation_id, agent_id, title, status, plan, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)").run(id, o.conversationId, o.agentId, clipTitle(o.title, o.plan.goal) || "新项目", "proposed", JSON.stringify(o.plan), t, t);
 	}
 	const p = getChatProject(id)!;
-	const card = insertMessage({ agentId: o.agentId, conversationId: o.conversationId, role: "card", meta: { kind: "room-plan", conversationId: o.conversationId, projectId: id, title: p.title, plan: o.plan, revision, status: "pending" } });
+	// 用户在下一轮要求换卡时，沿用原项目的委派归属，不能改绑到修改意见这条普通消息。
+	const source = projectOwner(o.conversationId, p.card_message_id)?.source_message_id ?? turnSource(o.conversationId);
+	const card = insertMessage({ agentId: o.agentId, conversationId: o.conversationId, role: "card", meta: { kind: "room-plan", conversationId: o.conversationId, projectId: id, title: p.title, plan: o.plan, revision, status: "pending", ...(source ? {turnSource:source} : {}) } });
 	db.prepare("UPDATE chat_projects SET card_message_id = ? WHERE id = ?").run(card.id, id);
+	syncDelegationCards(o.conversationId);
 	return { project: getChatProject(id)!, revision };
 }
 
@@ -147,6 +152,7 @@ export function confirmChatProject(conversationId: string, projectId: string) {
 		notice(p, `改过的方案已确认，项目「${p.title}」按新方案继续。`, "revised");
 		revised = true;
 	} else throw new ProjectError("这份方案已经处理过了");
+	syncDelegationCards(conversationId,p.id);
 	return { project: getChatProject(p.id)!, revised };
 }
 
@@ -163,6 +169,7 @@ export function dismissChatProject(conversationId: string, projectId: string, re
 		settleCard(p, "dismissed");
 		notice(p, `改过的方案先不用，项目「${p.title}」按原方案继续。`, "dismissed");
 	} else throw new ProjectError("这份方案已经处理过了");
+	syncDelegationCards(conversationId,p.id,p.status === "proposed" ? "dismiss" : undefined);
 	return getChatProject(p.id)!;
 }
 
@@ -174,6 +181,8 @@ export function stopChatProject(conversationId: string, projectId: string, reaso
 	db.prepare("UPDATE chat_projects SET status = 'stopped', draft = NULL, summary = ?, ended_at = ?, updated_at = ? WHERE id = ?").run(reason, t, t, p.id);
 	settleCard(p, "superseded");
 	notice(p, `项目「${p.title}」已停下，进度保留。`, "stopped");
+	const linked = projectOwner(conversationId,p.card_message_id);
+	if (linked) fireAgentReceipt(linked.id,"interrupted",reason,undefined,linked.execution_gen);
 	return getChatProject(p.id)!;
 }
 
@@ -209,7 +218,8 @@ export function finishChatProject(conversationId: string, projectId: string, sum
 	const t = now();
 	db.prepare("UPDATE chat_projects SET status = 'done', draft = NULL, summary = ?, ended_at = ?, updated_at = ? WHERE id = ?").run(summary, t, t, p.id);
 	settleCard(p, "superseded");
+	syncDelegationCards(conversationId,p.id);
 	notice(p, `项目「${p.title}」已完成，成果见下面的交付卡。`, "done");
-	insertMessage({ agentId: p.agent_id, conversationId: p.conversation_id, role: "card", meta: { kind: "project-delivery", projectId: p.id, title: p.title, summary, files: delivery.files, howToUse: delivery.howToUse, notDone: delivery.notDone } });
+	insertMessage({ agentId: p.agent_id, conversationId: p.conversation_id, role: "card", meta: { kind: "project-delivery", turnSource:turnSource(conversationId), projectId: p.id, title: p.title, summary, files: delivery.files, howToUse: delivery.howToUse, notDone: delivery.notDone } });
 	return getChatProject(p.id)!;
 }

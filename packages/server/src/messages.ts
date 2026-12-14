@@ -139,7 +139,7 @@ export function insertMessage(m: {
 	replySnapshot?: ReplySnapshot | null;
 	/** 幂等键：同一容器内重复投递只落一条 */
 	clientId?: string | null;
-}): Message {
+}, publish?: (message: Message) => void): Message {
 	const t = now();
 	const row: MessageRow = {
 		id: uid("m"),
@@ -171,7 +171,8 @@ export function insertMessage(m: {
 	);
 	if (!row.task_id && !row.subagent_id && row.conversation_id && row.role !== "tool") touchConversation(row.conversation_id, row.role === "user" ? row.content : undefined);
 	const msg = toMessage(row);
-	bus.emit({ type: "message.created", message: msg });
+	if (publish) publish(msg);
+	else bus.emit({ type: "message.created", message: msg });
 	if (row.room_id) {
 		if (row.role === "assistant" || row.role === "card") db.prepare("UPDATE rooms SET unread = unread + 1, updated_at = ? WHERE id = ?").run(t, row.room_id);
 		else db.prepare("UPDATE rooms SET updated_at = ? WHERE id = ?").run(t, row.room_id);

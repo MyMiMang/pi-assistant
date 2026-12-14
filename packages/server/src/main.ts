@@ -44,8 +44,8 @@ releaseAllHeld(); // 关键点前暂缓的任务：没有在等用户的关键�
 // 卡住检测 + 管理者定时检查（只检测和上报，不设次数 / 费用上限）
 startWorkWatch();
 (await import("./rooms/index.ts")).startRoomChecks();
+initBackgroundJobs(); // 先清理上一进程残留，再核对本次执行的后台依赖
 await bootstrap();
-initBackgroundJobs(); // 转到后台的长命令：持久化 / 结果通知；上次没跑完的标成中断
 startScheduler();
 startProactive();
 if (getSetting("remoteEnabled", false)) startTunnel();

@@ -23,7 +23,7 @@ const matches = (m: Msg, text: string) => {
  * 撤回排队中的一条用户插话（`text` = 用户原文，不含插话前缀 / 技能命令）。
  * true = 已从队列里拿掉，助理永远看不到；false = 队列里没有它（已读到 / 这一轮已结束）。
  */
-export function recallQueuedSteer(session: AgentSession, text: string): boolean {
+export function recallQueuedSteer(session: AgentSession, text: string, position?: { index:number; count:number }): boolean {
 	if (!session.isStreaming && !hasActiveContextRun(session)) return false;
 	const agent = session.agent;
 	const steerMode = agent.steeringMode;
@@ -38,7 +38,9 @@ export function recallQueuedSteer(session: AgentSession, text: string): boolean 
 		const followIsFirst = first.length > 0 && second.length > 0 && first[0] === second[0]; // 转向本来就是空的
 		const steering = followIsFirst ? [] : first;
 		const follow = followIsFirst ? first : second;
-		const at = steering.findIndex((m) => matches(m as Msg, text));
+		const users = steering.filter(m => m.role === "user");
+		const selected = position && users.length === position.count ? users[position.index] : undefined;
+		const at = steering.findIndex(m => (!position || m === selected) && matches(m as Msg,text));
 		const keep = at < 0 ? steering : steering.filter((_, i) => i !== at);
 		if (at >= 0) session.clearQueue(); // 同时清掉 Pi 自己记的待发文字列表
 		else agent.clearAllQueues();

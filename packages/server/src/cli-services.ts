@@ -23,9 +23,13 @@ import { clearAgyAcpSupportCache, agySupportsAcpAsync, disposeAntigravityProcess
 import { registerClaudeCodeModels, registerClaudeCodeProvider } from "./pi-adapter/cli-models/claude-code.ts";
 import { registerCodexModels, registerCodexProvider } from "./pi-adapter/cli-models/codex.ts";
 import { registerOpencodeModels, registerOpencodeProvider } from "./pi-adapter/cli-models/opencode.ts";
+import { cliLimitOverrides, observeCliModelLimit } from "./cli-model-limits.ts";
 import { claudeCustomModels } from "./claude-custom-models.ts";
 import { config } from "./config.ts";
 import type { PiModels } from "./pi-adapter/index.ts";
+
+const observeWindow = (models: PiModels, provider: string) => (id: string, contextWindow: number) =>
+	observeCliModelLimit(models, provider, id, { contextWindow });
 
 const refreshManaged = async (service: CliChannelService) => {
  const { models } = await import("./models.ts");
@@ -42,7 +46,12 @@ const claudeCode = createCliChannelService({
 	find: () => nativeInstaller.installed("claude-code")?.command ?? null,
 	notFound: "还没在 Pi 里安装 Claude Code：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 	detect: (command) => detectClaude({ command, commandArgs: managedArgs("claude-code", "CLAUDE_COMMAND"), baseEnv: managedCliEnv(config.dataDir, "claude-code") }),
-	register: (models, command) => registerClaudeCodeProvider(models, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: () => managedArgs("claude-code", "CLAUDE_COMMAND"), customModels: claudeCustomModels }),
+	register: (models, command) => registerClaudeCodeProvider(models, {
+		dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`,
+		command, commandArgs: () => managedArgs("claude-code", "CLAUDE_COMMAND"), customModels: claudeCustomModels,
+		contextOverride: id => cliLimitOverrides(models, "claude-code")[id],
+		onContextWindowObserved: (id, limits) => observeCliModelLimit(models, "claude-code", id, limits),
+	}),
 	refresh: async (models, channel) => void (await registerClaudeCodeModels(models, channel)),
 	requireLogin: false,
 });
@@ -60,7 +69,11 @@ const codex = createCliChannelService({
 	notFound: "还没在 Pi 里安装 Codex：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 	detect: (command) => detectCodex({ command, commandArgs: managedArgs("codex", "CODEX_COMMAND"), baseEnv: managedCliEnv(config.dataDir, "codex") }),
 	register: async (models, command) => {
-		const channel = await registerCodexProvider(models, { dataDir: config.dataDir, command, commandArgs: () => managedArgs("codex", "CODEX_COMMAND") });
+		const channel = await registerCodexProvider(models, {
+			dataDir: config.dataDir, command, commandArgs: () => managedArgs("codex", "CODEX_COMMAND"),
+			contextOverride: id => cliLimitOverrides(models, "codex")[id],
+			onContextWindowObserved: observeWindow(models, "codex"),
+		});
 		quotaHub = channel.hub;
 		return channel;
 	},
@@ -186,6 +199,7 @@ const antigravity = createCliChannelService({
 		command,
 		commandArgs: () => agyOptions().commandArgs,
 		families: await agyFamilies(command),
+		onContextWindowObserved: observeWindow(models, "antigravity"),
 		// 正式接入：官方 `agy acp`，账号档案 + 单调世代 + 启动票（固定代理门禁）都由这里提供。
 		acp: {
 			accountScope: () => accountScope() ?? null,
@@ -255,7 +269,13 @@ const opencode = createCliChannelService({
 	find: () => nativeInstaller.installed("opencode")?.command ?? null,
 	notFound: "还没在 Pi 里安装 OpenCode：到 设置 › 模型与渠道 里点「安装」，装好后点「登录」。",
 	detect: (command) => detectOpencode({ command, commandArgs: managedArgs("opencode", "OPENCODE_COMMAND"), dataDir: config.dataDir }),
-	register: async (models, command) => registerOpencodeProvider(models, { dataDir: config.dataDir, commandArgs: () => managedArgs("opencode", "OPENCODE_COMMAND"), bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, models: await listOpencodeModels(opencodeCommand(command), { commandArgs: managedArgs("opencode", "OPENCODE_COMMAND"), dataDir: config.dataDir }) }),
+	register: async (models, command) => registerOpencodeProvider(models, {
+		dataDir: config.dataDir, commandArgs: () => managedArgs("opencode", "OPENCODE_COMMAND"),
+		bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command,
+		models: await listOpencodeModels(opencodeCommand(command), { commandArgs: managedArgs("opencode", "OPENCODE_COMMAND"), dataDir: config.dataDir }),
+		contextOverrides: () => cliLimitOverrides(models, "opencode-cli"),
+		onContextWindowObserved: observeWindow(models, "opencode-cli"),
+	}),
 	refresh: async (models, channel) => void (await registerOpencodeModels(models, channel, await listOpencodeModels(opencodeCommand(opencode.command), { commandArgs: managedArgs("opencode", "OPENCODE_COMMAND"), dataDir: config.dataDir }))),
 	requireLogin: false, // 自带免费模型，没登录也能用；有没有模型可选看 `opencode models` 能不能列出来
 });

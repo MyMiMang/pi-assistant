@@ -34,6 +34,7 @@ interface State {
 	hostVersion: number; actionsVersion: number; channelsVersion: number; proactiveVersion: number;
 	inbox: boolean; routinesVersion: number; workVersion: number;
 	subagentsVersion: number; skillsVersion: number; extVersion: number; codexAccountsVersion: number; settingsVersion: number; claudeEgressVersion: number; egressVersion: number; delegationsVersion: number;
+	lastDelegation: import("./components/delegation-helpers").DelegationItem | null;
 	tasks: Record<string, Helper[]>; pendingDevices: Device[]; loginEvents: Record<string, any[]>;
 	drawer: boolean; layout: LayoutPrefs; setLayout: (p: Partial<LayoutPrefs>) => void;
 	settings: string | null; theme: Theme; skin: string; accent: string; fileVersion: number;
@@ -119,7 +120,7 @@ export const useStore = create<State>((set, get) => ({
 	messages: {}, convs: {}, msgState: {}, selKey: "",
 	memoryVersion: 0, hindsightVersion: 0, downloads: {},
 	hostVersion: 0, actionsVersion: 0, channelsVersion: 0, proactiveVersion: 0,
-	inbox: false, routinesVersion: 0, workVersion: 0, subagentsVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0, claudeEgressVersion: 0, egressVersion: 0, delegationsVersion: 0,
+	inbox: false, routinesVersion: 0, workVersion: 0, subagentsVersion: 0, skillsVersion: 0, extVersion: 0, codexAccountsVersion: 0, settingsVersion: 0, claudeEgressVersion: 0, egressVersion: 0, delegationsVersion: 0, lastDelegation: null,
 	tasks: {}, pendingDevices: [], loginEvents: {},
 	cloudflareSteps: [], tunnelSteps: [], desktopVersion: 0,
 	drawer: false,
@@ -540,7 +541,11 @@ export const useStore = create<State>((set, get) => ({
 			case "routines.changed": set({ routinesVersion: get().routinesVersion + 1 }); break;
 			case "skills.changed": set({ skillsVersion: get().skillsVersion + 1 }); break;
 			case "mcp.changed": case "packages.changed": set({ extVersion: get().extVersion + 1 }); break;
-			case "agent_receipt.updated": set({ delegationsVersion: get().delegationsVersion + 1 }); break;
+			case "agent_receipt.updated": {
+				const d = e.delegation && typeof e.delegation === "object" && typeof e.delegation.delegationId === "string" ? e.delegation : null;
+				set({ delegationsVersion: get().delegationsVersion + 1, ...(d ? { lastDelegation: d } : {}) });
+				break;
+			}
 			case "themes.changed": case "themes.preview": case "themes.apply": handleThemeEvent(e); break;
 		}
 	},

@@ -18,12 +18,14 @@ export interface OpencodeModel {
 	efforts: string[];
 	image: boolean;
 	contextWindow: number;
+	contextWindowSource?: "official" | "default";
 	maxTokens: number;
+	maxTokensSource?: "official" | "default";
 }
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-const posNum = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
+const posNum = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : undefined);
 
 /** 保守默认：取不到上下文长度 / 最大输出时用 */
 const DEFAULT_CONTEXT = 128_000;
@@ -76,7 +78,9 @@ export function parseOpencodeModels(stdout: string): OpencodeModel[] {
 			efforts: isObj(json.variants) ? Object.keys(json.variants) : [],
 			image: input.image === true,
 			contextWindow: posNum(limit.context) ?? DEFAULT_CONTEXT,
+			contextWindowSource: posNum(limit.context) ? "official" : "default",
 			maxTokens: Math.min(posNum(limit.output) ?? DEFAULT_MAX_OUTPUT, posNum(limit.context) ?? DEFAULT_CONTEXT),
+			maxTokensSource: posNum(limit.output) ? "official" : "default",
 		});
 	}
 	return out;

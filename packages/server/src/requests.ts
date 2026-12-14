@@ -6,6 +6,8 @@
  * 这里是所有应用层审批的唯一入口（email / delivery / connectors / routines / skills / browser / computer / ext-approval），
  * 所以在这里统一 bypass，各处不用再写特例；提问（ask_user）不受影响。
  */
+import { syncDelegationCards } from "./agent-receipts.ts";
+import { turnSource } from "./agent-runtime/delegation-store.ts";
 import { bus } from "./bus.ts";
 import { db, now, uid } from "./db.ts";
 import { hostFileAccess } from "./host-control.ts";
@@ -29,6 +31,7 @@ export function cardMessageIdOf(requestId: string): string | null {
 export interface RequestRow {
 	id: string;
 	agent_id: string;
+	conversation_id: string | null;
 	task_id: string | null;
 	kind: "approval" | "question";
 	tool_name: string | null;
@@ -62,7 +65,10 @@ function create(kind: "approval" | "question", agentId: string, taskId: string |
 		conversationId ?? null,
 	);
 	// 卡片显示在主聊天里（即使来自后台任务），这样手机上也能直接处理
-	const msg = insertMessage({ agentId, conversationId, role: "card", meta: { kind, requestId: id, taskId, toolName, ...payload, status: "pending" } });
+	const source = conversationId && !taskId ? turnSource(conversationId) : undefined;
+	const msg = insertMessage({ agentId, conversationId, role: "card", meta: { kind, requestId: id, taskId, toolName, ...payload, status: "pending",
+		...(source ? {turnSource:source} : {}) } });
+	if (conversationId && !taskId) syncDelegationCards(conversationId);
 	const agentName = roomId ? ((db.prepare("SELECT name FROM agents WHERE id = ?").get(agentId) as { name: string } | undefined)?.name ?? "") : "";
 	notify({ title: roomId ? `${agentName}（群聊）：${title}` : title, body: String(payload.summary ?? payload.question ?? ""), tag: id, url: roomId ? `/?room=${roomId}` : `/?agent=${agentId}` });
 	const result = new Promise<{ approved?: boolean; answer?: string; note?: string; scope?: "task" }>((resolve) => pending.set(id, { resolve, messageId: msg.id }));
@@ -100,6 +106,7 @@ export const requests = {
 			const messageId = storedCardMessageId(id);
 			if (messageId) updateMessage(messageId, patch);
 		}
+		if (row.conversation_id && !row.task_id) syncDelegationCards(row.conversation_id,id);
 		bus.emit({ type: "request.resolved", id, status });
 		if (p) {
 			pending.delete(id);
@@ -109,11 +116,13 @@ export const requests = {
 	},
 	/** 启动时：上次进程里未完成的请求已失去等待者，标记为过期（续跑时 agent 会重新发起）。 */
 	expireStale() {
-		const rows = db.prepare("SELECT id FROM requests WHERE status = 'pending'").all() as { id: string }[];
+		const rows = db.prepare("SELECT id,conversation_id,task_id FROM requests WHERE status = 'pending'").all() as unknown as RequestRow[];
 		for (const r of rows) {
 			db.prepare("UPDATE requests SET status = 'expired', resolved_at = ? WHERE id = ?").run(now(), r.id);
 			const messageId = storedCardMessageId(r.id);
 			if (messageId) updateMessage(messageId, { meta: { status: "expired" } }, false);
+			pending.delete(r.id);
+			if (r.conversation_id && !r.task_id) syncDelegationCards(r.conversation_id,r.id,"expired");
 		}
 		return rows.length;
 	},

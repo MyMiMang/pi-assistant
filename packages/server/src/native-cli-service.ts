@@ -7,6 +7,7 @@ import { authenticateNative, detectNative, type NativeDetection } from "./cli-ag
 import type { NativeRelease } from "./cli-agents/native-install.ts";
 import { registerNativeModels, registerNativeProvider, type NativeProviderId } from "./pi-adapter/cli-models/native.ts";
 import { createCliChannelService } from "./cli-channel-service.ts";
+import { observeCliModelLimit } from "./cli-model-limits.ts";
 import { config } from "./config.ts";
 
 export function nativeService(tool: NativeAcpId) {
@@ -23,7 +24,10 @@ export function nativeService(tool: NativeAcpId) {
  const allowOverride = () => process.env.NODE_ENV !== "production" && (config.mock || process.env.NODE_ENV === "test" || process.env.PIA_DEV === "1");
  const args = () => allowOverride() && process.env[`PIA_${envName}`] !== undefined ? [] : nativeInstaller.installed(tool)?.args ?? [];
  const input = (command: string) => ({ id: tool, command, args: args(), dataDir: config.dataDir });
- const specs = () => (cache?.value.models ?? []).map(m => ({ ...m, reasoning: false, contextWindow: 32_000, maxTokens: 8_000 }));
+ const specs = () => (cache?.value.models ?? []).map(m => ({
+  ...m, reasoning: false, contextWindow: m.contextWindow ?? 32_000, maxTokens: m.maxTokens ?? 8_000,
+  ...(m.maxTokens && { maxTokensSource: "official" as const }),
+ }));
  const start = (kind: typeof operation) => {
   if (operation) return { started: false };
   if (!supported() && !allowOverride()) throw new Error("这个平台暂不支持");
@@ -64,7 +68,9 @@ export function nativeService(tool: NativeAcpId) {
    cancel: () => { controller?.abort(); nativeInstaller.cancel(tool); return { ok: true }; },
   },
   register: (models, command) => {
-   return registerNativeProvider(models, id, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: args, nativeModels: specs });
+   return registerNativeProvider(models, id, { dataDir: config.dataDir, bridgeBaseUrl: () => `http://127.0.0.1:${config.port}`, command, commandArgs: args, nativeModels: specs,
+    onContextWindowObserved: (modelId, contextWindow) => observeCliModelLimit(models, id, modelId, { contextWindow }),
+   });
   },
   refresh: (models, channel) => registerNativeModels(models, channel, id, specs()),
  });

@@ -7,9 +7,10 @@ import { cliWireBaseUrl, registerCliFramePredictor, type CliFramePredictor } fro
 import { modelDb } from "../../model-db.ts";
 import { matchingModels, resolveLimits, type DbEntry } from "../model-limits.ts";
 
-/** 本机命令行渠道的 provider id（新增一家在这里登记）：用量不按名字去价格库里「猜价」（订阅用户看 API 标价会被误导，且 gpt-* 会撞上官方同名模型） */
-import { NATIVE_ACP_AGENTS } from "@pi-assistant/shared";
-export const CLI_PROVIDER_IDS: readonly string[] = ["claude-code", "codex", "antigravity", "opencode-cli", ...NATIVE_ACP_AGENTS.map(a => a.provider)];
+import { CLI_PROVIDER_IDS, registerCliLimits } from "../../cli-model-limits.ts";
+
+/** 兼容现有入口。渠道 ID 和窗口能力统一在 cli-model-limits.ts 登记。 */
+export { CLI_PROVIDER_IDS, getCliModelLimitMeta, listCliModelLimits, reapplyCliProviderLimits } from "../../cli-model-limits.ts";
 
 export interface CliModelSpec {
 	id: string;
@@ -20,7 +21,10 @@ export interface CliModelSpec {
 	thinkingLevelMap?: Record<string, string | null>;
 	image: boolean;
 	contextWindow: number;
+	contextWindowSource?: "official" | "default";
+	officialAutoCompactLimit?: number;
 	maxTokens: number;
+	maxTokensSource?: "official" | "default";
 }
 
 export interface CliProviderSpec {
@@ -39,9 +43,13 @@ export interface CliProviderSpec {
 
 /** 仅用目录中同一个模型的元数据；未知模型保留渠道预算，不采用 API 模型的默认值或家族猜测。 */
 export function cliModelLimits(model: CliModelSpec, catalog: DbEntry[]): Pick<CliModelSpec, "contextWindow" | "maxTokens"> {
-	const hits = matchingModels(model.id, catalog.filter((m) => m.contextWindow && m.contextWindow > 0));
-	if (!hits.length) return { contextWindow: model.contextWindow, maxTokens: model.maxTokens };
-	const { contextWindow, maxTokens } = resolveLimits({ id: model.id }, undefined, hits);
+	return catalogLimits(model.id, catalog) ?? { contextWindow: model.contextWindow, maxTokens: model.maxTokens };
+}
+
+function catalogLimits(id: string, catalog: DbEntry[]) {
+	const hits = matchingModels(id, catalog, m => (m.contextWindow ?? 0) > 0);
+	if (!hits.length) return;
+	const { contextWindow, maxTokens } = resolveLimits({ id }, undefined, hits);
 	return { contextWindow, maxTokens };
 }
 
@@ -51,23 +59,22 @@ export async function registerCliProvider(models: PiModels, spec: CliProviderSpe
 	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 	// 刷新 / 多渠道注册时不把 CLI 的旧预算当成目录事实，Pi 内置目录在 models.dev 前面。
 	const catalog = [...models.listModels().filter((m) => m.provider !== spec.id && !CLI_PROVIDER_IDS.includes(m.provider)), ...modelDb()];
-	models.registerProvider(spec.id, {
-		name: spec.name,
-		baseUrl,
-		api: spec.api,
-		streamSimple: spec.streamSimple,
-		models: spec.models.map((m) => ({
-			id: m.id,
-			name: m.name,
-			api: spec.api,
-			baseUrl,
-			reasoning: m.reasoning,
-			...(m.reasoning && m.thinkingLevelMap ? { thinkingLevelMap: m.thinkingLevelMap } : {}),
-			input: m.image ? ["text", "image"] : ["text"],
-			cost,
-			...cliModelLimits(m, catalog),
-		})),
-	});
+	const known = new Map<string, Pick<CliModelSpec, "contextWindow" | "maxTokens">>();
+	for (const m of spec.models) {
+		const match = catalogLimits(m.id, catalog);
+		if (match) known.set(m.id, match);
+	}
+	registerCliLimits(models, spec, known, rows => models.registerProvider(spec.id, {
+		name: spec.name, baseUrl, api: spec.api, streamSimple: spec.streamSimple,
+		models: spec.models.map(m => {
+			const { contextWindow, maxTokens } = rows.get(m.id)!;
+			return {
+				id: m.id, name: m.name, api: spec.api, baseUrl, reasoning: m.reasoning,
+				...(m.reasoning && m.thinkingLevelMap ? { thinkingLevelMap: m.thinkingLevelMap } : {}),
+				input: m.image ? ["text", "image"] : ["text"], cost, contextWindow, maxTokens,
+			};
+		}),
+	}));
 	if (spec.predictFrame) registerCliFramePredictor(spec.api, spec.predictFrame);
 	await models.setRuntimeApiKey(spec.id, "local");
 }

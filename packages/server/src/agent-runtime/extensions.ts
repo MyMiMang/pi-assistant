@@ -1,3 +1,5 @@
+import { linkWork } from "./delegation-evidence.ts";
+import { turnSource } from "./delegation-store.ts";
 /** 每个会话挂哪些 Pi 扩展（工具）：沙箱、审批、投递、记忆、技能、主动性、定时、邮箱、浏览器、电脑、图片；以及 MCP / Pi 扩展包。 */
 import { spawnSubagent, listSubagents, getSubagent, hasSubagentCapacity, messageSubagent, stopSubagent, resumeSubagent, restartSubagent, withResumeInfo, type Subagent } from "../subagents.ts";
 import { helperRoomOf, helperScope, helperSteps, peerHelperView, roomHelpers, scopedContext } from "../helper-scope.ts";
@@ -41,7 +43,6 @@ import { deliverFromWorkspace, fileInfo, insideWorkspace, workspaceOf } from "..
 import { insertMessage, roomOfConversation } from "../messages.ts";
 import { localBashOperations } from "../pi-adapter/index.ts";
 import { delegationTools } from "./delegation-tools.ts";
-import { markDelegationWaitingUser, touchDelegationActivity } from "../agent-receipts.ts";
 import { workingContextExtension } from "../pi-adapter/working-context-extension.ts";
 import { boundedCompaction } from "../pi-adapter/compaction-fallback.ts";
 import { compactionEffects } from "./compaction-effects.ts";
@@ -125,13 +126,11 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 					const f = deliverFromWorkspace(agentId, path, hostFileAccess(agentId));
 					// 群任务执行的帮手交付的是任务结果：直接进群（群里人人能看结果），不留在执行详情里
 					const toRoom = !!opts.subagentId && getSubagent(opts.subagentId)?.kind === "work";
-					insertMessage({ agentId, conversationId, role: "assistant", content: caption ?? "", subagentId: toRoom ? null : opts.subagentId, meta: { attachments: [fileInfo(f)], fromTask: taskId, ...(toRoom ? { fromHelper: opts.subagentId } : {}) } });
+					insertMessage({ agentId, conversationId, role: "assistant", content: caption ?? "", subagentId: toRoom ? null : opts.subagentId, meta: { turnSource:conversationId && !taskId && !opts.subagentId ? turnSource(conversationId) : undefined, attachments: [fileInfo(f)], fromTask: taskId, ...(toRoom ? { fromHelper: opts.subagentId } : {}) } });
 					return { fileId: f.id, name: f.name };
 				},
 				ask: async (question, options, allowFreeText) => {
-					if (conversationId && !taskId) markDelegationWaitingUser(conversationId, "等待用户回答或确认");
-					try { return (await requests.question(agentId, taskId, question, options, allowFreeText, conversationId)).answer ?? ""; }
-					finally { if (conversationId && !taskId) touchDelegationActivity(conversationId); }
+					return (await requests.question(agentId, taskId, question, options, allowFreeText, conversationId)).answer ?? "";
 				},
 				subagents: opts.allowSpawn ? {
 					spawn: async (input) => {
@@ -139,11 +138,13 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 						const fallback = await runtime(agentId, conversationId).resolveModel(a);
 						if (!fallback) throw new Error("没有可用的模型");
 						const parent = latestUserMessage(conversationId);
+						const source = conversationId && !opts.subagentId ? turnSource(conversationId) : undefined;
 						// 帮手派下一层：继承上一层的角色范围（spawnSubagent 里继承），名额满了就自己做（上一层在等它，排队会互相卡住）
 						if (opts.subagentId && !hasSubagentCapacity(agentId)) throw new Error("帮手名额已满：这一块自己做，不要再派");
 						const scope = opts.subagentId ? getSubagent(opts.subagentId)?.scope ?? null : helperScope(agentId, conversationId);
 						const { done_criteria, ...rest } = input;
-						const h = spawnSubagent(agentId, conversationId!, fallback, { ...rest, context: scopedContext(scope, done_criteria, input.context), parentMessageId: parent?.id, parentSubagentId: opts.subagentId, scope });
+						const h = spawnSubagent(agentId, conversationId!, fallback, { ...rest, context: scopedContext(scope, done_criteria, input.context), parentMessageId: source ?? parent?.id, parentSubagentId: opts.subagentId, scope });
+						if (!opts.subagentId) linkWork(conversationId,h.id,source);
 						announceHelper(h); // 单聊主会话派的帮手：聊天里留一张帮手卡片（决策 0027）
 						return h;
 					},
@@ -172,6 +173,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 						register: (i) => {
 							const checkIntervalMs = i.checkMinutes !== undefined ? Math.max(1, i.checkMinutes) * 60_000 : WAIT_DEFAULT_INTERVAL_MS;
 							const w = registerWait(agentId, conversationId, { subagentId: i.subagentId, githubRun: i.githubRun, dueAt: i.due ? parseDue(i.due) : undefined, checkIntervalMs, reason: i.reason });
+							linkWork(conversationId,w.id);
 							return { id: w.id, kind: w.target_kind, dueAt: w.due_at, intervalMs: w.check_interval_ms };
 						},
 						list: (query) => listWaits(agentId, query).map(waitView),
@@ -307,7 +309,11 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	}) });
 	if (roomHooks) exts.push(...(roomHooks.extensions(agentId, conversationId, taskId) as never[]));
 	// 单聊的「大事走方案」工具：只给用户可见单聊的主会话（群会话 / 帮手 / 后台任务不挂，工具内部再按对话判断一次）
-	if (!taskId && !opts.subagentId && opts.actor !== "group") exts.push({ name: "pia-chat-project", factory: chatProjectTools(agentId, conversationId, { isDelegatedTurn: () => runtime(agentId, conversationId).isDelegatedTurn(), memoryContext: { actor: memActor, taskId: memTaskId, subagentId: opts.subagentId } }) as never });
+	if (!taskId && !opts.subagentId && opts.actor !== "group") exts.push({ name: "pia-chat-project", factory: chatProjectTools(agentId, conversationId, {
+		isDelegatedTurn: () => runtime(agentId, conversationId).isDelegatedTurn(),
+		continueSource: source => runtime(agentId, conversationId).continueSource(source),
+		memoryContext: { actor: memActor, taskId: memTaskId, subagentId: opts.subagentId },
+	}) as never });
 	/** 请用户接管：截图进聊天 + 推送到手机，等用户点“已完成” */
 	const handoff = async (reason: string, png: Buffer, where: string) => {
 		const dir = join(workspace, ".screens");
@@ -315,7 +321,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 		const rel = `.screens/handoff-${Date.now()}.png`;
 		writeFileSync(join(workspace, rel), png);
 		const f = deliverFromWorkspace(agentId, rel);
-		insertMessage({ agentId, conversationId, role: "assistant", content: `需要你接管：${reason}\n\n${where}`, subagentId: opts.subagentId, meta: { attachments: [fileInfo(f)], fromTask: taskId, handoff: true } });
+		insertMessage({ agentId, conversationId, role: "assistant", content: `需要你接管：${reason}\n\n${where}`, subagentId: opts.subagentId, meta: { turnSource:conversationId && !taskId && !opts.subagentId ? turnSource(conversationId) : undefined, attachments: [fileInfo(f)], fromTask: taskId, handoff: true } });
 		notify({ title: `${BRAND.name}：需要你接管`, body: reason, data: { type: "handoff", agentId } });
 		const r = await requests.question(agentId, taskId, `${reason}——完成后点“已完成”`, ["已完成", "做不了"], true, conversationId);
 		return r.answer ?? "无回应";

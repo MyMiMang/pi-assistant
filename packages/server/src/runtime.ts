@@ -1,3 +1,4 @@
+import { workOwner } from "./agent-runtime/delegation-evidence.ts";
 import { setReceiptDeliverer, setReceiptTargetBusyCheck, startReceiptScheduler } from "./agent-receipts.ts";
 /**
  * Agent 运行时（门面）：每个助理每个对话一个主会话（Pi AgentSession），后台任务各自一个会话。
@@ -31,14 +32,18 @@ export { initHostAccessWatch, agentBusy, tasks } from "./agent-runtime/backgroun
 
 setReceiptTargetBusyCheck((agent, conv) => runtime(agent, conv).busy);
 setReceiptDeliverer(async (r, prompt) => {
- if (!await runtime(r.caller_agent_id, r.caller_conversation_id).nudge(prompt)) throw new Error("回执 nudge 未送达");
+	const parent = workOwner(r.caller_conversation_id,r.id);
+	const rt = runtime(r.caller_agent_id,r.caller_conversation_id);
+	if (!await rt.nudge(prompt,{ confirmDelivery:true, receiptSource:parent?.source_message_id }))
+		throw new Error("回执未送达（没有可用模型或通知在进入会话前已停止）");
 });
 setRoutineSpawner((agentId, title, instructions, opts) => tasks.spawn(agentId, title, instructions, opts));
 setProactiveSpawner((agentId, title, instructions, opts) => tasks.spawn(agentId, title, instructions, opts));
 // 任务等待：有结果时用一次隐藏触发（nudge）唤醒对应会话；等待本身不耗模型 token。
 // nudge 现在会把“没送达”如实返回 false（不再 catch 吞掉），这里转成异常，交给 task-waits 重试/补投。
 setWaitWaker(async ({ wait, prompt }) => {
-	const ok = await runtime(wait.agent_id, wait.conversation_id ?? undefined).nudge(prompt);
+	const source = wait.conversation_id && workOwner(wait.conversation_id,wait.id)?.source_message_id;
+	const ok = await runtime(wait.agent_id, wait.conversation_id ?? undefined).nudge(prompt,source ? {confirmDelivery:true,receiptSource:source} : {});
 	if (!ok) throw new Error("nudge 未送达（没有可用会话/模型，或 Pi 触发失败）");
 });
 // 子代理完成通知抢先送达、等待让位时：把等待目的作为「下一轮才生效」的上下文注入，不重复唤醒也不丢目的。
@@ -60,19 +65,27 @@ export async function bootstrap() {
 	startSubagentWatcher();
 	startWaitScheduler();
 	// 不再预置任何助理：首次运行向导里由用户创建并命名第一个助理
+	const running = new Set(listAgents().filter(a => a.status === "running" && !roomHooks?.busyInRoom(a.id)).map(a => a.id));
+	const delegated = new Set(db.prepare("SELECT DISTINCT target_agent_id FROM agent_receipts WHERE status='pending'").all().map(r => String(r.target_agent_id)));
 	const expired = requests.expireStale();
 	expireStaleSuggestions();
 	db.prepare("UPDATE messages SET status = 'interrupted' WHERE status IN ('streaming', 'running')").run();
-	// 主会话：上次运行中被中断 → 自动续跑
-	for (const a of listAgents()) {
-		if (a.status === "running" && !roomHooks?.busyInRoom(a.id)) {
-			insertMessage({ agentId: a.id, conversationId: currentConversation(a.id), role: "system", content: `服务已重启，正在继续上次未完成的工作…${expired ? `（${expired} 个待处理请求已过期，必要时会重新询问）` : ""}` });
-			await runtime(a.id).send("（系统通知）服务刚刚重启，上一轮工作可能被中断。请检查进度并继续完成我最后的请求；如果已经完成，简短告诉我即可。");
-		}
-	}
+	const resume = (id: string, cid: string, source?: string) => {
+		insertMessage({ agentId:id, conversationId:cid, role:"system", content:`服务已重启，正在继续上次未完成的工作…${expired ? `（${expired} 个待处理请求已过期，必要时会重新询问）` : ""}` });
+		return runtime(id,cid).send("（系统通知）服务刚刚重启，上一轮工作可能被中断。请检查进度并继续完成我最后的请求；如果已经完成，简短告诉我即可。",
+			[], { delegated:!!source, receiptSource:source });
+	};
+	// 助理状态是跨对话汇总，不能拿当前对话替代委派的实际执行对话。
+	const claimed = new Set<string>();
+	await startReceiptScheduler(r => {
+		const cid = r.target_conversation_id;
+		if (!running.has(r.target_agent_id) || claimed.has(cid)) return;
+		claimed.add(cid);
+		return resume(r.target_agent_id,cid,r.source_message_id);
+	});
+	for (const id of running) if (!delegated.has(id)) await resume(id,currentConversation(id));
 	// 只恢复未发出的推进；已发出而结果未知的不重放。空闲对话现在就送，不等用户再说话。
 	resumeAdvances(undefined, { dispatch: true });
-	startReceiptScheduler();
 }
 
 // 子代理只替换会话身份，工作区、权限、技能与审批仍走同一套扩展。

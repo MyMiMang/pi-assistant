@@ -61,6 +61,7 @@ export function legacyAgySelection(models: PiModels, id: string) {
 }
 
 export interface AntigravityDeps {
+	onContextWindowObserved?: (modelId: string, contextWindow: number) => void;
 	/** 数据目录：对照表放 `<dataDir>/cli-models/agy-conversations.json`，运行目录放 `<dataDir>/cli-models/agy-runs/<随机>` */
 	dataDir: string;
 	/** 工具桥地址的前缀，生产里是 `http://127.0.0.1:${config.port}` */
@@ -321,7 +322,7 @@ export function createAntigravityChannel(deps: AntigravityDeps) {
 			requireMcpReadyBeforePrompt: deps.acp.requireMcpReadyBeforePrompt ?? true,
 			mcpReadyGraceMs: deps.acp.mcpReadyGraceMs,
 			mcpReadyRetries: deps.acp.mcpReadyRetries,
-			processHooks: undefined,
+			onContextWindowObserved: deps.onContextWindowObserved,
 			models: [],
 			// 家族 + 思考档位 → 官方 ACP 的模型 id（合并形态如 gemini-4-neon-xhigh；拆分形态原样返回家族）
 			resolveModel: (model, effort) => (state.families.length ? resolveAgyModel(state.families, model, effort) : model),

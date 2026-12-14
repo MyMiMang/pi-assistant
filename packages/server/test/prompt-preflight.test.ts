@@ -140,3 +140,69 @@ test("prompt 同步占位；preflight 失败也释放 busy，随后可正常发�
 	assert.equal(isSessionBusy(session), false);
 	assert.ok(session.messages.some(m => m.role === "assistant" && m.stopReason === "stop"));
 });
+
+test("委派预检失败与忙时插话拒绝各自失败，不能先报成功或误伤另一单", {timeout:20000},async t=>{
+	const {r,session,conversationId,user}=await fixture(t);
+	const R=await import("../src/agent-receipts.ts");
+	const caller={agentId:"fake-caller",conversationId:"fake-conversation"};
+	const send=async(text:string)=>{
+		const m=user(text);
+		const row=R.registerAgentReceipt(caller,r.id,conversationId,m.id);
+		const p=r.send(text,[],{messageId:m.id,delegated:true});
+		R.observeReceiptSend(row.id,p);
+		await p;
+		return ()=>R.getAgentReceipt(row.id)!;
+	};
+	const gate=holdPreflight(t,session,true);
+	const first=await send("预检会报错");
+	await gate.entered;
+	const steer=t.mock.method(session,"steer",async()=>{throw new Error("steer rejected");});
+	const second=await send("插话报错");
+	await new Promise(resolve=>setImmediate(resolve));
+	assert.equal(second().phase,"failed");
+	assert.match(second().error!,/steer rejected/);
+	assert.equal(first().status,"pending");
+	steer.mock.restore();
+	gate.release();
+	await waitForIdle(r);
+	assert.equal(first().phase,"failed");
+	assert.match(first().error!,/synthetic preflight failure/);
+	gate.restore();
+});
+
+test("回执排队不是送达，用户停止后返回未送达，不能残留到下一轮", {timeout:20000}, async t => {
+	const {r,session,user}=await fixture(t);
+	const gate=holdPreflight(t,session);
+	const m=user("第一条");
+	await r.send(m.content,[],{messageId:m.id});
+	await gate.entered;
+	let done = false;
+	const delivery = r.nudge("尚未进入上下文的回执",{ confirmDelivery:true }).then(ok => { done=true; return ok; });
+	await new Promise(resolve=>setImmediate(resolve));
+	assert.equal(done,false);
+	const stop = r.abort({scope:"conversation"});
+	gate.release();
+	await stop;
+	assert.equal(await delivery,false);
+	gate.restore();
+	await waitForIdle(r);
+	assert.doesNotMatch(JSON.stringify(session.messages),/尚未进入上下文的回执/);
+});
+
+test("目标对话正等自由文本：派单文字不能作为用户答案", {timeout:20000},async t=>{
+	const {r,session,user,conversationId}=await fixture(t);
+	const {requests}=await import("../src/requests.ts");
+	const gate=holdPreflight(t,session);
+	const first=user("开始");
+	await r.send(first.content,[],{messageId:first.id});
+	await gate.entered;
+	const q=requests.question(r.id,null,"请输入",[],true,conversationId);
+	const id=requests.pendingQuestionId(conversationId,"请输入")!;
+	const m=user("我的派单");
+	await r.send(m.content,[],{messageId:m.id,delegated:true});
+	assert.equal(requests.pendingQuestionId(conversationId,"请输入"),id);
+	assert.equal(requests.resolve(id,{answer:"真实用户"},"local").ok,true);
+	assert.equal((await q).answer,"真实用户");
+	gate.release();
+	await waitForIdle(r);
+});

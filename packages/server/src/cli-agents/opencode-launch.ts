@@ -63,9 +63,30 @@ export const opencodeAuthPath = (env: NodeJS.ProcessEnv, home: string | null): s
 /** `opencode acp` 的参数：工作目录固定（会话续接要在同一个目录里） */
 export const buildOpencodeArgs = (workDir: string): string[] => ["acp", "--cwd", workDir];
 
+export type OpencodeOverrides = Readonly<Record<string, { contextWindow?: number; maxTokens?: number }>>;
+
+/** 只序列化官方支持的两个数字；模型名本身可以含 /，外部键不能落到对象原型。 */
+export function opencodeProviderLimits(overrides: OpencodeOverrides = {}) {
+	type Limit = { context?: number; output?: number };
+	const provider: Record<string, { models: Record<string, { limit: Limit }> }> = Object.create(null);
+	for (const id of Object.keys(overrides).sort()) {
+		const split = id.indexOf("/");
+		if (split < 1 || split === id.length - 1) continue;
+		const { contextWindow: context, maxTokens: output } = overrides[id];
+		const limit: Limit = {};
+		if (context && Number.isSafeInteger(context) && context > 0) limit.context = context;
+		if (output && Number.isSafeInteger(output) && output > 0) limit.output = output;
+		if (!limit.context && !limit.output) continue;
+		const p = provider[id.slice(0, split)] ??= { models: Object.create(null) };
+		p.models[id.slice(split + 1)] = { limit };
+	}
+	return Object.keys(provider).length ? provider : undefined;
+}
+
 /** 配置文件内容（JSON 文本，写进运行目录，0600） */
-export function opencodeConfig(systemPrompt: string | undefined): string {
+export function opencodeConfig(systemPrompt: string | undefined, overrides?: OpencodeOverrides): string {
 	return JSON.stringify({
+		provider: opencodeProviderLimits(overrides),
 		permission: { "*": "deny", [`${OPENCODE_TOOL_PREFIX}*`]: "allow" },
 		agent: { build: { prompt: systemPrompt?.trim() || "你是一个有帮助的助理，只使用提供给你的工具。" }, title: { disable: true } },
 		experimental: { mcp_timeout: 600_000 },
@@ -78,11 +99,12 @@ export function opencodeConfig(systemPrompt: string | undefined): string {
 export const opencodeMcpServers = (url: string, token: string): unknown[] => [{ type: "http", name: OPENCODE_SERVER_NAME, url, headers: [{ name: "Authorization", value: `Bearer ${token}` }] }];
 
 /** OpenCode 的 ACP 适配配置（通用 ACP 后端 `acp-process.ts` / `pi-adapter/cli-models/acp.ts` 拿它启动） */
-export const opencodeProfile: AcpProfile = {
+export const createOpencodeProfile = (overrides?: () => OpencodeOverrides): AcpProfile => ({
 	label: "OpenCode",
 	toolPrefix: OPENCODE_TOOL_PREFIX,
 	args: buildOpencodeArgs,
 	env: (i) => buildOpencodeEnv({ baseEnv: i.baseEnv, command: i.command, dataDir: i.dataDir, configPath: join(i.runDir, OPENCODE_CONFIG_FILE), extra: i.extra }),
-	runFiles: (i) => [{ path: OPENCODE_CONFIG_FILE, content: opencodeConfig(i.systemPrompt), mode: 0o600 }],
+	runFiles: (i) => [{ path: OPENCODE_CONFIG_FILE, content: opencodeConfig(i.systemPrompt, overrides?.()), mode: 0o600 }],
 	mcpServers: opencodeMcpServers,
-};
+});
+export const opencodeProfile = createOpencodeProfile();

@@ -1,3 +1,4 @@
+import { modelErrorMessage } from "./models-registry.ts";
 import { contextRejectionOf } from "./context-rejection.ts";
 import { estimateContextTokens } from "./budget-meter.ts";
 /** 编程工具拥有上下文；Pi 只在明确溢出时整理一次，并继续已有输入。 */
@@ -84,6 +85,7 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		if (event.type === "compaction_end" && recoveryEntry) outcome = event.ok && !event.aborted ? "recovered" : "handed_off";
 	});
 	let admitted = false;
+	let rejection: string | undefined;
 	try {
 		const admission = !input || admitTurn(s, input, () => run.cancelled);
 		admitted = typeof admission === "boolean" ? admission : await admission;
@@ -112,6 +114,9 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 		}, { triggerTurn: true });
 		const final = s.messages.at(-1);
 		if (!run.cancelled && s.model === model && final?.role === "assistant" && final.stopReason !== "error" && final.stopReason !== "aborted") outcome = "recovered";
+	} catch (error) {
+		rejection = modelErrorMessage(error);
+		throw error;
 	} finally {
 		offEntry();
 		runs.delete(s); // 最终 settled 的监听器必须已经能读到空闲状态。
@@ -119,7 +124,12 @@ export async function runWithContextRecovery(s: AgentSession, submit: () => Prom
 			s.refreshContext();
 			emit(s, { type: "context_recovery", entryId: recoveryEntry, recovering: false, outcome: run.cancelled || s.model !== model ? "handed_off" : outcome });
 		}
-		if (run.settled || !admitted) emit(s, { type: "settled", aborted: run.cancelled || !!run.settled?.aborted });
+		// 预检抛错时尚未提交，调用方先落库再结算；已经提交过的轮次必须转交 SDK 的结束事件。
+		// 整理阶段随后抛错时附带失败事实，不允许先把前面的部分回复结算成成功。
+		if (admitted ? run.settled : !rejection || run.cancelled) {
+			const aborted = run.cancelled || !!run.settled?.aborted;
+			emit(s, { type: "settled", aborted, ...(rejection && !aborted ? { error: rejection } : {}) });
+		}
 	}
 }
 

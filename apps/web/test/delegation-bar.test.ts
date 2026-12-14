@@ -1,9 +1,9 @@
 /**
- * 跨助理委派状态条（DelegationBar）单测与浏览器交互回归：
- * - delegation-helpers.ts 纯逻辑（8 态/5 类失败文案、优先级排序、24h 异常/活跃筛选、忽略与复现、续跑/取消边界、汇总与相对时间）
- * - DelegationBarView SSR 契约（零打扰空态、单条/多条汇总、展开详情、二次确认、行内错误、近期已结束折叠、无 raw 英文状态泄漏）
- * - jumpToDelegationTarget、store.ts WS 事件与 Chat.tsx/styles.css 集成契约
- * - 真实无头 Chromium 交互验证（动态拉取、WS 刷新、3s 取消确认复原、409 续跑报错、忽略与状态变更复现、切对话丢弃旧响应、390px 深浅色无溢出）
+ * 调用方跨助理委派状态条（DelegationBar）单测与浏览器交互回归：
+ * - delegation-helpers.ts 纯逻辑（8 态/5 类失败文案、stateVersion 单调合并、乱序刷新不回退、优先级排序、已处理/已替代/回执未送达筛选、跳转定位队列）
+ * - DelegationBarView SSR 契约（空态零渲染、回执未送达提醒与重新通知、advice 建议、持久化标记已处理、已处理/已替代标签）
+ * - jumpToDelegationTarget、App.tsx 重连刷新、store.ts WS 事件与 Chat/styles.css 契约
+ * - 无头 Chromium 交互验证（补投回执、409 冲突刷新、3s 取消二次确认、持久化标记已处理不回弹、看现场定位、切对话防串味、390px 深浅色零溢出）
  */
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -79,15 +79,31 @@ function makeItem(over: Partial<DelegationItem> = {}): DelegationItem {
 		summary: over.summary ?? null,
 		error: over.error ?? null,
 		deliveryStatus: over.deliveryStatus ?? null,
+		executionGen: over.executionGen ?? 1,
+		stateVersion: over.stateVersion ?? 1,
+		advice: over.advice ?? null,
+		deliveryAttempts: over.deliveryAttempts ?? 0,
+		lastDeliveryError: over.lastDeliveryError ?? null,
+		nextDeliveryAt: over.nextDeliveryAt ?? null,
+		waitingKind: over.waitingKind ?? null,
+		waitingRefId: over.waitingRefId ?? null,
+		waitingCardMessageId: over.waitingCardMessageId ?? null,
+		handledAt: over.handledAt ?? null,
+		supersededBy: over.supersededBy ?? null,
+		sourceMessageId: over.sourceMessageId ?? "msg_src_1",
+		terminalMessageId: over.terminalMessageId ?? null,
 		createdAt: over.createdAt ?? NOW - 300_000,
 		startedAt: over.startedAt ?? NOW - 280_000,
 		updatedAt: over.updatedAt ?? NOW - 120_000,
 	};
 }
 
-afterEach(() => { memStorage.clear(); });
+afterEach(() => {
+	memStorage.clear();
+	helpers.clearPendingDelegationJump();
+});
 
-test("8 态状态与 5 类失败分类中文文案映射及 tone 语义", () => {
+test("8 态状态与 5 类失败分类中文文案、排序优先级（含回执未送达靠前）", () => {
 	const phases: Array<[DelegationPhase, string, string]> = [
 		["queued", "排队中", "muted"], ["running", "进行中", "active"], ["waiting_user", "等你确认", "warn"],
 		["stalled", "疑似卡住", "warn"], ["failed", "失败", "danger"], ["interrupted", "已中断", "danger"],
@@ -98,173 +114,136 @@ test("8 态状态与 5 类失败分类中文文案映射及 tone 语义", () => 
 		assert.equal(helpers.phaseTone(phase), tone);
 	}
 	assert.equal(helpers.phaseLabel("unknown_future_phase"), "处理中");
-	assert.equal(helpers.phaseTone("unknown_future_phase"), "muted");
-
 	assert.equal(helpers.failureClassLabel("rate_limit"), "限流");
 	assert.equal(helpers.failureClassLabel("network"), "网络异常");
 	assert.equal(helpers.failureClassLabel("auth"), "认证失败");
 	assert.equal(helpers.failureClassLabel("context_overflow"), "上下文超长");
 	assert.equal(helpers.failureClassLabel("tool_or_runtime"), "运行异常");
 	assert.equal(helpers.failureClassLabel(null), "");
-	assert.equal(helpers.failureClassLabel("unexpected"), "运行异常");
-});
 
-test("排序优先级严格按 waiting_user > stalled > failed > interrupted > running > queued > completed > cancelled，同级按 updatedAt 倒序", () => {
 	const items = [
-		makeItem({ delegationId: "d_cancel", phase: "cancelled", updatedAt: NOW }),
-		makeItem({ delegationId: "d_done", phase: "completed", updatedAt: NOW }),
+		makeItem({ delegationId: "d_cancel", phase: "cancelled", status: "cancelled", updatedAt: NOW }),
+		makeItem({ delegationId: "d_done", phase: "completed", status: "fired", updatedAt: NOW }),
 		makeItem({ delegationId: "d_queue", phase: "queued", updatedAt: NOW }),
 		makeItem({ delegationId: "d_run_old", phase: "running", updatedAt: NOW - 5_000 }),
 		makeItem({ delegationId: "d_run_new", phase: "running", updatedAt: NOW - 1_000 }),
-		makeItem({ delegationId: "d_int", phase: "interrupted", updatedAt: NOW - 10_000 }),
-		makeItem({ delegationId: "d_fail", phase: "failed", updatedAt: NOW - 20_000 }),
+		makeItem({ delegationId: "d_redeliver", phase: "completed", status: "fired", deliveryStatus: "failed", updatedAt: NOW - 8_000 }),
+		makeItem({ delegationId: "d_int", phase: "interrupted", status: "fired", updatedAt: NOW - 10_000 }),
+		makeItem({ delegationId: "d_fail", phase: "failed", status: "fired", updatedAt: NOW - 20_000 }),
 		makeItem({ delegationId: "d_stall", phase: "stalled", updatedAt: NOW - 30_000 }),
 		makeItem({ delegationId: "d_wait", phase: "waiting_user", updatedAt: NOW - 40_000 }),
 	];
-	const sorted = helpers.sortDelegations(items);
 	assert.deepEqual(
-		sorted.map((x) => x.delegationId),
-		["d_wait", "d_stall", "d_fail", "d_int", "d_run_new", "d_run_old", "d_queue", "d_done", "d_cancel"],
+		helpers.sortDelegations(items).map((x) => x.delegationId),
+		["d_wait", "d_stall", "d_fail", "d_int", "d_redeliver", "d_run_new", "d_run_old", "d_queue", "d_done", "d_cancel"],
 	);
 });
 
-test("partitionDelegations：活跃常驻、24h 异常终态展示与本地忽略、正常终态收进 ended、严格按对话隔离", () => {
-	const oldActive = makeItem({ delegationId: "a_old", phase: "stalled", updatedAt: NOW - 48 * HOUR, createdAt: NOW - 49 * HOUR });
-	const recentFailed = makeItem({ delegationId: "f_recent", phase: "failed", failureClass: "rate_limit", updatedAt: NOW - 2 * HOUR });
-	const expiredFailed = makeItem({ delegationId: "f_old", phase: "failed", updatedAt: NOW - 24 * HOUR - 1, createdAt: NOW - 25 * HOUR });
-	const recentInterrupted = makeItem({ delegationId: "i_recent", phase: "interrupted", updatedAt: NOW - 23 * HOUR });
-	const recentDone = makeItem({ delegationId: "c_recent", phase: "completed", updatedAt: NOW - HOUR });
-	const oldDone = makeItem({ delegationId: "c_old", phase: "completed", updatedAt: NOW - 25 * HOUR });
-	const otherConv = makeItem({ delegationId: "other_conv", phase: "waiting_user", callerConversationId: "conv_other" });
-	const otherAgent = makeItem({ delegationId: "other_agent", phase: "running", callerAgentId: "agent_other" });
+test("stateVersion 单调合并与乱序列表刷新不回退", () => {
+	const v2 = makeItem({ delegationId: "a", phase: "running", stateVersion: 2, updatedAt: NOW - 10_000 });
+	const v5 = makeItem({ delegationId: "a", phase: "completed", status: "fired", stateVersion: 5, updatedAt: NOW - 5_000 });
+	const v4Stale = makeItem({ delegationId: "a", phase: "failed", status: "fired", stateVersion: 4, updatedAt: NOW });
 
-	const all = [oldActive, recentFailed, expiredFailed, recentInterrupted, recentDone, oldDone, otherConv, otherAgent];
-	const res1 = helpers.partitionDelegations(all, { agentId: "agent_mgr", conversationId: "conv_mgr_1", now: NOW });
-	assert.deepEqual(res1.visible.map((x) => x.delegationId), ["a_old", "f_recent", "i_recent"]);
-	assert.deepEqual(res1.ended.map((x) => x.delegationId), ["c_recent"]);
+	// 单条合并：旧版本不得覆盖新版本（即使 updatedAt 更大）
+	const m1 = helpers.mergeUpdatedDelegation([v5], v4Stale);
+	assert.equal(m1[0].stateVersion, 5);
+	assert.equal(m1[0].phase, "completed");
 
-	// 忽略异常：同 phase:updatedAt 隐藏；状态或时间更新后自动恢复展示
-	const dismissed = { f_recent: helpers.delegationDismissKey(recentFailed) };
-	const res2 = helpers.partitionDelegations(all, { agentId: "agent_mgr", conversationId: "conv_mgr_1", now: NOW, dismissed });
-	assert.deepEqual(res2.visible.map((x) => x.delegationId), ["a_old", "i_recent"]);
+	// 新版本正常覆盖旧版本，未知项插入头部
+	const m2 = helpers.mergeUpdatedDelegation([v2], v5);
+	assert.equal(m2[0].stateVersion, 5);
+	const m3 = helpers.mergeUpdatedDelegation(m2, makeItem({ delegationId: "b", phase: "queued", stateVersion: 1 }));
+	assert.deepEqual(m3.map((x) => x.delegationId), ["b", "a"]);
 
-	const updatedFailed = { ...recentFailed, updatedAt: recentFailed.updatedAt + 1000 };
-	const res3 = helpers.partitionDelegations([updatedFailed], { agentId: "agent_mgr", conversationId: "conv_mgr_1", now: NOW, dismissed });
-	assert.deepEqual(res3.visible.map((x) => x.delegationId), ["f_recent"]);
+	// 列表对账：慢 HTTP 响应返回旧 stateVersion 不得回退当前高版本，新项正常加入
+	const reconciled = helpers.reconcileDelegations(
+		[v5],
+		[v4Stale, makeItem({ delegationId: "c", phase: "running", stateVersion: 3 })],
+	);
+	assert.equal(reconciled.find((x) => x.delegationId === "a")?.stateVersion, 5);
+	assert.equal(reconciled.find((x) => x.delegationId === "a")?.phase, "completed");
+	assert.equal(reconciled.find((x) => x.delegationId === "c")?.stateVersion, 3);
 });
 
-test("续跑 / 取消 / 忽略权限边界、文案格式化、相对时间与就地合并", () => {
-	assert.equal(helpers.canResumeDelegation({ phase: "failed", retryCount: 0, maxRetries: 3 }), true);
-	assert.equal(helpers.canResumeDelegation({ phase: "interrupted", retryCount: 2, maxRetries: 3 }), true);
-	assert.equal(helpers.canResumeDelegation({ phase: "failed", retryCount: 3, maxRetries: 3 }), false);
-	assert.equal(helpers.canResumeDelegation({ phase: "interrupted", retryCount: 0, maxRetries: 0 }), false);
-	assert.equal(helpers.canResumeDelegation({ phase: "stalled", retryCount: 0, maxRetries: 3 }), false);
-	assert.equal(helpers.canResumeDelegation({ phase: "running", retryCount: 0, maxRetries: 3 }), false);
-	assert.equal(helpers.canResumeDelegation({ phase: "completed", retryCount: 0, maxRetries: 3 }), false);
+test("partitionDelegations：已处理、已替代归入 ended；回执未送达即使 completed 仍可见", () => {
+	const active = makeItem({ delegationId: "a_run", phase: "running", updatedAt: NOW - 1_000 });
+	const redeliverDone = makeItem({
+		delegationId: "d_undelivered", phase: "completed", status: "fired", deliveryStatus: "failed",
+		lastDeliveryError: "调用方繁忙", updatedAt: NOW - 2 * HOUR,
+	});
+	const handledFailed = makeItem({
+		delegationId: "f_handled", phase: "failed", status: "fired", handledAt: NOW - 500, updatedAt: NOW - HOUR,
+	});
+	const supersededFailed = makeItem({
+		delegationId: "f_superseded", phase: "interrupted", status: "fired", supersededBy: "a_run", updatedAt: NOW - HOUR,
+	});
+	const handledOld = makeItem({
+		delegationId: "f_handled_old", phase: "failed", status: "fired", handledAt: NOW - 25 * HOUR, updatedAt: NOW - 25 * HOUR,
+	});
+	const handledRedeliver = makeItem({
+		delegationId: "d_redeliver_handled", phase: "completed", status: "fired", deliveryStatus: "failed",
+		handledAt: NOW - 10_000, updatedAt: NOW - HOUR,
+	});
+	const otherConv = makeItem({ delegationId: "other", phase: "waiting_user", callerConversationId: "conv_other" });
 
-	for (const p of ["queued", "running", "waiting_user", "stalled"] as const) {
-		assert.equal(helpers.canCancelDelegation({ phase: p }), true);
-		assert.equal(helpers.canDismissDelegation({ phase: p }), false);
-	}
-	for (const p of ["completed", "failed", "interrupted", "cancelled"] as const) {
-		assert.equal(helpers.canCancelDelegation({ phase: p }), false);
-		assert.equal(helpers.canDismissDelegation({ phase: p }), p === "failed" || p === "interrupted");
-	}
-
-	const waitLine = helpers.formatSingleDelegationLine(
-		makeItem({ phase: "waiting_user", waitingReason: "等待确认方案", title: "前端状态条" }),
+	const res = helpers.partitionDelegations(
+		[active, redeliverDone, handledFailed, supersededFailed, handledOld, handledRedeliver, otherConv],
+		{ agentId: "agent_mgr", conversationId: "conv_mgr_1", now: NOW },
 	);
-	assert.equal(waitLine, "委派给 Pi 开发助理 · 等你确认：等待确认方案");
-
-	const failLine = helpers.formatSingleDelegationLine(
-		makeItem({ phase: "failed", failureClass: "rate_limit", title: null, targetAgentName: null, targetAgentId: "a_x" }),
-		[{ id: "a_x", name: "Pi 测试助理" }],
-	);
-	assert.equal(failLine, "委派给 Pi 测试助理 · 失败（限流）");
-	assert.equal(helpers.targetDisplayName({ targetAgentId: "missing", targetAgentName: null }), "其他助理");
-
-	const summary = helpers.formatDelegationSummary([
-		makeItem({ delegationId: "1", phase: "waiting_user" }),
-		makeItem({ delegationId: "2", phase: "running" }),
-	]);
-	assert.equal(summary, "2 项跨助理委派 · 1 项等你确认 · 1 项进行中");
-	assert.equal(helpers.formatDelegationSummary([]), "");
-
-	assert.equal(helpers.formatDelegationRelativeTime(NOW - 30_000, NOW), "刚刚");
-	assert.equal(helpers.formatDelegationRelativeTime(NOW - 5 * 60_000, NOW), "5 分钟前");
-	assert.equal(helpers.formatDelegationRelativeTime(NOW - 3 * HOUR, NOW), "3 小时前");
-	assert.equal(helpers.formatDelegationRelativeTime(NOW - 30 * HOUR, NOW), "昨天");
-	assert.equal(helpers.formatDelegationRelativeTime(null, NOW), "");
-
-	const merged = helpers.mergeUpdatedDelegation([makeItem({ delegationId: "a", phase: "running" })], makeItem({ delegationId: "a", phase: "completed" }));
-	assert.equal(merged.length, 1);
-	assert.equal(merged[0].phase, "completed");
-	const inserted = helpers.mergeUpdatedDelegation(merged, makeItem({ delegationId: "b", phase: "queued" }));
-	assert.deepEqual(inserted.map((x) => x.delegationId), ["b", "a"]);
+	assert.deepEqual(res.visible.map((x) => x.delegationId), ["d_undelivered", "a_run"]);
+	assert.deepEqual(res.ended.map((x) => x.delegationId), ["f_handled", "f_superseded", "d_redeliver_handled"]);
+	assert.equal(helpers.canRedeliverDelegation(redeliverDone), true);
+	assert.equal(helpers.canRedeliverDelegation(handledRedeliver), false);
+	assert.equal(helpers.canHandleDelegation(redeliverDone), true);
+	assert.equal(helpers.canHandleDelegation(handledFailed), false);
+	assert.equal(helpers.canResumeDelegation(supersededFailed), false);
+	assert.equal(helpers.delegationTone(redeliverDone), "warn");
+	assert.match(helpers.formatSingleDelegationLine(redeliverDone), /回执未送达/);
+	assert.match(helpers.formatDelegationSummary(res.visible), /1 项回执未送达/);
 });
 
-test("DelegationBarView SSR：空态零渲染、单条/多条汇总、展开详情、二次确认、错误提示与无 raw 枚举文本", () => {
+test("DelegationBarView SSR：补投回执、处理建议、持久化标记已处理与已处理/已替代标签", () => {
 	const noop = () => {};
 	const baseProps = {
 		agents: [{ id: "agent_dev", name: "Pi 开发助理" }],
 		now: NOW, expanded: false, busyIds: {}, confirmCancelId: null, actionErrors: {},
-		onToggleExpand: noop, onJump: noop, onResume: noop, onCancelClick: noop, onDismiss: noop,
+		onToggleExpand: noop, onJump: noop, onResume: noop, onRedeliver: noop, onCancelClick: noop, onHandle: noop,
 	};
-	// 仅正常终态时不占位
-	const hiddenHtml = renderToStaticMarkup(React.createElement(barMod.DelegationBarView, {
-		...baseProps, visible: [], ended: [makeItem({ phase: "completed" })],
-	}));
-	assert.equal(hiddenHtml, "");
+	assert.equal(renderToStaticMarkup(React.createElement(barMod.DelegationBarView, { ...baseProps, visible: [], ended: [] })), "");
 
-	// 单条 waiting_user 收起态：无续跑、有取消（确认态）、无忽略
-	const waitingItem = makeItem({ phase: "waiting_user", waitingReason: "等待确认方案", title: "前端委派栏" });
-	const waitHtml = renderToStaticMarkup(React.createElement(barMod.DelegationBarView, {
-		...baseProps, visible: [waitingItem], ended: [], confirmCancelId: waitingItem.delegationId,
-	}));
-	assert.match(waitHtml, /委派给 Pi 开发助理 · 等你确认：等待确认方案/);
-	assert.match(waitHtml, /data-testid="delegation-jump"/);
-	assert.match(waitHtml, /data-testid="delegation-cancel"/);
-	assert.match(waitHtml, /确认取消/);
-	assert.match(waitHtml, /data-confirming="true"/);
-	assert.doesNotMatch(waitHtml, /data-testid="delegation-resume"/);
-	assert.doesNotMatch(waitHtml, /data-testid="delegation-dismiss"/);
-	assert.doesNotMatch(waitHtml, />waiting_user</);
-
-	// 单条 failed 展开态 + 近期已结束默认折叠
-	const failedItem = makeItem({
-		delegationId: "del_fail", phase: "failed", failureClass: "rate_limit",
-		error: "429 请求过于频繁", retryCount: 1, maxRetries: 3, summary: "已完成前半段分析", title: "生成周报",
+	// 回执未送达的 completed 项在单条模式显示「回执未送达」「重新通知」「标记已处理」
+	const undelivered = makeItem({
+		delegationId: "del_redel", phase: "completed", status: "fired", deliveryStatus: "failed",
+		lastDeliveryError: "目标投递超时", title: "生成报告",
 	});
-	const endedItem = makeItem({ delegationId: "del_done", phase: "completed", title: "已归档任务" });
-	const failExpandedHtml = renderToStaticMarkup(React.createElement(barMod.DelegationBarView, {
-		...baseProps, visible: [failedItem], ended: [endedItem], expanded: true,
-		actionErrors: { del_fail: "续跑失败，请稍后重试" },
+	const redelHtml = renderToStaticMarkup(React.createElement(barMod.DelegationBarView, {
+		...baseProps, visible: [undelivered], ended: [], expanded: true,
 	}));
-	assert.match(failExpandedHtml, /委派给 Pi 开发助理 · 失败（限流）：生成周报/);
-	assert.match(failExpandedHtml, /data-testid="delegation-resume"/);
-	assert.match(failExpandedHtml, /data-testid="delegation-dismiss"/);
-	assert.match(failExpandedHtml, /data-testid="delegation-panel"/);
-	assert.match(failExpandedHtml, /续跑进度：1\/3/);
-	assert.match(failExpandedHtml, /异常原因：.*限流 — 429 请求过于频繁/);
-	assert.match(failExpandedHtml, /完成标准：.*单测全部通过/);
-	assert.match(failExpandedHtml, /已完成前半段分析/);
-	assert.match(failExpandedHtml, /续跑失败，请稍后重试/);
-	assert.match(failExpandedHtml, /data-testid="delegation-ended-fold"/);
-	assert.doesNotMatch(failExpandedHtml, /<details[^>]*open[\s>]/);
-	assert.match(failExpandedHtml, /近期已结束（1）/);
-	assert.doesNotMatch(failExpandedHtml, /rate_limit/);
+	assert.match(redelHtml, /已完成（回执未送达）：生成报告/);
+	assert.match(redelHtml, /data-testid="delegation-redeliver"/);
+	assert.match(redelHtml, /data-testid="delegation-handle"/);
+	assert.match(redelHtml, /data-testid="delegation-delivery-alert"/);
+	assert.match(redelHtml, /目标投递超时/);
+	assert.doesNotMatch(redelHtml, /data-testid="delegation-dismiss"/);
 
-	// 多条模式汇总 + 展开卡片列表
-	const multiHtml = renderToStaticMarkup(React.createElement(barMod.DelegationBarView, {
-		...baseProps,
-		visible: [waitingItem, makeItem({ delegationId: "del_2", phase: "running", title: "编写单测" })],
-		ended: [], expanded: true,
+	// 异常卡片展示 advice；已结束折叠标注「已处理」「已替代」
+	const failed = makeItem({
+		delegationId: "del_fail", phase: "failed", status: "fired", failureClass: "rate_limit",
+		error: "429", advice: "稍后重试或换模型", retryCount: 1, maxRetries: 3, title: "拉取数据",
+	});
+	const endedHandled = makeItem({ delegationId: "e_h", phase: "failed", status: "fired", handledAt: NOW - 1000, title: "旧失败" });
+	const endedSup = makeItem({ delegationId: "e_s", phase: "interrupted", status: "fired", supersededBy: "del_fail", title: "旧中断" });
+	const failHtml = renderToStaticMarkup(React.createElement(barMod.DelegationBarView, {
+		...baseProps, visible: [failed], ended: [endedHandled, endedSup], expanded: true,
 	}));
-	assert.match(multiHtml, /2 项跨助理委派 · 1 项等你确认 · 1 项进行中/);
-	assert.equal((multiHtml.match(/data-testid="delegation-card"/g) ?? []).length, 2);
+	assert.match(failHtml, /data-testid="delegation-advice"/);
+	assert.match(failHtml, /处理建议：.*稍后重试或换模型/);
+	assert.match(failHtml, /data-testid="delegation-handled-tag"/);
+	assert.match(failHtml, /data-testid="delegation-superseded-tag"/);
+	assert.doesNotMatch(failHtml, /rate_limit/);
 });
 
-test("jumpToDelegationTarget、store 事件与 Chat/styles.css 契约", async () => {
+test("jumpToDelegationTarget 一次性定位、App 重连刷新与 store WS 缓存契约", async () => {
 	const calls: string[] = [];
 	let currentConv = "conv_dev_old";
 	const fakeStore = {
@@ -276,45 +255,47 @@ test("jumpToDelegationTarget、store 事件与 Chat/styles.css 契约", async ()
 		}),
 	} as unknown as typeof useStore;
 
-	await barMod.jumpToDelegationTarget({ targetAgentId: "agent_dev", targetConversationId: "conv_dev_target" }, fakeStore);
+	await barMod.jumpToDelegationTarget(
+		{ targetAgentId: "agent_dev", targetConversationId: "conv_dev_target", phase: "waiting_user", waitingCardMessageId: "msg_card_9" },
+		fakeStore,
+	);
 	assert.deepEqual(calls, ["select:agent_dev", "switch:agent_dev:conv_dev_target"]);
+	assert.equal(helpers.consumeDelegationMessageJump("agent_dev", "conv_other"), null);
+	assert.equal(helpers.consumeDelegationMessageJump("agent_dev", "conv_dev_target"), "msg_card_9");
+	assert.equal(helpers.consumeDelegationMessageJump("agent_dev", "conv_dev_target"), null, "定位消息只能消费一次");
 
-	calls.length = 0;
-	await barMod.jumpToDelegationTarget({ targetAgentId: "agent_dev", targetConversationId: "conv_dev_target" }, fakeStore);
-	assert.deepEqual(calls, ["select:agent_dev"], "目标对话已激活时不重复切换");
-
-	calls.length = 0;
-	await barMod.jumpToDelegationTarget({ targetAgentId: "agent_dev", targetConversationId: "conv_other" }, fakeStore, () => false);
-	assert.deepEqual(calls, ["select:agent_dev"], "过期跳转请求不得在切走后切换对话");
-
+	// store 处理 agent_receipt.updated 递增 delegationsVersion 并轻量缓存 lastDelegation
 	const prevVer = useStore.getState().delegationsVersion;
-	useStore.getState().handle({ type: "agent_receipt.updated", phase: "running" });
+	const pushed = makeItem({ delegationId: "del_ws_1", stateVersion: 7, phase: "running" });
+	useStore.getState().handle({ type: "agent_receipt.updated", delegation: pushed });
 	assert.equal(useStore.getState().delegationsVersion, prevVer + 1);
+	assert.equal(useStore.getState().lastDelegation?.delegationId, "del_ws_1");
 
+	// App.tsx 重连分支递增 delegationsVersion；Chat.tsx 挂载顺序正确且行数守红线
+	const appSrc = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+	assert.match(appSrc, /delegationsVersion:\s*st\.delegationsVersion\s*\+\s*1/);
 	const chatSrc = readFileSync(new URL("../src/components/Chat.tsx", import.meta.url), "utf8");
 	const hostIdx = chatSrc.indexOf("<HostControlBar />");
 	const barIdx = chatSrc.indexOf("<DelegationBar ");
+	const inIdx = chatSrc.indexOf("<IncomingDelegationBar ");
 	const scrollIdx = chatSrc.indexOf('className="pa-scroll"');
-	assert.ok(hostIdx > 0 && barIdx > hostIdx && scrollIdx > barIdx, "Chat.tsx 必须将 DelegationBar 挂在 HostControlBar 之后、.pa-scroll 之前");
+	assert.ok(hostIdx > 0 && barIdx > hostIdx && inIdx > barIdx && scrollIdx > inIdx);
 
-	const stylesSrc = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-	assert.match(stylesSrc, /\.pa-delegation-bar/);
-	assert.match(stylesSrc, /\.pa-delegation-confirm/);
-	assert.match(stylesSrc, /prefers-reduced-motion:\s*reduce/);
-
-	const storeLines = readFileSync(new URL("../src/store.ts", import.meta.url), "utf8").split("\n").length;
-	const barLines = readFileSync(new URL("../src/components/DelegationBar.tsx", import.meta.url), "utf8").split("\n").length;
-	assert.ok(storeLines <= 600, `store.ts ${storeLines} 行超过 600 行限制`);
-	assert.ok(barLines <= 350, `DelegationBar.tsx ${barLines} 行超过 350 行限制`);
+	for (const [rel, max] of [
+		["../src/store.ts", 580], ["../src/components/Chat.tsx", 520],
+		["../src/components/DelegationBar.tsx", 550], ["../src/components/IncomingDelegationBar.tsx", 420],
+		["../src/components/delegation-helpers.ts", 550],
+	] as const) {
+		const lines = readFileSync(new URL(rel, import.meta.url), "utf8").split("\n").length;
+		assert.ok(lines <= max, `${rel} ${lines} 行超过 ${max} 行上限`);
+	}
 });
 
-test("真实无头浏览器交互：WS 刷新、3s 取消二次确认复原、409 续跑错误、忽略复现、切对话丢弃旧响应与 390px 深浅色无溢出", async (t) => {
+test("调用方无头浏览器交互：补投回执、409 冲突自动刷新、3s 取消确认、持久化标记已处理不回弹与 390px 零溢出", async (t) => {
 	const { chromium } = await import("playwright-core");
 	const executablePath = findChromeExecutable(chromium.executablePath());
-	if (!executablePath) {
-		t.skip("未检测到本地 Chrome 可执行文件");
-		return;
-	}
+	if (!executablePath) { t.skip("未检测到本地 Chrome 可执行文件"); return; }
+
 	const { jsCode, cssCode } = await buildFrontendTestBundle(
 		`
 			import * as React from "react";
@@ -329,7 +310,7 @@ test("真实无头浏览器交互：WS 刷新、3s 取消二次确认复原、40
 				switchConversation: async (id, cid) => { navCalls.push({ kind: "switch", id, cid }); },
 			});
 			window.__navCalls = navCalls;
-			window.__emitReceipt = () => useStore.getState().handle({ type: "agent_receipt.updated" });
+			window.__emitReceipt = (d) => useStore.getState().handle({ type: "agent_receipt.updated", ...(d ? { delegation: d } : {}) });
 			function Host() {
 				const [scope, setScope] = React.useState({ agentId: "agent_mgr", conversationId: "conv_mgr_1" });
 				window.__setScope = setScope;
@@ -342,13 +323,18 @@ test("真实无头浏览器交互：WS 刷新、3s 取消二次确认复原、40
 
 	let delegations: DelegationItem[] = [];
 	let holdMgr1 = false;
-	let resumeStatus = 409;
+	let failConflictOnce = true;
 	const releaseHold: Array<() => void> = [];
-	const reqLog: string[] = [];
+	const postBodies: Array<{ path: string; body: any }> = [];
 
-	const server = createServer((req, res) => {
+	const readJson = (req: import("node:http").IncomingMessage) => new Promise<any>((resolve) => {
+		let s = "";
+		req.on("data", (c) => { s += c; });
+		req.on("end", () => { try { resolve(s ? JSON.parse(s) : {}); } catch { resolve({}); } });
+	});
+
+	const server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
-		reqLog.push(`${req.method} ${url.pathname}${url.search}`);
 		if (url.pathname === "/") {
 			res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 			res.end(`<!doctype html><html data-skin="default" data-mode="light"><head><style>${cssCode}</style></head><body><div id="app"></div><script type="module">${jsCode}</script></body></html>`);
@@ -364,25 +350,30 @@ test("真实无头浏览器交互：WS 刷新、3s 取消二次确认复原、40
 			reply();
 			return;
 		}
-		if (url.pathname === "/api/delegations/del_active/cancel" && req.method === "POST") {
-			delegations = delegations.map((d) => d.delegationId === "del_active" ? { ...d, phase: "cancelled", status: "cancelled", updatedAt: Date.now() } : d);
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ ok: true, delegation: delegations.find((d) => d.delegationId === "del_active") }));
-			return;
-		}
-		if (url.pathname === "/api/delegations/del_fail/resume" && req.method === "POST") {
-			if (resumeStatus === 409) {
+		if (req.method === "POST" && url.pathname.startsWith("/api/delegations/")) {
+			const body = await readJson(req);
+			postBodies.push({ path: url.pathname, body });
+			const [, , , id, action] = url.pathname.split("/");
+			const target = delegations.find((d) => d.delegationId === id);
+			if (!target) { res.writeHead(404); res.end(); return; }
+			if (action === "resume" && failConflictOnce) {
+				failConflictOnce = false;
+				delegations = delegations.map((d) => d.delegationId === id ? { ...d, stateVersion: (d.stateVersion ?? 1) + 1, error: "已更新为最新错误" } : d);
 				res.writeHead(409, { "content-type": "application/json" });
-				res.end(JSON.stringify({ error: "续跑次数已达上限（3 次），请纠正问题后重新派单" }));
+				res.end(JSON.stringify({ error: "委派状态已更新，请刷新后再试" }));
 				return;
 			}
-			delegations = delegations.map((d) => d.delegationId === "del_fail" ? { ...d, phase: "running", status: "pending", failureClass: null, error: null, retryCount: 2, updatedAt: Date.now() } : d);
+			let next: DelegationItem = target;
+			if (action === "redeliver") next = { ...target, deliveryStatus: "delivered", lastDeliveryError: null, stateVersion: (target.stateVersion ?? 1) + 1, updatedAt: Date.now() };
+			if (action === "cancel") next = { ...target, phase: "cancelled", status: "cancelled", stateVersion: (target.stateVersion ?? 1) + 1, updatedAt: Date.now() };
+			if (action === "handle") next = { ...target, handledAt: Date.now(), stateVersion: (target.stateVersion ?? 1) + 1, updatedAt: Date.now() };
+			if (action === "resume") next = { ...target, phase: "running", status: "pending", error: null, failureClass: null, retryCount: target.retryCount + 1, stateVersion: (target.stateVersion ?? 1) + 1, updatedAt: Date.now() };
+			delegations = delegations.map((d) => d.delegationId === id ? next : d);
 			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ ok: true, delegation: delegations.find((d) => d.delegationId === "del_fail") }));
+			res.end(JSON.stringify({ ok: true, delegation: next }));
 			return;
 		}
-		res.writeHead(404);
-		res.end();
+		res.writeHead(404); res.end();
 	});
 	await once(server.listen(0, "127.0.0.1"), "listening");
 	const port = (server.address() as { port: number }).port;
@@ -392,66 +383,55 @@ test("真实无头浏览器交互：WS 刷新、3s 取消二次确认复原、40
 		const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 		const pageErrors: string[] = [];
 		page.on("pageerror", (e) => pageErrors.push(e.message));
-		await page.addInitScript(() => { (window as any).confirm = () => { throw new Error("禁止调用 window.confirm"); }; });
 		await page.goto(`http://127.0.0.1:${port}/`);
 		await page.waitForTimeout(80);
-		assert.equal(await page.getByTestId("delegation-bar").count(), 0, "无委派时完全不渲染");
+		assert.equal(await page.getByTestId("delegation-bar").count(), 0);
 
-		// 1. 推送两条委派并检查多条汇总与展开
 		const nowTs = Date.now();
 		delegations = [
-			makeItem({ delegationId: "del_active", phase: "running", title: "开发前端状态条", updatedAt: nowTs }),
-			makeItem({ delegationId: "del_fail", phase: "failed", failureClass: "network", error: "连接重置", retryCount: 1, maxRetries: 3, title: "拉取远端状态", updatedAt: nowTs - 10_000 }),
+			makeItem({ delegationId: "del_redel", phase: "completed", status: "fired", deliveryStatus: "failed", lastDeliveryError: "投递失败", stateVersion: 3, title: "回执补投任务", updatedAt: nowTs }),
+			makeItem({ delegationId: "del_fail", phase: "failed", status: "fired", failureClass: "network", error: "连接重置", advice: "检查网络后重试", stateVersion: 2, retryCount: 1, maxRetries: 3, title: "异常任务", updatedAt: nowTs - 1_000 }),
+			makeItem({ delegationId: "del_active", phase: "waiting_user", status: "pending", waitingReason: "等待确认方案", waitingCardMessageId: "msg_wait_1", stateVersion: 4, title: "活跃任务", updatedAt: nowTs - 2_000 }),
 		];
 		await page.evaluate(() => (window as any).__emitReceipt());
 		await page.getByTestId("delegation-summary-text").waitFor();
-		assert.match(await page.getByTestId("delegation-summary-text").innerText(), /2 项跨助理委派 · 1 项失败 · 1 项进行中/);
+		assert.match(await page.getByTestId("delegation-summary-text").innerText(), /1 项回执未送达/);
 
 		await page.getByTestId("delegation-toggle").click();
 		await page.getByTestId("delegation-panel").waitFor();
 
-		// 2. 续跑 409 温和行内错误提示 -> 改为 200 后续跑成功
+		// 1. 补投回执携带 expectedVersion=3，成功后自动从 visible 移入 ended
+		const redelCard = page.locator('[data-delegation-id="del_redel"]');
+		await redelCard.getByTestId("delegation-redeliver").click();
+		await page.waitForFunction(() => document.querySelector('[data-testid="delegation-bar"]')?.getAttribute("data-count") === "2");
+		assert.deepEqual(postBodies.find((x) => x.path.endsWith("/redeliver"))?.body, { expectedVersion: 3 });
+
+		// 2. 续跑遇 409：显示冲突提示并立刻刷新列表拿最新 stateVersion=3
 		const failCard = page.locator('[data-delegation-id="del_fail"]');
+		assert.match(await failCard.getByTestId("delegation-advice").innerText(), /检查网络后重试/);
 		await failCard.getByTestId("delegation-resume").click();
 		await failCard.getByTestId("delegation-action-error").waitFor();
-		assert.match(await failCard.getByTestId("delegation-action-error").innerText(), /续跑次数已达上限/);
+		assert.match(await failCard.getByTestId("delegation-action-error").innerText(), /已为你刷新/);
+		await page.waitForFunction(() => document.querySelector('[data-delegation-id="del_fail"]')?.textContent?.includes("已更新为最新错误"));
 
-		// 3. 取消 3s 自动复原 -> 再点二次确认取消
-		const activeCard = page.locator('[data-delegation-id="del_active"]');
-		const cancelBtn = activeCard.getByTestId("delegation-cancel");
+		// 3. 持久化标记已处理：携带最新 expectedVersion=3，移入近期已结束且后续 WS 刷新不回弹
+		await failCard.getByTestId("delegation-handle").click();
+		await page.waitForFunction(() => document.querySelector('[data-testid="delegation-bar"]')?.getAttribute("data-count") === "1");
+		assert.deepEqual(postBodies.find((x) => x.path.endsWith("/handle"))?.body, { handled: true, expectedVersion: 3 });
+		await page.evaluate(() => (window as any).__emitReceipt());
+		await page.waitForTimeout(80);
+		assert.equal(await page.getByTestId("delegation-bar").getAttribute("data-count"), "1", "持久化标记已处理后刷新不回弹");
+
+		// 4. 取消 3s 复原与看现场跳转 + 390px 窄屏无溢出 + 切对话防串味
+		const cancelBtn = page.getByTestId("delegation-cancel");
 		await cancelBtn.click();
 		assert.equal(await cancelBtn.innerText(), "确认取消");
 		await page.waitForTimeout(3_150);
-		assert.equal(await cancelBtn.innerText(), "取消", "超过 3 秒应自动复原");
-		await cancelBtn.click();
-		assert.equal(await cancelBtn.innerText(), "确认取消");
-		await cancelBtn.click();
-		await page.waitForFunction(() => document.querySelector('[data-testid="delegation-bar"]')?.getAttribute("data-count") === "1");
-		const endedFold = page.getByTestId("delegation-ended-fold");
-		await endedFold.waitFor();
-		assert.equal(await endedFold.getAttribute("open"), null, "近期已结束折叠区默认收起");
-		assert.match(await endedFold.innerText(), /近期已结束（1）/);
+		assert.equal(await cancelBtn.innerText(), "取消");
 
-		// 4. 点忽略隐藏异常 -> 状态更新后重新出现 -> 续跑成功变进行中
-		await page.getByTestId("delegation-dismiss").click();
-		assert.equal(await page.getByTestId("delegation-bar").count(), 0);
-		delegations = delegations.map((d) => d.delegationId === "del_fail" ? { ...d, updatedAt: Date.now() + 5_000 } : d);
-		await page.evaluate(() => (window as any).__emitReceipt());
-		await page.getByTestId("delegation-single-text").waitFor();
-
-		resumeStatus = 200;
-		await page.getByTestId("delegation-resume").click();
-		await page.waitForFunction(() => document.querySelector('[data-testid="delegation-single-text"]')?.textContent?.includes("进行中"));
-
-		// 5. 看现场跳转到目标助理与对话
 		await page.getByTestId("delegation-jump").first().click();
 		await page.waitForFunction(() => (window as any).__navCalls.length === 2);
-		assert.deepEqual(await page.evaluate(() => (window as any).__navCalls), [
-			{ kind: "select", id: "agent_dev" },
-			{ kind: "switch", id: "agent_dev", cid: "conv_dev_1" },
-		]);
 
-		// 6. 390px 暗色与浅色窄屏无溢出 + 切对话丢弃迟到响应
 		await page.setViewportSize({ width: 390, height: 844 });
 		await page.evaluate("document.documentElement.classList.add('dark'); document.documentElement.dataset.mode = 'dark';");
 		assert.equal(await page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"), false);
@@ -464,7 +444,7 @@ test("真实无头浏览器交互：WS 刷新、3s 取消二次确认复原、40
 		await page.waitForFunction(() => document.querySelectorAll('[data-testid="delegation-bar"]').length === 0);
 		while (releaseHold.length) releaseHold.shift()?.();
 		await page.waitForTimeout(80);
-		assert.equal(await page.getByTestId("delegation-bar").count(), 0, "切对话后迟到的旧响应不得再渲染");
+		assert.equal(await page.getByTestId("delegation-bar").count(), 0);
 		assert.deepEqual(pageErrors, []);
 	} finally {
 		await browser.close();

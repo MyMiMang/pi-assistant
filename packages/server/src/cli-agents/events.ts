@@ -39,7 +39,7 @@ export type ClaudeEvent =
 	| { type: "heartbeat"; toolUseId: string }
 	/** claude 回填的工具结果（超时 / 取消时 `isError` 为真），用来发现它自己掐断了工具 */
 	| { type: "tool_result"; toolUseId: string; isError: boolean; text: string }
-	| { type: "result"; sessionId: string; isError: boolean; text: string; usage: TokenUsage }
+	| { type: "result"; sessionId: string; isError: boolean; text: string; usage: TokenUsage; modelLimits?: { contextWindow: number; maxTokens?: number } }
 	/** 不是 JSON 的 stdout 行（可能是错误提示） */
 	| { type: "unparsed"; line: string };
 
@@ -72,7 +72,20 @@ export interface EventConverter {
 	convert(line: string): ClaudeEvent[];
 }
 
+/** 多模型的 result 不能拿旁路模型的用量来校准主模型。 */
+function resultLimits(raw: unknown, model: string) {
+	if (!isObj(raw)) return;
+	const values = Object.values(raw);
+	const item = model && Object.hasOwn(raw, model) ? raw[model] : values.length === 1 ? values[0] : undefined;
+	if (!isObj(item)) return;
+	const contextWindow = num(item.contextWindow);
+	const maxTokens = num(item.maxOutputTokens);
+	if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0) return;
+	return { contextWindow, ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 && maxTokens <= contextWindow && { maxTokens }) };
+}
+
 export function createEventConverter(): EventConverter {
+	let model = "";
 	const blocks = new Map<number, Block>();
 	let startUsage = usageOf(undefined);
 
@@ -167,6 +180,7 @@ export function createEventConverter(): EventConverter {
 			}
 			case "system":
 				if (msg.subtype !== "init") return [];
+				model = str(msg.model);
 				return [{ type: "init", sessionId: str(msg.session_id), tools: Array.isArray(msg.tools) ? msg.tools.map(str) : [], model: str(msg.model) }];
 			case "stream_event":
 				return isObj(msg.event) ? stream(msg.event) : [];
@@ -182,7 +196,8 @@ export function createEventConverter(): EventConverter {
 			case "result": {
 				const isError = msg.is_error === true;
 				const text = str(msg.result) || (isError ? str(msg.subtype) : "");
-				return [{ type: "result", sessionId: str(msg.session_id), isError, text, usage: usageOf(msg.usage) }];
+				const modelLimits = resultLimits(msg.modelUsage, str(msg.model) || model);
+				return [{ type: "result", sessionId: str(msg.session_id), isError, text, usage: usageOf(msg.usage), ...(modelLimits && { modelLimits }) }];
 			}
 			default:
 				return []; // assistant（每块一条，用量是占位）、system/status、thinking_tokens 等

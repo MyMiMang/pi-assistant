@@ -10,8 +10,10 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Message, type Model, type SimpleStreamOptions, type ToolResultMessage, type UserMessage } from "@earendil-works/pi-ai";
 import { toolBridge } from "../src/cli-agents/tool-bridge.ts";
-import { Type } from "../src/pi-adapter/index.ts";
-import { CLAUDE_CODE_API, CLAUDE_CODE_PROVIDER, createClaudeCodeChannel } from "../src/pi-adapter/cli-models/claude-code.ts";
+import { PiModels, Type } from "../src/pi-adapter/index.ts";
+import { memoryCredentialStore } from "./in-memory-credentials.ts";
+import { cliLimitOverrides, getCliModelLimitMeta, observeCliModelLimit, saveCliModelLimit } from "../src/cli-model-limits.ts";
+import { CLAUDE_CODE_API, CLAUDE_CODE_PROVIDER, createClaudeCodeChannel, registerClaudeCodeModels } from "../src/pi-adapter/cli-models/claude-code.ts";
 import type { Env } from "../src/routes/common.ts";
 import { mountToolBridgeRoutes } from "../src/routes/tool-bridge.ts";
 
@@ -48,8 +50,8 @@ interface Run {
 	events: AssistantMessageEvent[];
 	message: AssistantMessage;
 }
-async function run(context: ReturnType<typeof ctx>, options: SimpleStreamOptions = {}, m = model()): Promise<Run> {
-	const stream = channel.streamSimple(m as never, context, { sessionId: "s1", ...options });
+async function run(context: ReturnType<typeof ctx>, options: SimpleStreamOptions = {}, m = model(), ch = channel): Promise<Run> {
+	const stream = ch.streamSimple(m as never, context, { sessionId: "s1", ...options });
 	const events: AssistantMessageEvent[] = [];
 	for await (const e of stream) events.push(e);
 	return { events, message: await stream.result() };
@@ -66,6 +68,34 @@ async function until(cond: () => boolean, what: string, ms = 8000) {
 	}
 }
 const noLeftovers = () => assert.equal(channel.liveCount(), 0);
+
+test("Claude Code：只给普通请求传自动压缩阈值；按实际模型学习主窗口与输出上限，恢复后不留环境变量", async t => {
+	const registry = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
+	const p = CLAUDE_CODE_PROVIDER, id = "sonnet";
+	const ch = createClaudeCodeChannel({
+		dataDir, command: () => FAKE, bridgeBaseUrl: () => baseUrl, customModels: () => [id],
+		extraEnv: () => ({ FAKE_CLAUDE_SCENARIO: "limits-live" }),
+		contextOverride: mid => cliLimitOverrides(registry, p)[mid],
+		onContextWindowObserved: (mid, limits) => observeCliModelLimit(registry, p, mid, limits),
+	});
+	t.after(() => ch.disposeAll());
+	await registerClaudeCodeModels(registry, ch);
+	const launch = async (oneShot = false) => {
+		const r = await run(ctx([user("测试阈值")], oneShot ? [] : [echoTool]), { sessionId: "claude-limits" }, model(id), ch);
+		assert.equal(r.message.stopReason, "stop", r.message.errorMessage ?? "");
+		return textOf(r.message);
+	};
+	assert.ok(saveCliModelLimit(registry, p, { modelId: id, autoCompactLimit: 140000 }));
+	assert.equal(await launch(), "140000");
+	const meta = getCliModelLimitMeta(registry, p, id)!;
+	assert.equal(meta.contextWindowSource, "learned");
+	assert.equal(meta.autoCompactLimit, 140000);
+	assert.equal(registry.getModel(p, id)?.contextWindow, 320000);
+	assert.equal(registry.getModel(p, id)?.maxTokens, 48000);
+	assert.equal(await launch(true), "unset");
+	assert.ok(saveCliModelLimit(registry, p, { modelId: id }, true));
+	assert.equal(await launch(), "unset");
+});
 
 test("纯文字一轮：start 在前、文字事件成对、恰好一个 done、用量填好且 cost 为 0", async () => {
 	scenario = "text";
