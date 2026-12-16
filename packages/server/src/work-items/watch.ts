@@ -165,7 +165,7 @@ function lastActivity(item: WorkItemRow) {
 
 /** 卡住检测（定时调用，测试可直接调）：只看进行中 / 受阻 / 待核验、还没在等用户的任务。 */
 export async function checkStalls(at = now(), stallMs = STALL_MS()) {
-	const rows = db.prepare("SELECT * FROM work_items WHERE status IN ('active','blocked','review') AND needs_user IS NULL").all() as unknown as WorkItemRow[];
+	const rows = db.prepare("SELECT * FROM work_items WHERE scope_kind <> 'private' AND status IN ('active','blocked','review') AND needs_user IS NULL").all() as unknown as WorkItemRow[];
 	let n = 0;
 	for (const item of rows) {
 		const last = lastActivity(item);

@@ -3,6 +3,7 @@
  * 根据用户消息里的关键词，脚本化地演示：流式回复、调用工具、审批、文件交付、选项提问、后台任务。
  */
 import { getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
+import { assessResumeSafety } from "../subagent-resume.ts";
 import { toolPackOf } from "./tool-packs.ts";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import type { PiModels } from "./index.ts";
@@ -186,6 +187,11 @@ function respond(messages: Msg[], systemPrompt = "", tools: MockTool[] = []) {
 	if (messages.some((m) => m.role === "user" && textOf(m).startsWith("（后台帮手任务）"))) {
 		const secret = messages.filter((m) => m.role === "user").map(textOf).join("\n").match(/子代理暗号：([^\n]+)/)?.[1];
 		return fauxAssistantMessage([fauxThinking("结合这个子代理会话的上下文处理新消息。"), fauxText(/刚才暗号/.test(u) ? `刚才的暗号是：${secret ?? "不知道"}` : `子代理已按补充要求调整。收到：${u}`)]);
+	}
+	// 手动恢复提示中的“看文件”是核验建议，不是生成报告的用户请求。
+	if (u.startsWith("（系统通知）上一轮执行因为") && u.includes("工具调用已派发但没看到结果")) {
+		const unknown = assessResumeSafety(messages).pendingToolCalls.map(call => call.name);
+		return fauxAssistantMessage(unknown.length ? "记录中缺少执行结果："+unknown.join("、")+"。未重放，需核对实际产出。" : "已核对会话记录，没有重放之前的操作。");
 	}
 	if (/服务刚刚重启/.test(u) && lastUser) {
 		const history = messages.slice(0, messages.lastIndexOf(lastUser));
@@ -471,6 +477,12 @@ export async function registerMockProvider(models: PiModels) {
 		const checkpoint = lastMsg?.role === "toolResult" && lastMsg.toolName === "bash" && lastUser && /^（后台帮手任务）派个子代理重启测试/.test(textOf(lastUser));
 		if (checkpoint || (lastMsg?.role === "user" && /^（后台帮手任务）[\s\S]*卡住测试/.test(textOf(lastMsg))))
 			return new Promise((resolve) => { const done = () => resolve(fauxAssistantMessage("（停下了）")); if (opts?.signal?.aborted) return done(); opts?.signal?.addEventListener("abort", done, { once: true }); setTimeout(done, 600_000).unref?.(); });
+		if (systemPrompt.startsWith("（one-agent:") && lastUser) {
+			const input = textOf(lastUser).trim().slice(0, 250);
+			if (systemPrompt.startsWith("（one-agent:reply）")) return fauxAssistantMessage(input.replace(/^(请|帮我)?(润色|改写)(一下)?[：: ]*/, "") || "收到。");
+			if (systemPrompt.startsWith("（one-agent:evidence）")) return fauxAssistantMessage("依据：" + input + "。仅核对了所给材料，未修改配置。");
+			return fauxAssistantMessage("## 目标\n" + input + "\n## 实施\n先核对材料，再按目标逐项执行。\n## 验收\n以原始要求逐条复核结果。");
+		}
 		if (systemPrompt.includes("（persona-self-review）")) {
 			const input = JSON.parse(lastUser ? textOf(lastUser) : "{}") as { persona: string; messages?: { role: string; content: string }[] };
 			const addition = "回答先说结论，再简洁说明。";

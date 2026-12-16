@@ -92,6 +92,9 @@ test("中断待核验后手动继续：在原会话里先核验再续（列出�
 	const users = sm.getBranch().flatMap((e) => (e.type === "message" && e.message.role === "user" ? [JSON.stringify(e.message.content)] : []));
 	assert.match(users.at(-1)!, /先核实/);
 	assert.match(users.at(-1)!, /bash/);
+	const writes = sm.getBranch().some(e => e.type === "message" && e.message.role === "assistant"
+		&& e.message.content.some(b => b.type === "toolCall" && b.name === "write"));
+	assert.equal(writes, false, "恢复提示里的看文件不应变成写报告");
 	// 已经在跑 / 跑完的任务不能再「继续」
 	assert.throws(() => resumeSubagent("t-unsafe", { mode: "manual" }));
 });

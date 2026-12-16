@@ -5,7 +5,7 @@ import { bus } from "../bus.ts";
 import { config } from "../config.ts";
 import { db, now, uid } from "../db.ts";
 import { deleteRoomFiles } from "../files.ts";
-import { getAgent } from "../runtime.ts";
+import { getClassicAgent as getAgent } from "../agent-runtime/rows.ts";
 import { onRoomWorkEvent } from "../work-items.ts";
 import { clearRoomTidy } from "./after-delivery.ts";
 import { clearRoomCollab } from "./collab.ts";

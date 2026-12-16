@@ -2,6 +2,7 @@
  * 记忆注册中心 + 作用域服务。
  *  - MemoryRegistry：后端注册表；全局设置 `memoryProvider`，助理可单独覆盖（agents.memory_provider）；默认 basic
  *  - 作用域（与后端无关，存在条目 meta 里）：
+ *      project       → 记忆库 `project_<key>`（仅服务端核验后的交付经验）
  *      user          → 记忆库 `user`（所有助理共享的“关于用户”的事实）
  *      agent         → 记忆库 `agent_<id>`
  *      conversation  → 记忆库 `agent_<id>`，meta.conversationId 限定只在该对话可见
@@ -12,6 +13,7 @@
  *      草稿由主会话核验后 promote 成 verified。写入者身份由服务端按会话上下文注入，工具参数无法伪造。
  * 以后接入 Hindsight / MemOS：实现 MemoryProvider 并 register，ext-memory 与界面都不用改。
  */
+import { isHomeAgent, isOneAgentHomeConversation } from "../one-agent/home.ts";
 import { config } from "../config.ts";
 import { db, getSetting } from "../db.ts";
 import { basicMemory } from "./basic.ts";
@@ -22,12 +24,16 @@ import { filterRetainTurn } from "./turn-filter.ts";
 import type { MemoryCategory, MemoryExport, MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
 
 export type { MemoryItem, MemoryProvider, ReflectScope } from "./types.ts";
-export type Scope = "user" | "agent" | "conversation" | "task";
+export type Scope = "user" | "agent" | "conversation" | "task" | "project";
 export type Kind = "fact" | "experience" | "note";
 export type MemoryActor = "main" | "subagent" | "background" | "user" | "group";
 export type MemoryStatus = "draft" | "verified" | "promoted" | "legacy";
 export const USER_BANK = "user";
 export const agentBank = (agentId: string) => `agent_${agentId}`;
+export function projectBank(projectKey:string) {
+	if (typeof projectKey !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(projectKey)) throw new Error("无效的项目记忆库标识");
+	return "project_"+projectKey;
+}
 const DAY = 86_400_000;
 
 /** 每条记忆的来源信息（写进 meta.origin，服务端注入，工具参数不可伪造） */
@@ -108,7 +114,7 @@ async function ready(p: MemoryProvider, bank: string, agentId: string) {
 	const key = `${p.id}:${bank}`;
 	if (!banks.has(key)) {
 		const a = db.prepare("SELECT name, persona FROM agents WHERE id = ?").get(agentId) as { name: string; persona: string } | undefined;
-		await p.ensureBank(bank, bank === USER_BANK ? { name: "用户（所有助理共享）", language: "zh" } : { name: a?.name ?? bank, persona: a?.persona, language: "zh" });
+		await p.ensureBank(bank, bank === USER_BANK ? { name: "用户（所有助理共享）", language: "zh" } : { name: bank.startsWith("project_") ? bank : a?.name ?? bank, persona: bank.startsWith("project_") ? undefined : a?.persona, language: "zh" });
 		banks.add(key);
 	}
 	return p;
@@ -128,7 +134,7 @@ function scoped(it: MemoryItem, bank: string): ScopedItem {
 	const m = it.meta ?? {};
 	const origin = m.origin as MemoryOrigin | undefined;
 	const taskId = (m.taskId as string | undefined) ?? origin?.taskId ?? undefined;
-	const scope = (bank === USER_BANK ? "user" : m.conversationId ? "conversation" : taskId ? "task" : "agent") as Scope;
+	const scope = (bank.startsWith("project_") ? "project" : bank === USER_BANK ? "user" : m.conversationId ? "conversation" : taskId ? "task" : "agent") as Scope;
 	const kind = ((m.kind as string) === "log" ? "experience" : ((m.kind as string) ?? it.kind ?? "fact")) as Kind;
 	return {
 		...it,
@@ -167,6 +173,7 @@ export interface RememberArgs {
 	content: string;
 	kind?: Kind | "log";
 	scope?: Scope;
+	projectKey?: string;
 	ttlDays?: number;
 	source?: string;
 	/** 服务端注入的写入者身份（工具参数里没有这些字段，模型伪造不了） */
@@ -184,7 +191,7 @@ const taskDraftTtlDays = () => {
 };
 
 /** 写入前的简单密钥扫描：疑似密码/令牌的内容不进记忆 */
-const SECRET_RE = /(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|passwd|密码)\s*[:：=]\s*\S{4,})/i;
+export const SECRET_RE = /(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|passwd|密码)\s*[:：=]\s*\S{4,})/i;
 
 const norm = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -234,9 +241,28 @@ export function recallQuery(prompt: string, max = 200): string {
 	return t.length > max ? t.slice(-max) : t;
 }
 
+export async function recallBanks(agentId: string, conversationId: string | null, query: string, limit = 8, opts?: { taskId?: string | null; parent?: boolean; budget?: "low" | "mid" | "high"; tokenBudget?: number; projectKey?: string; signal?: AbortSignal; localOnly?: boolean }): Promise<ScopedItem[]> {
+	const p = opts?.localOnly ? basicMemory : providerFor(agentId);
+	const home = isHomeAgent(agentId) || isOneAgentHomeConversation(conversationId);
+	const selected = opts?.projectKey !== undefined ? [projectBank(opts.projectKey),USER_BANK] : home ? [USER_BANK] : [agentBank(agentId),USER_BANK];
+	const ctx = readCtx(conversationId, opts);
+	// 两个库同时查（以前一个接一个，慢的时候两段时间叠加）
+	const banksOut = await Promise.all(
+		selected.map(async (bank) => {
+			if (!opts?.localOnly) await ready(p, bank, agentId);
+			opts?.signal?.throwIfAborted();
+			return (await p.recall(bank, query, { limit: limit * 2, ...(opts?.signal ? { signal:opts.signal } : {}), ...(opts?.budget ? { budget: opts.budget } : {}), ...(opts?.tokenBudget ? { tokenBudget: opts.tokenBudget } : {}) })).map((i) => scoped(i, bank)).filter((i) => memoryVisible(i, ctx));
+		}),
+	);
+	const all = banksOut.flat();
+	const out = home || opts?.projectKey !== undefined ? (await import("../one-agent/memory-bridge.ts")).filterMemoryByLocalTruth(all) : all;
+	return out.sort((x, y) => (y.score ?? 0) - (x.score ?? 0)).slice(0, limit);
+}
+
 export const memory = {
 	/** 一轮结束：后端支持就自动写入这一轮（只进助理自己的库；非主会话来源记成草稿，与 remember 同一套分层） */
 	async retainTurn(agentId: string, conversationId: string | null, turn: { user: string; assistant: string; actor?: MemoryActor; taskId?: string | null }) {
+		if (isOneAgentHomeConversation(conversationId)) return;
 		const p = providerFor(agentId);
 		if (!p.retainTurn) return;
 		const filtered = filterRetainTurn({ user: recallQuery(turn.user, 4000), assistant: turn.assistant });
@@ -262,7 +288,11 @@ export const memory = {
 		if (scope === "task" && !taskId) scope = "agent";
 		if (scope === "conversation" && !conversationId) throw new Error("当前没有对话，不能保存对话级记忆");
 		if (scope === "task" && !conversationId && !taskId) throw new Error("当前没有任务上下文，不能保存任务级记忆");
-		const bank = scope === "user" ? USER_BANK : agentBank(agentId);
+		if (scope === "project" && (!priv || (await import("../one-agent/memory-bridge.ts")).unsafeText(a.content)))
+			throw new Error("仅允许核验后的项目经验");
+		if (scope === "user" && (isHomeAgent(agentId) || isOneAgentHomeConversation(conversationId)))
+			throw new Error("私人入口仅通过本地习惯管理共享偏好");
+		const bank = scope === "project" ? projectBank(a.projectKey ?? "") : scope === "user" ? USER_BANK : agentBank(agentId);
 		const status: MemoryStatus = priv ? "verified" : "draft";
 		const ttl = a.ttlDays ?? (kind === "note" ? 7 : scope === "task" ? taskDraftTtlDays() : undefined);
 		const origin: MemoryOrigin = {
@@ -296,19 +326,7 @@ export const memory = {
 		return { id: r.ids?.[0] ?? "", bank, scope, kind, status, async: !!r.async };
 	},
 
-	async recall(agentId: string, conversationId: string | null, query: string, limit = 8, opts?: { taskId?: string | null; parent?: boolean; budget?: "low" | "mid" | "high"; tokenBudget?: number }): Promise<ScopedItem[]> {
-		const p = providerFor(agentId);
-		const ctx = readCtx(conversationId, opts);
-		// 两个库同时查（以前一个接一个，慢的时候两段时间叠加）
-		const banksOut = await Promise.all(
-			[agentBank(agentId), USER_BANK].map(async (bank) => {
-				await ready(p, bank, agentId);
-				return (await p.recall(bank, query, { limit: limit * 2, ...(opts?.budget ? { budget: opts.budget } : {}), ...(opts?.tokenBudget ? { tokenBudget: opts.tokenBudget } : {}) })).map((i) => scoped(i, bank)).filter((i) => memoryVisible(i, ctx));
-			}),
-		);
-		const out = banksOut.flat();
-		return out.sort((x, y) => (y.score ?? 0) - (x.score ?? 0)).slice(0, limit);
-	},
+	recall: recallBanks,
 
 	async list(agentId: string, conversationId?: string | null, q?: string, opts?: { taskId?: string | null; parent?: boolean }): Promise<ScopedItem[]> {
 		const p = providerFor(agentId);
@@ -345,6 +363,8 @@ export const memory = {
 
 	/** 本轮注入给模型的记忆块 */
 	async context(agentId: string, conversationId: string | null, prompt: string, budgetChars?: number, opts?: { taskId?: string | null; parent?: boolean }): Promise<string> {
+		// 私人入口只从执行阶段的专用桥取上下文，不允许旧 bootContext 带回未过滤的内容。
+		if (isHomeAgent(agentId) || isOneAgentHomeConversation(conversationId)) return "";
 		const p = providerFor(agentId);
 		const { parent, taskId } = readCtx(conversationId, opts);
 		const q = recallQuery(prompt);
@@ -381,6 +401,7 @@ export const memory = {
 		if (!canMutate(hit, ctx)) throw new Error("只能修改本任务/本人写入的草稿；共享或他人写入的记忆需要主会话或用户确认");
 		const scope = patch.scope ?? hit.scope;
 		const kind = patch.kind ?? hit.kind;
+		if (scope === "project") throw new Error("普通记忆不能改为项目经验");
 		const targetBank = scope === "user" ? USER_BANK : agentBank(agentId);
 		const status: MemoryStatus = privileged(ctx.actor) ? "verified" : hit.status;
 		const origin: MemoryOrigin = { ...(hit.origin ?? { actor: (ctx.actor ?? "main"), assistantId: agentId, createdAt: new Date().toISOString(), source: "user", status: hit.status }), status, createdAt: hit.origin?.createdAt ?? new Date().toISOString() };
@@ -489,13 +510,21 @@ export const memory = {
 			groups.push(legacyLane);
 			agentScope = { tagGroups: [{ or: groups }] };
 		}
-		const banks: [string, ReflectScope][] = [[agentBank(agentId), agentScope], [USER_BANK, userScope]];
+		const banks: [string, ReflectScope][] = isHomeAgent(agentId) || isOneAgentHomeConversation(conversationId)
+			? [[USER_BANK, userScope]] : [[agentBank(agentId), agentScope], [USER_BANK, userScope]];
 		for (const [b] of banks) await ready(p, b, agentId);
 		const rs = await Promise.all(banks.map(([b, s]) => p.reflect!(b, query, s).catch((e: unknown) => ({ error: e }))));
 		const ok = rs.filter((r): r is Exclude<(typeof rs)[number], { error: unknown }> => !("error" in r));
 		if (!ok.length) throw (rs[0] as { error: unknown }).error;
 		// 空库会返回空回答：不能拿「空回答」当结论，也不能把空库的 0 条依据当成更可信
-		const answered = ok.filter((r) => (r.answer ?? "").trim());
+		let answered = ok.filter((r) => (r.answer ?? "").trim());
+		if (isHomeAgent(agentId) || isOneAgentHomeConversation(ctx.conversationId)) {
+			const { filterMemoryByLocalTruth } = await import("../one-agent/memory-bridge.ts");
+			answered = answered.filter(r => {
+				const parts = [{ text:r.answer }, ...r.citations ?? []];
+				return filterMemoryByLocalTruth(parts).length === parts.length;
+			});
+		}
 		if (!answered.length) return { answer: "记忆库里暂时还没有相关记录。", citations: [] };
 		const best = answered.reduce((a, b) => ((b.citations?.length ?? 0) > (a.citations?.length ?? 0) ? b : a));
 		type Citation = NonNullable<(typeof answered)[number]["citations"]>[number];

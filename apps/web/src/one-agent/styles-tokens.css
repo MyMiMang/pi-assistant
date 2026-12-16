@@ -1,0 +1,150 @@
+/* 下一代 Pi Assistant（v4 终稿）视觉变量、重置、滚动条与版式工具类（纯白/纯黑极简） */
+
+:root {
+	color-scheme: light;
+	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+	--display: "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
+	--mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+	--r: 12px;
+	--r-sm: 8px;
+	--r-pill: 999px;
+	--r-comp: 18px;
+	--side-w: 216px;
+	--scene-w: 440px;
+	--dur: 150ms;
+}
+
+:root[data-oa-mode="dark"] {
+	color-scheme: dark;
+}
+
+.oa-shell[data-mode="light"] {
+	--bg: #ffffff;
+	--side: #fafafa;
+	--panel: #fafafa;
+	--card: #ffffff;
+	--card-sub: #fafafa;
+	--fg: #0a0a0a;
+	--mut: #525252;
+	--mut2: #8a8a8a;
+	--line: #ebebeb;
+	--line-strong: #d4d4d4;
+	--hover: #f4f4f5;
+	--active: #ebebee;
+	--user-bg: #f4f4f5;
+	--user-fg: #0a0a0a;
+	--acc: #0a0a0a;
+	--acc-fg: #ffffff;
+	--acc-soft: rgba(10, 10, 10, 0.06);
+	--ok: #16a34a;
+	--ok-soft: rgba(22, 163, 74, 0.09);
+	--ok-line: rgba(22, 163, 74, 0.25);
+	--warn: #d97706;
+	--warn-soft: rgba(217, 119, 6, 0.09);
+	--warn-line: rgba(217, 119, 6, 0.28);
+	--danger: #dc2626;
+	--danger-soft: rgba(220, 38, 38, 0.08);
+	--danger-line: rgba(220, 38, 38, 0.26);
+	--scroll-thumb: rgba(10, 10, 10, 0.24);
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.06);
+	--comp-shadow: 0 2px 6px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.05);
+}
+
+.oa-shell[data-mode="dark"] {
+	--bg: #000000;
+	--side: #0a0a0a;
+	--panel: #0a0a0a;
+	--card: #111111;
+	--card-sub: #0d0d0d;
+	--fg: #ffffff;
+	--mut: #a3a3a3;
+	--mut2: #737373;
+	--line: #222222;
+	--line-strong: #333333;
+	--hover: #171717;
+	--active: #202020;
+	--user-bg: #171717;
+	--user-fg: #ffffff;
+	--acc: #ffffff;
+	--acc-fg: #000000;
+	--acc-soft: rgba(255, 255, 255, 0.11);
+	--ok: #4ade80;
+	--ok-soft: rgba(74, 222, 128, 0.12);
+	--ok-line: rgba(74, 222, 128, 0.28);
+	--warn: #fbbf24;
+	--warn-soft: rgba(251, 191, 36, 0.12);
+	--warn-line: rgba(251, 191, 36, 0.3);
+	--danger: #f87171;
+	--danger-soft: rgba(248, 113, 113, 0.12);
+	--danger-line: rgba(248, 113, 113, 0.3);
+	--scroll-thumb: rgba(255, 255, 255, 0.28);
+	--shadow: 0 2px 8px rgba(0, 0, 0, 0.5), 0 12px 32px rgba(0, 0, 0, 0.7);
+	--comp-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #root {
+	margin: 0;
+	padding: 0;
+	height: 100%;
+	width: 100%;
+	overflow: hidden;
+	font-family: var(--font);
+	-webkit-font-smoothing: antialiased;
+	text-rendering: optimizeLegibility;
+}
+
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; background: transparent; border: 0; padding: 0; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+.oa-shell {
+	height: 100%;
+	width: 100%;
+	background: var(--bg);
+	color: var(--fg);
+	font-size: 14.5px;
+	line-height: 1.62;
+	overflow: hidden;
+}
+
+.oa-shell[data-density="compact"] { font-size: 13.5px; line-height: 1.54; }
+
+/* 现代滚动条（标准优先 + @supports 回退，不对 scrollbar-color 做过渡） */
+.oa-thread-scroll, .oa-panel-scroll, .oa-page-scroll, .oa-settings-groups, .oa-settings-content {
+	scrollbar-width: thin;
+	scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+	.oa-thread-scroll, .oa-panel-scroll, .oa-page-scroll, .oa-settings-groups, .oa-settings-content {
+		scrollbar-width: auto;
+	}
+	.oa-thread-scroll::-webkit-scrollbar, .oa-panel-scroll::-webkit-scrollbar, .oa-page-scroll::-webkit-scrollbar,
+	.oa-settings-groups::-webkit-scrollbar, .oa-settings-content::-webkit-scrollbar {
+		width: 6px;
+		height: 6px;
+	}
+	.oa-thread-scroll::-webkit-scrollbar-thumb, .oa-panel-scroll::-webkit-scrollbar-thumb, .oa-page-scroll::-webkit-scrollbar-thumb,
+	.oa-settings-groups::-webkit-scrollbar-thumb, .oa-settings-content::-webkit-scrollbar-thumb {
+		background: var(--scroll-thumb);
+		border-radius: 99px;
+	}
+}
+
+.oa-trunc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oa-stack { display: flex; flex-direction: column; gap: 12px; }
+.oa-stack-sm { display: flex; flex-direction: column; gap: 8px; }
+.oa-stack-lg { display: flex; flex-direction: column; gap: 22px; }
+.oa-prose { margin: 0; font-size: 14px; line-height: 1.65; color: var(--fg); }
+.oa-prose-sm { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--fg); }
+.oa-prose-muted { margin: 0; font-size: 13px; line-height: 1.55; color: var(--mut); }
+.oa-mono-mini { font-family: var(--mono); font-size: 12px; color: var(--mut); word-break: break-all; }
+.oa-pi-mark { display: block; flex-shrink: 0; border-radius: 7px; }
+.oa-plain-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.58; color: var(--mut); }
+.oa-input-sm { width: 100%; min-height: 34px; padding: 6px 10px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--bg); color: var(--fg); font-size: 13px; }
+
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

@@ -1,3 +1,4 @@
+import { mountOneAgentRoutes } from "./routes/one-agent.ts";
 import { createEventSender } from "./ws-events.ts";
 import { stopDatabaseBackup } from "./db-backup.ts";
 import { mountRemotePeerRoutes } from "./routes/remote-peers.ts";
@@ -203,6 +204,7 @@ setAsrStreamSelectionVersion(readVoiceSourceVersion);
 setAsrStreamSourceReader(readVoiceSource);
 mountLocalAsrRoutes(app, localOnly, undefined, { service: localAsrService });
 mountAsrRoutes(app);
+mountOneAgentRoutes(app);
 mountAgentReceiptRoutes(app);
 mountAgentRoutes(app);
 mountAgentFolderRoutes(app);
@@ -388,7 +390,7 @@ export function startHttp() {
 				continue;
 			}
 			if (e.type === "login.event" && e.providerId === "openai-codex" && !st.local && !isOwnerDevice(st.deviceId)) continue;
-			st.sender.push(e);
+			st.sender.push(e.type === "one_agent.event" ? { ...e, seq: Number(e.eventSeq) } : e);
 		}
 	});
 	const pingTimer = setInterval(() => {

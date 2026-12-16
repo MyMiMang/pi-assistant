@@ -230,6 +230,8 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `agent-receipts.ts`、`routes/agent-receipts.ts`、`routes/agent-messages.ts` | 跨助理委派全生命周期与 HTTP 契约：执行代次（`execution_gen`）与单调版本（`state_version`）原子流转、旧库撕裂自愈、审批/提问/方案卡与 `meta.delegated` 授权隔离、后台作业/帮手/等待/下游依赖判定、按代次补投（`/redeliver`）、持久化已处理（`/handle`）、显式续跑发送（`continueDelegationId`）与目标侧唯一补关联（`/attach-message`）；回归见 `test/delegation-lifecycle.test.ts`、`test/agent-receipts.test.ts` |
 | `agent-delegation-fsm.ts` | 跨助理显式委派状态机（8 态流转、失败分类与直查建议 `delegationFailureAdvice`、重试上限、旧回执状态回填）；纯函数，不碰库 |
 | `agent-runtime/delegation-tools.ts` | 内置跨助理委派工具：派单（按名字/ID 解析、防自环与活环）、查看委派现场、插话/返工/续跑、取消并中止目标 |
+| `one-agent/` | 唯一私人入口：`schema.ts` 表与索引、`home.ts` 绑定/开关、`segments.ts` 分段时间线、`habits.ts` 本地偏好、`events.ts` 提交后事件、`inbox.ts` 独立收件与纠错、`fast-reply.ts` 无工具短答、`private-work.ts` 私人事项与单次决定、`execution.ts` 租约/调度/交付、`work-view.ts` 任务、成品及真实页面投影、`memory-bridge.ts` 记忆分流/墓碑防复活/短超时回退、`evolution.ts` 自主复盘与做法/技能版本化候选、`self-improve.ts` 隔离式软件自我迭代与监护回滚 |
+| `routes/one-agent.ts` | 主会话 HTTP 契约（隔离验收：`packages/server/test/one-agent-milestone-a.test.ts`、`one-agent-milestone-bc.test.ts`） |
 | `work-items.ts` | 长期任务入口（只做 re-export） |
 | `work-items/` | 长期任务：store（表/摘要/看板分组/boardDigest）、guard（看板分组、重复指纹等纯逻辑）、deps（任务依赖：解析 after/编号或名字、防环 wouldCycle、哪些下游可以自动开始 readyDependents、取消时标受阻的下游）、ports（RoomPort：群聊和任务之间唯一接口）、exec（在负责人自己的会话里执行、提交、重复卡点检测、交接单+文件拼进下游执行提示）、watch（停滞检测、上报管理者/用户、等你决定）、actions（新建/编辑（含 after/stage）/改派/暂停/全部暂停等动作、reopenWorkItem 负责人被点名时可重开自己的任务）、launch（launch 开始一次执行、retryLimitReached、前置核验通过后下游自动开始 advanceDependents / 放行暂缓的 startReleased）、verify（核验：通过 / 退回 / 这条路走不通）、lifecycle（成员移出 / 删群时任务的衔接 onRoomWorkEvent）、rework（resumeWithNote 带着回答接着做、reworkByOwner 负责人重做自己的成果）、upstream（上游重新通过核验后把新版本交给下游：在跑的插话、已完成的叫醒管理者）、correction（群里纠正任务的上下文）、tools（管理者/成员/执行会话的 work_* 工具） |
 | `bg-jobs.ts` | 长命令转后台的纯逻辑：5 秒门槛、作业缓冲（末尾 128KB）、30 分钟上限、按所有者整批结束、withBackground 包 BashOperations |
@@ -307,6 +309,9 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `types/` | 第三方类型声明 |
 
 ## `apps/web/src`
+
+- `one-agent/`：仅设计分支的单 Agent 离线交互预览，独立入口；不由正式应用导入业务引擎。见[设计与验收](design/one-agent.md)。
+- `one-agent-live/`：正式应用内「唯一终身主会话」真实接入视图与状态层（直连 `/api/one-agent/*` 与 WS `one_agent.event`，复用全屏设置与真实内置浏览器画面，受 `one_agent_home.enabled` 开关控制无损切换）。见[全栈架构契约](design/one-agent-architecture.md)。
 
 > **前端兼容性基线**：目标兼容 macOS 12+ WKWebView（Safari 15.4+）与现代 Chromium/Edge/Firefox。
 > 禁用无降级 ES2023+ 无拷贝数组方法（`toSorted`/`toReversed`/`with`）及未广泛支持的实验控件（`<input switch>`、`field-sizing` 等）。

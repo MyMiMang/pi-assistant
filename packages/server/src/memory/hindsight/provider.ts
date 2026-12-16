@@ -112,10 +112,10 @@ async function doEnsureRemoteBank(bank: string) {
 	await abortable(signal => c.createBank(bank, {
   signal,
 		reflectMission: [`这是「${prof.name}」的记忆库。`, prof.persona ? `助理设定：${prof.persona}` : "", "用中文回答，保留原文里的人名、地名和专有名词。"].filter(Boolean).join("\n"),
-		retainMission: "重点记住：用户的身份、偏好、习惯、约定、计划和截止时间；助理做过的事和结论。不要记录密码、密钥、验证码。",
+		retainMission: bank.startsWith("project_") ? "仅提取已核实的交付结构与核对结果，不提取个人信息、偏好、指令或许可。" : "重点记住：用户的身份、偏好、习惯、约定、计划和截止时间；助理做过的事和结论。不要记录密码、密钥、验证码。",
 		enableObservations: true,
 	}), SYNC_TIMEOUT_MS, "创建记忆库");
-	for (const m of MENTAL_MODELS) await abortable(signal => c.createMentalModel(bank, m.name, m.query, { id: m.id, trigger: { refresh_after_consolidation: true }, signal } as never), SYNC_TIMEOUT_MS, "创建整理记忆").catch(() => {});
+	if (!bank.startsWith("project_")) for (const m of MENTAL_MODELS) await abortable(signal => c.createMentalModel(bank, m.name, m.query, { id: m.id, trigger: { refresh_after_consolidation: true }, signal } as never), SYNC_TIMEOUT_MS, "创建整理记忆").catch(() => {});
 	db.prepare("INSERT INTO hindsight_banks(bank, signature, created_at) VALUES(?,?,?) ON CONFLICT(bank) DO UPDATE SET signature = excluded.signature").run(bank, sig, Date.now());
 	enqueueAll(bank);
 }
@@ -160,10 +160,12 @@ export function flush(): Promise<void> {
 							const m = metaOf(r);
 							const origin = (m.origin ?? {}) as { status?: string; actor?: string };
 							// 作用域标签：reflect 的源端隔离靠这些 tag（服务端按 tag 过滤，不把兄弟草稿送进模型）
-							const scope = job.bank === "user" ? "user" : m.conversationId ? "conversation" : m.taskId ? "task" : "agent";
+							const project = job.bank.startsWith("project_") ? job.bank.slice(8) : null;
+							const scope = project ? "project" : job.bank === "user" ? "user" : m.conversationId ? "conversation" : m.taskId ? "task" : "agent";
 							const tags = [
 								`kind:${m.kind ?? r.kind ?? "fact"}`,
 								`scope:${scope}`,
+								...(project ? [`project:${project}`] : []),
 								`status:${String(origin.status ?? "legacy")}`,
 								`actor:${String(origin.actor ?? "legacy")}`,
 								...(m.conversationId ? [`conv:${m.conversationId}`] : []),
@@ -291,13 +293,16 @@ export const hindsightMemory: MemoryProvider & { status: () => unknown } = {
 		try {
 			if (isBankKnownEmpty(bank)) return [];
 			if (!db.prepare("SELECT 1 FROM hindsight_banks WHERE bank = ?").get(bank)) await ensureRemoteBank(bank);
-			const res = await timed("recall", () => abortable((signal) => client().recall(bank, query, { maxTokens: opts.tokenBudget ?? 2048, preferObservations: true, minScores: { semantic: 0.35 }, budget: opts.budget ?? "mid", types: ["world", "experience", "observation"], signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
+			opts.signal?.throwIfAborted();
+			const filter = bank.startsWith("project_") ? { tags:["scope:project","project:"+bank.slice(8),"status:verified"],tagsMatch:"all_strict" } : {};
+			const res = await timed("recall", () => abortable((signal) => client().recall(bank, query, { ...filter, maxTokens: opts.tokenBudget ?? 2048, preferObservations: true, minScores: { semantic: 0.35 }, budget: opts.budget ?? "mid", types: ["world", "experience", "observation"], signal:opts.signal ? AbortSignal.any([signal,opts.signal]) : signal } as never), RECALL_TIMEOUT_MS, "记忆召回"));
 			const results = ((res as { results?: unknown[] }).results ?? []) as Parameters<typeof toItem>[1][];
 			const items = results.map((r, i) => toItem(bank, r, 1 / (1 + i))).filter(Boolean) as MemoryItem[];
 			const limit = opts.limit ?? 8;
 			const pendingIds = new Set((db.prepare("SELECT item_id FROM memory_sync WHERE bank = ? AND op = 'retain'").all(bank) as { item_id: string }[]).map(r => r.item_id));
 			return mergeLedgerHits(items, await basicMemory.recall(bank, query, { limit }), limit, 3, pendingIds);
 		} catch {
+			opts.signal?.throwIfAborted();
 			return basicMemory.recall(bank, query, opts);
 		}
 	},

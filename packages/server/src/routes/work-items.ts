@@ -1,3 +1,4 @@
+import { itemRow } from "../work-items/store.ts";
 /** 从 http.ts 拆出的路由（行为不变）。 */
 import { Hono, type Context } from "hono";
 import { asksOfItem } from "../rooms/asks.ts";
@@ -14,6 +15,10 @@ export const workErr = (c: Context, e: unknown) => {
 };
 
 export function mountWorkItemRoutes(app: Hono<Env>) {
+	app.use("/api/work-items/:wid/*", async (c, next) => {
+		if (itemRow(c.req.param("wid"))?.scope_kind === "private") return c.json({ error: "请从私人事项入口操作" }, 409);
+		await next();
+	});
 	app.get("/api/work-items/:wid", (c) => {
 		try {
 			const wid = c.req.param("wid");

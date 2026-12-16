@@ -2,6 +2,7 @@
 只写**当前状态**，保持一屏到两屏。历史见 [2026-10-18 交接](history/HANDOFF-2026-10-18.md)、[路线图](ROADMAP.md)和 Git 记录。
 
 ## 当前状态
+- **仅 design/one-agent（独立分支全栈 A–E 已落地待决定合入）**：由已发布的 beta.128 另开独立工作树 `pi-one-agent`，已完成[唯一终身主会话全栈架构](design/one-agent-architecture.md)全部落地（后端里程碑 A/B/C：安全边界加固、唯一主会话独立收件/双方案隔离/单停/单次确认/永久成品库、记忆项目分流与本地墓碑防复活/300ms 降级、基于真实证据的自主复盘与做法/技能版本化、隔离 worktree 软件自我迭代与启动自检自动回滚监护；前端里程碑 D/E：`apps/web/src/one-agent-live/` 正式接入、`设置 › 聊天与输入` 默认关闭可无损切换与全栈真浏览器 A+B+C+D 零 4xx/5xx 联调）。不触碰用户运行中 App，尚未合入主线、未打包发布。
 - **已发布 [beta.128](https://github.com/MyMiMang/pi-assistant/releases/tag/v0.1.0-beta.128)：界面卡死与跨对话串台全量修复、上下文整理防自毁加固及后台唤醒/跟进可靠性修复**（`84d7dff2`；Release `482342961`，公开 Latest）：
   - **界面手势卡死彻底修复**：`useAgentFolderDrag.ts` 桌面鼠标移除全局 `setPointerCapture`、提阈值至 `10px` 并补齐 `buttons === 0`/`mouseup`/`contextmenu`/`blur`/`visibilitychange`/`Escape` 兜底及点击抑制自动清零；`Resizer.tsx` 仅主键启动且全路径（含卸载）强制清除 `body.pa-resizing`；同步补齐单/群聊与导入面板文件拖入蒙层（`useWindowDragReset`）、`ImageViewer`、`ThinkingSlider`、`PetWindow` 防粘连清理与 `CompactDialog` 整理中可退出回后台继续。
   - **跨对话状态隔离与整理卡片修复**：`Chat.tsx` `Composer` `sendErr` 切会话即清、整理结束自清并支持手动 `×` 关闭；`ChatMessages.tsx` / `room-group.ts` / `CompactionProgress.tsx` 在存在更新整理卡时自动隐藏旧暂停卡「继续整理」；同步修复 `VoiceInput` 组合结束闭包串台、`pasteFiles` 异步切聊传错、`RoomComposer` 切群残留与越界、`ChatProjects` 无 `key` 串台、切同助理对话丢自动贴底及对话菜单/圆环/搜索/右键/委派跳回/删除弹窗局部状态残留。

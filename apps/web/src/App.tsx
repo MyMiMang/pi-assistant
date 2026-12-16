@@ -26,6 +26,7 @@ import { RemotePeerConnectModal } from "./components/RemotePeerConnectModal";
 
 const Settings = lazy(() => import("./components/Settings"));
 const Onboarding = lazy(() => import("./components/Onboarding"));
+const OneAgentLiveApp = lazy(() => import("./one-agent-live/OneAgentLiveApp"));
 
 export default function App() {
 	const { activePeerId, connectionVersion, loadPeers } = useRemotePeers();
@@ -40,10 +41,11 @@ export default function App() {
 }
 function TargetApp() {
 	const { activePeerId, peerError, retry, openConnectModal, switchToPeer } = useRemotePeers();
-	const { sysReady, sysOnboarded, sysModelReady, current, drawer, settings, layout, room, subagent, subagentTabs, currentConv } = useStore(useShallow((s) => ({
+	const { sysReady, sysOnboarded, sysModelReady, oneAgentEnabled, current, drawer, settings, layout, room, subagent, subagentTabs, currentConv } = useStore(useShallow((s) => ({
 		sysReady: !!s.system,
 		sysOnboarded: s.system?.onboarded,
 		sysModelReady: s.system?.modelReady,
+		oneAgentEnabled: s.oneAgentEnabled,
 		current: s.current,
 		drawer: s.drawer,
 		settings: s.settings,
@@ -114,7 +116,7 @@ function TargetApp() {
 				await st.loadSystem();
 				if (!alive) return;
 				void useThemeLibrary.getState().refresh().catch(() => {});
-				await Promise.all([st.loadAgents(), st.loadRooms().catch(() => {})]);
+				await Promise.all([st.loadAgents(), st.loadRooms().catch(() => {}), st.loadOneAgentConfig()]);
 				if (!alive) return;
 			} catch (e) {
 				if (!alive) return;
@@ -147,6 +149,7 @@ function TargetApp() {
 						else if (now.current) void now.selectAgent(now.current).catch(() => {});
 					}).catch(() => {});
 					void cur.loadRooms().catch(() => {});
+					void cur.loadOneAgentConfig().catch(() => {});
 				}
 				if (s === "unauthorized") setFatal("unpaired");
 			});
@@ -166,15 +169,17 @@ function TargetApp() {
 	}, [activePeerId]);
 
 	useEffect(() => {
+		if (oneAgentEnabled === true) return;
 		const st = useStore.getState();
 		// 这里只补首次快照的加载；侧栏 selectAgent 已启动/完成的请求不再重复。
 		if (current && !st.room && !st.msgState[current]?.loading && !st.msgState[current]?.loaded) void st.selectAgent(current).catch(() => {});
-	}, [current]);
+	}, [current, oneAgentEnabled]);
 	useEffect(() => {
+		if (oneAgentEnabled === true) return;
 		const st = useStore.getState();
 		// 这里只补首屏 URL ?room= 的首次快照；侧栏等入口已触发/完成 selectRoom 不再重复请求。
 		if (room && !st.roomMsgs[room] && !isRoomLoading(room)) void st.selectRoom(room).catch(() => {});
-	}, [room]);
+	}, [room, oneAgentEnabled]);
 	const activeSubagent = useMemo(() => {
 		if (!subagent) return null;
 		const hit = subagentTabs.find((t) => t.id === subagent && (room ? t.roomId === room : !t.roomId && t.agent_id === current && t.conversation_id === currentConv));
@@ -217,6 +222,41 @@ function TargetApp() {
 		);
 	if (!sysReady) return <div className="flex h-full items-center justify-center text-sm text-zinc-500">正在连接…</div>;
 
+	const sharedOverlays = (
+		<>
+			{!!settings && <Suspense fallback={null}><Settings /></Suspense>}
+			<ThemePreviewBanner />
+			<DeviceApproval />
+			<ImageViewerHost />
+			<AppContextMenuHost />
+			{sysOnboarded && sysModelReady === false && !modelWarnClosed && !fatal && (
+				<div className="fixed bottom-4 left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-lg dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200" data-testid="model-unavailable">
+					<span>模型配置暂时读不出（已保留原设置，未重置）。请检查网络，或到设置里重新登录模型服务。</span>
+					<Button size="sm" variant="outline" onClick={() => useStore.getState().set({ settings: "models" })}>
+						去设置
+					</Button>
+					<button className="text-amber-700 underline dark:text-amber-300" onClick={() => setModelWarnClosed(true)}>
+						忽略
+					</button>
+				</div>
+			)}
+			{!sysOnboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
+		</>
+	);
+
+	if (oneAgentEnabled === true) {
+		return (
+			<div className="h-full w-full min-h-0 overflow-hidden" data-testid="one-agent-live-root">
+				<div className="h-full w-full min-h-0" inert={settingsOpen}>
+					<Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-mut">正在进入主会话…</div>}>
+						<OneAgentLiveApp />
+					</Suspense>
+				</div>
+				{sharedOverlays}
+			</div>
+		);
+	}
+
 	return (
 		<div
 			className={`pa-app ${L.sideDocked ? "side-docked" : "side-hidden"} ${L.sideDrawer ? "side-drawer" : ""}`}
@@ -240,23 +280,7 @@ function TargetApp() {
 				{activeSubagent && <div key={activeSubagent.id} className="pa-chat"><SubagentChat id={activeSubagent.id} visible room={activeSubagent.roomId ?? undefined} /></div>}
 			</main>
 			<SidePanelDock docked={L.previewDocked} width={L.previewW} inert={settingsOpen || drawerOpen} />
-			{!!settings && <Suspense fallback={null}><Settings /></Suspense>}
-			<ThemePreviewBanner />
-			<DeviceApproval />
-			<ImageViewerHost />
-			<AppContextMenuHost />
-			{sysOnboarded && sysModelReady === false && !modelWarnClosed && !fatal && (
-				<div className="fixed bottom-4 left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-lg dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200" data-testid="model-unavailable">
-					<span>模型配置暂时读不出（已保留原设置，未重置）。请检查网络，或到设置里重新登录模型服务。</span>
-					<Button size="sm" variant="outline" onClick={() => useStore.getState().set({ settings: "models" })}>
-						去设置
-					</Button>
-					<button className="text-amber-700 underline dark:text-amber-300" onClick={() => setModelWarnClosed(true)}>
-						忽略
-					</button>
-				</div>
-			)}
-			{!sysOnboarded && <Suspense fallback={null}><Onboarding /></Suspense>}
+			{sharedOverlays}
 		</div>
 	);
 }

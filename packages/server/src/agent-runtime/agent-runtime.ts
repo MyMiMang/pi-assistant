@@ -1,3 +1,4 @@
+import { isOneAgentHomeConversation } from "../one-agent/home.ts";
 import { AgentModelSelection } from "./model-selection.ts";
 import { TurnInputs } from "./turn-inputs.ts";
 import { owner, setTurnSourceReader } from "./delegation-store.ts";
@@ -77,6 +78,7 @@ export class AgentRuntime extends AgentModelSelection {
 	}
 
 	async ensure(): Promise<AgentSession | null> {
+		if (isOneAgentHomeConversation(this.conversationId)) return null;
 		this.touch();
 		this.ensuring++;
 		try {
@@ -249,6 +251,7 @@ export class AgentRuntime extends AgentModelSelection {
 
 	/** 空闲开始新轮；忙时停止词中止，其余消息走 steer 并映射送达状态。 */
 	async send(text: string, files?: AttachmentInput[], opts: { messageId?: string; quote?: string; skills?: SkillInvocationInput[]; delegated?: boolean; receiptSource?: string } = {}): Promise<"started" | "steered" | "stopped" | "none"> {
+		if (isOneAgentHomeConversation(this.conversationId)) return "none";
 		this.touch();
 		if ((this.busy || listSubagents(this.id).some((r) => isLiveSubagent(r.status))) && !files?.length && isStopCommand(text)) {
 			if (opts.messageId) updateMessage(opts.messageId, { meta: { delivery: "stop" } });

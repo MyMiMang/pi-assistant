@@ -1,3 +1,4 @@
+import { isOneAgentHomeConversation } from "./one-agent/home.ts";
 /**
  * 技能的“智能”部分（与 Pi 无关，纯服务端逻辑）：
  *  - 版本历史 + 回滚（每次保存记一个版本）
@@ -342,6 +343,7 @@ function declinedTopic(topic: string, skill?: string) {
 
 /** 记录一轮任务并判断要不要提建议（返回 null = 不打扰） */
 export function observeTurn(o: TurnObservation): Suggestion | null {
+	if (isOneAgentHomeConversation(o.conversationId)) return null;
 	const tools = o.tools.filter((t) => !IGNORE_TOOLS.test(t));
 	const usedSkill = o.usedSkills.find((n) => getSkill(n) && !getSkill(n)!.builtin) ?? null;
 	const savedSkill = o.tools.some((t) => t.startsWith("skill_"));
@@ -392,6 +394,7 @@ export function resolveSuggestion(id: string, status: "accepted" | "declined" | 
 
 /** 用户同意了建议后的一段时间内（同一对话 30 分钟），助理新建技能不再额外弹审批 */
 export function hasCreateGrant(conversationId: string | null) {
+	if (isOneAgentHomeConversation(conversationId)) return false;
 	return !!db.prepare("SELECT 1 FROM skill_suggestions WHERE conversation_id IS ? AND status = 'accepted' AND resolved_at > ?").get(conversationId, now() - 30 * 60_000);
 }
 

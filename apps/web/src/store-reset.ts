@@ -15,7 +15,7 @@ export function resetTargetState() {
 		conn: "connecting", system: null, agents: [], agentFolders: null, agentFoldersError: false,
 		current: null, subagent: null, subagentTabs: [], rooms: [], room: null, roomMsgs: {}, roomWindow: {},
 		messages: {}, convs: {}, msgState: {}, selKey: "", downloads: {}, tasks: {}, subagentsVersion: 0, pendingDevices: [],
-		loginEvents: {}, cloudflareSteps: [], tunnelSteps: [], settings: null, inbox: false, drawer: false,
+		loginEvents: {}, cloudflareSteps: [], tunnelSteps: [], settings: null, inbox: false, drawer: false, oneAgentEnabled: null,
 	});
 	if (typeof window !== "undefined") window.dispatchEvent(new Event("pia-target-reset"));
 }

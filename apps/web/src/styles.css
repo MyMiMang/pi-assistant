@@ -4,6 +4,12 @@
 @import "./themes/index.css";
 @import "./themes/workspace.css";
 @import "./themes/browser-workspace.css";
+@import "./one-agent/styles-primitives.css";
+@import "./one-agent/styles-sidebar.css";
+@import "./one-agent/styles-chat.css";
+@import "./one-agent/styles-scene.css";
+@import "./one-agent/styles-about.css";
+@import "./one-agent-live/styles-live.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 

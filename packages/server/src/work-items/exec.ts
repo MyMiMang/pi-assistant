@@ -362,7 +362,7 @@ export function steerToLiveRun(roomId: string, agentId: string, text: string) {
  * 之后由「卡住没进展」的检测叫管理者来决定是否继续。
  */
 export function bootstrapWorkItems() {
-	const rows = db.prepare("SELECT * FROM work_item_runs WHERE status IN ('queued','running')").all() as unknown as WorkRunRow[];
+	const rows = db.prepare("SELECT * FROM work_item_runs WHERE exec_kind <> 'one_agent' AND status IN ('queued','running')").all() as unknown as WorkRunRow[];
 	let n = 0;
 	for (const run of rows) {
 		const h = helperOfRun(run.id);

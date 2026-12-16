@@ -46,6 +46,7 @@ export interface NeedsUser {
 export interface WorkItemRow {
 	id: string;
 	scope_kind: string;
+	private_plan?: string | null;
 	room_id: string | null;
 	conversation_id: string | null;
 	title: string;
@@ -136,10 +137,13 @@ for (const [col, ddl] of [
 	["project_id", "TEXT"],
 	["depends_on", "TEXT NOT NULL DEFAULT '[]'"],
 	["stage", "TEXT"],
+	["private_plan", "TEXT"],
 ] as const) {
 	if (!(db.prepare("PRAGMA table_info(work_items)").all() as { name: string }[]).some((c) => c.name === col)) db.exec(`ALTER TABLE work_items ADD COLUMN ${col} ${ddl}`);
 }
-db.exec("CREATE INDEX IF NOT EXISTS work_items_project ON work_items(project_id)");
+db.exec(`CREATE INDEX IF NOT EXISTS work_items_project ON work_items(project_id);
+	CREATE INDEX IF NOT EXISTS oa_work_status ON work_items(status,updated_at) WHERE scope_kind='private';
+	CREATE INDEX IF NOT EXISTS oa_run_status ON work_item_runs(status,created_at) WHERE exec_kind='one_agent';`);
 // 旧库补列：交接说明、成果文件
 for (const [col, ddl] of [
 	["handoff", "TEXT"],

@@ -1,3 +1,4 @@
+import { isOneAgentHomeConversation } from "./one-agent/home.ts";
 import { workOwner } from "./agent-runtime/delegation-evidence.ts";
 import { setReceiptDeliverer, setReceiptTargetBusyCheck, startReceiptScheduler } from "./agent-receipts.ts";
 /**
@@ -71,6 +72,7 @@ export async function bootstrap() {
 	expireStaleSuggestions();
 	db.prepare("UPDATE messages SET status = 'interrupted' WHERE status IN ('streaming', 'running')").run();
 	const resume = (id: string, cid: string, source?: string) => {
+		if (isOneAgentHomeConversation(cid)) return Promise.resolve("none" as const);
 		insertMessage({ agentId:id, conversationId:cid, role:"system", content:`服务已重启，正在继续上次未完成的工作…${expired ? `（${expired} 个待处理请求已过期，必要时会重新询问）` : ""}` });
 		return runtime(id,cid).send("（系统通知）服务刚刚重启，上一轮工作可能被中断。请检查进度并继续完成我最后的请求；如果已经完成，简短告诉我即可。",
 			[], { delegated:!!source, receiptSource:source });
@@ -86,6 +88,7 @@ export async function bootstrap() {
 	for (const id of running) if (!delegated.has(id)) await resume(id,currentConversation(id));
 	// 只恢复未发出的推进；已发出而结果未知的不重放。空闲对话现在就送，不等用户再说话。
 	resumeAdvances(undefined, { dispatch: true });
+	(await import("./one-agent/inbox.ts")).recoverInbox();
 }
 
 // 子代理只替换会话身份，工作区、权限、技能与审批仍走同一套扩展。

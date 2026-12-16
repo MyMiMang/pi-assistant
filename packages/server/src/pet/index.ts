@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bus } from "../bus.ts";
+import "../one-agent/schema.ts";
 import { config } from "../config.ts";
 import { db, getSetting, setSetting } from "../db.ts";
 
@@ -262,7 +263,7 @@ function lastActive(agentId: string) {
 
 export function petStatus(): PetStatus {
 	const s = petSettings();
-	const agents = db.prepare("SELECT id, name, avatar, color, status FROM agents ORDER BY sort, created_at").all() as unknown as AgentLite[];
+	const agents = db.prepare("SELECT id, name, avatar, color, status FROM agents WHERE id IS NOT (SELECT agent_id FROM one_agent_home WHERE id=1) ORDER BY sort, created_at").all() as unknown as AgentLite[];
 	const pending = db.prepare("SELECT id, agent_id, kind, payload, created_at FROM requests WHERE status = 'pending' ORDER BY created_at").all() as unknown as ReqRow[];
 	const byId = new Map(agents.map((a) => [a.id, a]));
 	const followed = s.follow !== "auto" ? byId.get(s.follow) : undefined;

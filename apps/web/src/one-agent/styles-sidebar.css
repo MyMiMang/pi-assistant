@@ -1,0 +1,59 @@
+/* 主壳框架、极简 216px 左侧栏（仅聊天/正在做的事 + 底部关于我/设置）与移动端抽屉 */
+
+.oa-workspace { display: flex; height: 100%; width: 100%; overflow: hidden; }
+.oa-sidebar-fixed { width: var(--side-w); flex-shrink: 0; height: 100%; background: var(--side); border-right: 1px solid var(--line); }
+.oa-stage-area { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; overflow: hidden; }
+.oa-stage-wrap { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; }
+
+.oa-nav { display: flex; flex-direction: column; height: 100%; padding: 14px 10px 12px; gap: 6px; }
+.oa-nav-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 10px; }
+.oa-brand { display: flex; align-items: center; gap: 8px; }
+.oa-brand-name { font-size: 15px; font-weight: 620; letter-spacing: -0.02em; }
+.oa-nav-primary { display: flex; flex-direction: column; gap: 3px; }
+.oa-nav-spacer { flex: 1; min-height: 16px; }
+
+.oa-nav-item {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	width: 100%;
+	min-height: 36px;
+	padding: 0 10px;
+	border-radius: var(--r-sm);
+	font-size: 13.5px;
+	font-weight: 480;
+	color: var(--mut);
+	text-align: left;
+}
+.oa-nav-item:hover { background: var(--hover); color: var(--fg); }
+.oa-nav-item.is-active { background: var(--active); color: var(--fg); font-weight: 560; }
+
+.oa-nav-right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.oa-nav-count { font-size: 11.5px; color: var(--mut); padding: 0 6px; border-radius: var(--r-pill); background: var(--hover); border: 1px solid var(--line); line-height: 1.5; }
+.oa-dot-warn, .oa-dot-accent { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.oa-dot-warn { background: var(--warn); }
+.oa-dot-accent { background: var(--ok); }
+
+.oa-nav-foot { padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.oa-foot-item { min-height: 34px; font-size: 13px; }
+.oa-nav-util-row { display: flex; align-items: center; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+.oa-util-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0 6px;
+	border-radius: 6px;
+	font-size: 11.5px;
+	color: var(--mut2);
+	white-space: nowrap;
+}
+.oa-util-btn:hover { background: var(--hover); color: var(--fg); }
+.oa-util-reset { margin-right: auto; }
+
+.oa-drawer-layer { position: fixed; inset: 0; z-index: 50; display: flex; }
+.oa-drawer-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.36); }
+.oa-drawer-sheet { position: relative; z-index: 1; width: min(264px, 82vw); height: 100%; background: var(--side); border-right: 1px solid var(--line); box-shadow: var(--shadow); }

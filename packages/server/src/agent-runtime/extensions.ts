@@ -1,3 +1,4 @@
+import { isOneAgentHomeConversation } from "../one-agent/home.ts";
 import { linkWork } from "./delegation-evidence.ts";
 import { turnSource } from "./delegation-store.ts";
 /** 每个会话挂哪些 Pi 扩展（工具）：沙箱、审批、投递、记忆、技能、主动性、定时、邮箱、浏览器、电脑、图片；以及 MCP / Pi 扩展包。 */
@@ -231,6 +232,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 				},
 				confirm: (summary) => approve("skill_delete", {}, summary),
 				confirmCreate: async ({ name, description, userText }) => {
+					if (isOneAgentHomeConversation(conversationId)) return false;
 					// 用户这轮明确提到技能，或刚同意过“做成技能”的建议 → 不再重复确认
 					if (/技能|skill/i.test(userText) || hasCreateGrant(conversationId)) return true;
 					return approve("skill_save", { name, description }, `新建技能「${name}」：${description}`);
@@ -241,11 +243,11 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 					if (sg) (pendingUpdates.delete(conversationId ?? ""), resolveSuggestion(sg, ok ? "accepted" : "declined"));
 					return ok;
 				},
-				observe: taskId
+				observe: taskId || isOneAgentHomeConversation(conversationId)
 					? undefined
 					: (turn) => void maybeSuggest(agentId, conversationId, turn).catch(() => {}),
 				// 提议工具只在普通聊天轮里提供：巡检/子代理任务没有候选，也不应该提技能
-				propose: taskId
+				propose: taskId || isOneAgentHomeConversation(conversationId)
 					? undefined
 					: async ({ suggestionId, purpose }) => {
 						const r = submitProposal({ agentId, conversationId, suggestionId, purpose });

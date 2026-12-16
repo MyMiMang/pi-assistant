@@ -6,7 +6,8 @@ import { closeAllBrowsers } from "./browser.ts";
 import { startChannels, stopChannels } from "./channels/index.ts";
 import { hostSettings, retryableDaemonFailure, setHostEnv, startDaemon, stopDaemon } from "./host-control.ts";
 import { config } from "./config.ts";
-import { getSetting } from "./db.ts";
+import { db, getSetting } from "./db.ts";
+import { guardianStartupSelfCheck } from "./one-agent/self-improve.ts";
 import { startHttp } from "./http.ts";
 import { startSetupWatcher } from "./setup-code.ts";
 import { identity } from "./identity.ts";
@@ -46,6 +47,11 @@ startWorkWatch();
 (await import("./rooms/index.ts")).startRoomChecks();
 initBackgroundJobs(); // 先清理上一进程残留，再核对本次执行的后台依赖
 await bootstrap();
+// 只检查已暂存候选的归档和当前引导环境，不加载候选源码，不把已启动的服务热替换。
+await guardianStartupSelfCheck(() => ({
+	healthy:httpServer.listening && db.prepare("SELECT 1 AS ok FROM one_agent_home WHERE id=1").get()?.ok===1,
+	detail:"检查服务监听和主会话账本",
+}));
 startScheduler();
 startProactive();
 if (getSetting("remoteEnabled", false)) startTunnel();

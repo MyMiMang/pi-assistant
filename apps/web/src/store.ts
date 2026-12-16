@@ -9,6 +9,7 @@ import { fetchRoomLatest, fetchRoomNewer, invalidateRoomRequests, ROOM_PAGE, run
 import { loadSelection, mergeMessages, patchMessageById, reconcileMessage, resolveInitialAgent, saveSelection, selectionKey, storedConversation, type Selection } from "./selection";
 export { ROOM_PAGE };
 import type { Agent, AgentFolder, Conversation, Device, Helper, Message, Room, SystemInfo } from "./types";
+import { dispatchOneAgentWsEvent, fetchOneAgentEnabled, type OneAgentWsEvent } from "./one-agent-live/ws-bridge";
 const initAppearance = readStoredAppearance();
 const backgroundHelper = (r: Helper) => r.kind !== "heartbeat" && !r.parent_subagent_id; // tasks = 用户看得见的帮手（含旧后台任务、定时任务；巡检安静、下一层归上一层），信息面板执行记录和侧栏运行数用（决策 0027）
 export interface SubagentTab { id: string; task: string; agent_id: string; conversation_id: string; roomId: string | null }
@@ -37,8 +38,8 @@ interface State {
 	lastDelegation: import("./components/delegation-helpers").DelegationItem | null;
 	tasks: Record<string, Helper[]>; pendingDevices: Device[]; loginEvents: Record<string, any[]>;
 	drawer: boolean; layout: LayoutPrefs; setLayout: (p: Partial<LayoutPrefs>) => void;
-	settings: string | null; theme: Theme; skin: string; accent: string; fileVersion: number;
-	set: (p: Partial<State>) => void; loadSystem: (probe?: boolean) => Promise<void>; loadAgents: () => Promise<void>;
+	settings: string | null; theme: Theme; skin: string; accent: string; fileVersion: number; oneAgentEnabled: boolean | null;
+	set: (p: Partial<State>) => void; loadSystem: (probe?: boolean) => Promise<void>; loadAgents: () => Promise<void>; loadOneAgentConfig: () => Promise<boolean>;
 	selectAgent: (id: string) => Promise<void>; loadTasks: (id: string) => Promise<void>;
 	loadConversations: (id: string) => Promise<{ current: string; items: Conversation[] }>;
 	loadMessages: (agentId: string, convId: string, req?: Request, replace?: boolean) => Promise<boolean>;
@@ -129,7 +130,7 @@ export const useStore = create<State>((set, get) => ({
 	theme: initAppearance.theme,
 	skin: initAppearance.skin,
 	accent: initAppearance.accent,
-	fileVersion: 0,
+	fileVersion: 0, oneAgentEnabled: null,
 	set: (p) => set(p),
 	setLayout: (p) => {
 		const layout = { ...get().layout, ...p };
@@ -141,6 +142,7 @@ export const useStore = create<State>((set, get) => ({
 		// 选择按账号隔离：服务器 id + 设备 id 决定存储 key，换账号读不到对方的 id
 		set({ system, selKey: selectionKey(system.serverId, system.deviceId) });
 	},
+	loadOneAgentConfig: () => fetchOneAgentEnabled(() => get().oneAgentEnabled, (oneAgentEnabled) => set({ oneAgentEnabled })),
 	async loadAgents() {
 		const epoch = getTargetEpoch();
 		const [agents, folders] = await Promise.all([
@@ -547,6 +549,7 @@ export const useStore = create<State>((set, get) => ({
 				break;
 			}
 			case "themes.changed": case "themes.preview": case "themes.apply": handleThemeEvent(e); break;
+			case "one_agent.event": dispatchOneAgentWsEvent(e as OneAgentWsEvent, (oneAgentEnabled) => set({ oneAgentEnabled })); break;
 		}
 	},
 }));

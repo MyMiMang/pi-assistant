@@ -51,3 +51,4 @@
 | [0039](0039-claude-warm-fullscreen-and-agy-quota.md) | 默认暖纸日夜双模式、全屏双栏设置工作台与反重力多账号隔离实时额度 |
 | [0040](0040-durable-summary-output.md) | 完整摘要先保存、超长只收短已存结果；整理直接开始，保留进度和暂停 |
 | [0041](0041-conversation-context-coordination.md) | 对话会话唯一性与上下文恢复协调 |
+| [0045](0045-one-agent-entry.md) | 一个 Agent 对接：只在独立分支先验证前端，内部执行按需展开 |

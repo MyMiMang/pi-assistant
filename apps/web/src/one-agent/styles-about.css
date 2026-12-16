@@ -1,0 +1,55 @@
+/* v4 「关于我」去虚留实单页清爽清单（两大块：我的习惯 / 自主分寸与底线） */
+
+.oa-page-head { padding: 20px 28px 16px; border-bottom: 1px solid var(--line); background: var(--bg); flex-shrink: 0; }
+.oa-page-head-top { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.oa-page-h1 { margin: 0; font-family: var(--display); font-size: 20px; font-weight: 620; letter-spacing: -0.02em; line-height: 1.25; }
+.oa-page-sub { margin: 4px 0 0; font-size: 13.5px; color: var(--mut); }
+
+.oa-page-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 28px 40px; }
+.oa-about-container { max-width: 720px; display: flex; flex-direction: column; gap: 30px; }
+
+.oa-about-sec { display: flex; flex-direction: column; gap: 14px; }
+.oa-about-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.oa-about-h2 { margin: 0; font-size: 16px; font-weight: 620; letter-spacing: -0.01em; color: var(--fg); }
+
+.oa-edit-card { padding: 14px; border-radius: var(--r); border: 1px solid var(--line-strong); background: var(--card); display: flex; flex-direction: column; gap: 8px; }
+.oa-edit-actions { display: flex; gap: 8px; }
+
+.oa-card-list { border: 1px solid var(--line); border-radius: var(--r); background: var(--card); overflow: hidden; }
+
+.oa-habit-row, .oa-rule-row {
+	padding: 13px 16px;
+	border-bottom: 1px solid var(--line);
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 14px;
+}
+.oa-habit-row:last-child, .oa-rule-row:last-child { border-bottom: 0; }
+.oa-habit-row.is-muted { opacity: 0.56; }
+.oa-habit-row.is-fresh, .oa-habit-row.is-active-rule { background: var(--ok-soft); }
+.oa-habit-col { flex-direction: column; align-items: stretch; gap: 10px; }
+.oa-habit-top-line { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
+.oa-habit-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.oa-habit-title-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.oa-habit-title, .oa-rule-name { font-size: 14px; font-weight: 560; color: var(--fg); }
+.oa-habit-source { font-size: 11.5px; color: var(--mut2); }
+.oa-sys-tag { font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: var(--r-pill); background: var(--hover); color: var(--mut); }
+.oa-fresh-tag { font-size: 11px; font-weight: 560; padding: 1px 8px; border-radius: var(--r-pill); background: var(--ok); color: #ffffff; }
+.oa-habit-ops { display: flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; }
+
+.oa-toggle-pill { min-height: 28px; padding: 0 9px; border-radius: var(--r-pill); border: 1px solid var(--line-strong); font-size: 12px; color: var(--mut); white-space: nowrap; }
+.oa-toggle-pill.is-on { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok); font-weight: 500; }
+
+.oa-rule-detail-box { padding: 10px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 7px; }
+.oa-opt-compare { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--mut); }
+
+.oa-sub-group { display: flex; flex-direction: column; gap: 8px; }
+.oa-sub-group-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 580; color: var(--mut); }
+.oa-sub-group-title.is-danger { color: var(--danger); }
+
+.oa-rule-row { align-items: center; flex-wrap: wrap; }
+.oa-rule-row.is-locked { background: var(--card-sub); }
+.oa-rule-copy { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 2px; }
+.oa-lock-ic { color: var(--danger); flex-shrink: 0; }

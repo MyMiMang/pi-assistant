@@ -1,3 +1,4 @@
+import { isHomeAgent } from "../one-agent/home.ts";
 /** 助理 / 后台任务的库表行与读写（runtime 各模块共用）。 */
 import { findTaskCard } from "../card-location.ts";
 import { createHash } from "node:crypto";
@@ -47,7 +48,8 @@ export interface TaskRow {
 }
 
 export const getAgent = (id: string) => db.prepare("SELECT * FROM agents WHERE id = ?").get(id) as AgentRow | undefined;
-export const listAgents = () => db.prepare("SELECT * FROM agents ORDER BY sort, created_at").all() as unknown as AgentRow[];
+export const getClassicAgent = (id: string) => isHomeAgent(id) ? undefined : getAgent(id);
+export const listAgents = () => db.prepare("SELECT * FROM agents WHERE id IS NOT (SELECT agent_id FROM one_agent_home WHERE id=1) ORDER BY sort, created_at").all() as unknown as AgentRow[];
 
 export function setAgentStatus(id: string, status: string) {
 	db.prepare("UPDATE agents SET status = ? WHERE id = ?").run(status, id);
