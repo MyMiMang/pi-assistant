@@ -19,15 +19,19 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** 读工具结果里给模型看的文本 */
 export const textOf = (r: Outcome) => (r.result.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
 
+export const failedOutcome = (out: Outcome) => out.isError || unwrapStructured(out.result.structuredContent)?.ok === false;
+export const partialFailure = (completed: number, error: unknown) =>
+	`已完成前 ${completed} 步、第 ${completed + 1} 步状态不明，请先重新观察，不要重复执行：${String(error instanceof Error ? error.message : error).slice(0, 300)}`;
+
 /** 读一次页面结构（shot = 带截图）；读失败返回原因字符串 */
 export async function observe(ctx: ExecContext, target: QuickTarget, prefix: string, signal: AbortSignal | undefined, shot: boolean): Promise<Observation | string> {
 	const call =
 		target.kind === "browser"
 			? { tool: "get_browser_state", args: { tab_id: target.tab_id, ...(target.target_id ? { target_id: target.target_id } : {}), ...(target.session ? { session: target.session } : {}), snapshot_format: "semantic_v2", include_screenshot: shot } }
-			: { tool: "get_window_state", args: { pid: target.pid, window_id: target.window_id, tree_format: "both", include_screenshot: shot } };
+			: { tool: "get_window_state", args: { pid: target.pid, window_id: target.window_id, ...(target.session ? { session: target.session } : {}), tree_format: "both", include_screenshot: shot } };
 	const out = await ctx.executeTool(`${prefix}${call.tool}`, call.args, { signal });
 	const text = textOf(out);
-	if (out.isError) return text.slice(0, 300) || "读取页面失败";
+	if (failedOutcome(out)) return text.slice(0, 300) || "读取页面失败";
 	return parseObservation(target, unwrapStructured(out.result.structuredContent), text, out.result.content);
 }
 

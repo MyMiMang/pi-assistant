@@ -12,8 +12,12 @@ export const STRUCTURED_MAX_CHARS = 12_000;
 const HEAD = "结构化结果：";
 /** 截断时优先保留的字段（顺序即优先级） */
 const PRIORITY = [
-	"target_id", "tab_id", "binding_quality", "mutation_allowed", "status", "ok", "error", "code", "effect",
-	"detail", "hint", "next_call", "tabs", "snapshot_id", "session", "refs", "continuation", "scope_ref", "elements",
+	"target_id", "tab_id", "binding_quality", "mutation_allowed", "status", "ok",
+	"pid", "window_id", "display_id", "screen_id", "snapshot_id", "session", "scale", "scale_factor", "dpr", "device_pixel_ratio",
+	"pixel_to_css_scale_x", "pixel_to_css_scale_y", "bounds", "frame", "crop", "clip", "screenshot_size", "image_size",
+	"width", "height", "pixel_width", "pixel_height", "coordinate_space", "window_bounds", "display_bounds", "viewport",
+	"error", "code", "effect",
+	"detail", "hint", "next_call", "tabs", "refs", "continuation", "scope_ref", "elements",
 ];
 
 type Json = unknown;
@@ -70,7 +74,7 @@ export function structuredNote(raw: Json, existingText = "", max = STRUCTURED_MA
 		const body = JSON.stringify(out);
 		if (body.length + 200 <= max || maxArr === 4) {
 			const note = `（结果太长已截断${dropped.length ? `，未显示字段：${dropped.join("、")}` : ""}；大数组只显示前几项并写明总数。要看更多：get_window_state 用 query / max_elements，get_browser_state 用 query / scope_ref / continuation 续读）`;
-			return `${HEAD}${body}${note}`;
+			return `${HEAD}${body}${note}`.slice(0, max);
 		}
 	}
 	return null;

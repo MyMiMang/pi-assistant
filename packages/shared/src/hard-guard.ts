@@ -194,6 +194,31 @@ const HOTKEY_GUARD: string[][] = [
 ];
 const norm = (k: string) => k.toLowerCase().replace(/^(command|meta|super|win)$/, "cmd").replace(/^(alt|opt)$/, "option").replace(/^control$/, "ctrl").replace(/^escape$/, "esc");
 
+/** 观察索引只按完整句柄取本行，不把 e1 误认成 e10，不拼接相邻按钮。 */
+export function computerElementLabel(input: Record<string, unknown>, recent: string[]): string | undefined {
+	const token = String(input.element_token ?? input.ref ?? input.element ?? input.element_index ?? "");
+	if (!token || token.length > 256 || /[\r\n\[\]]/.test(token)) return;
+	const target = input.target as Record<string, unknown> | undefined;
+	for (const txt of recent) {
+		const rows = txt.split("\n");
+		if (rows[0]?.startsWith("@target ")) {
+			let identity: Record<string, unknown>;
+			try { identity = JSON.parse(rows.shift()!.slice(8)); } catch { return; }
+			if (!identity || typeof identity !== "object") return;
+			if (Object.entries(identity).some(([k, v]) => {
+				const key = input[k] ?? target?.[k];
+				return key != null && String(v) !== String(key);
+			})) continue;
+		}
+		for (const row of rows) {
+			const hit = row.trim().match(/^\[([^\]]+)\]\s*(.*)$/);
+			if (hit?.[1] !== token) continue;
+			const label = hit[2].replace(/^(AX)?(button|link|menuitem|checkbox|text(field|area)?)\b/i, "").trim();
+			return label.replace(/["'\s]/g, "") ? label : undefined;
+		}
+	}
+}
+
 /**
  * 电脑操作（Cua 工具）是否命中硬性保护。recent = 最近几次观察工具的输出（按元素编号找元素名字）。
  */
@@ -221,18 +246,11 @@ export function guardComputer(tool: string, input: Record<string, unknown>, ctx:
 		const m = JSON.stringify(input.path ?? input.menu ?? input);
 		if (DANGER_LABELS.test(m)) return { rule: "power", label: "危险菜单项（关机 / 注销 / 抹掉 / 卸载 / 强制退出）" };
 	}
-	if (/^(click|double_click|right_click)$/.test(tool)) {
+	if (/^(click|double_click|right_click|browser_click|browser_pointer)$/.test(tool)) {
 		const label = [input.label, input.name, input.title, input.description].filter(Boolean).join(" ");
 		if (label && DANGER_LABELS.test(label)) return { rule: "power", label: `点击危险按钮「${label}」` };
-		const token = String(input.element_token ?? input.element ?? input.element_index ?? "");
-		if (token)
-			for (const txt of recent) {
-				const line = txt.split("\n").find((l) => l.includes(token));
-				if (line) {
-					if (DANGER_LABELS.test(line)) return { rule: "power", label: `点击危险按钮：${line.trim().slice(0, 80)}` };
-					break;
-				}
-			}
+		const name = computerElementLabel(input, recent);
+		if (name && DANGER_LABELS.test(name)) return { rule: "power", label: `点击危险按钮：${name.slice(0, 80)}` };
 	}
 	return null;
 }

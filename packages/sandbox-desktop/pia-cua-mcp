@@ -1,100 +1,189 @@
 #!/usr/bin/python3
-"""cua-driver 的 MCP 中继（DESIGN §15.4）：Pi 只连这一个稳定的 stdio 进程；助理换屏幕（/tmp/pia-screens/agent-<id> 变化）时，
-在下一次请求前换到那块屏幕的 cua-driver 守护进程（重新握手），对 Pi 透明。cua-driver mcp 在守护进程重启时会退出，这里也会自动重连。"""
-import json, os, subprocess, sys, threading
+"""Pi 保持一条 stdio 连接；每次派发前按助理当前分屏选择独立的 MCP 子进程。
+切屏或意外断开时，在途动作可能已生效，必须报错而不是重放。"""
+import json, os, re, stat, subprocess, sys, threading
 
-# 默认继承到中继子进程；键值由 driver-env.ts 的 CUA_DRIVER_ENV 契约测试约束。
-os.environ.setdefault("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0")
-os.environ.setdefault("CUA_TELEMETRY_ENABLED", "0")
-os.environ.setdefault("CUA_DRIVER_TELEMETRY", "0")
-os.environ.setdefault("CUA_DRIVER_DISABLE_RUN_SCRIPT", "1")
+# 不允许 docker exec 或继承的环境覆盖 CUA_DRIVER_ENV。
+os.environ["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "0"
+os.environ["CUA_TELEMETRY_ENABLED"] = "0"
+os.environ["CUA_DRIVER_TELEMETRY"] = "0"
+os.environ["CUA_DRIVER_DISABLE_RUN_SCRIPT"] = "1"
 
 agent = sys.argv[1] if len(sys.argv) > 1 else ""
 DIR = "/tmp/pia-screens"
 out_lock = threading.Lock()
-init_req = None  # Pi 发来的 initialize（换屏幕时原样重放）
+init_req = None
 INTERNAL = "pia-relay-init"
+RETRYABLE = {"initialize", "tools/list", "prompts/list", "resources/list"}
+
+def socket_path(key):
+    return f"/tmp/cua-{key}.sock"
 
 def screen():
     try:
         with open(f"{DIR}/agent-{agent}") as f:
-            k = f.read().strip()
-    except OSError:
-        k = "main"
-    return k if k and os.path.exists(f"/tmp/cua-{k}.sock") else "main"
+            key = f.read().strip()
+    except FileNotFoundError:
+        key = "main"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+        raise ValueError("屏幕分配无效，请先检查分屏状态")
+    try:
+        if stat.S_ISSOCK(os.lstat(socket_path(key)).st_mode):
+            return key
+    except FileNotFoundError:
+        pass
+    raise ValueError(f"屏幕 {key} 的操作服务未就绪，已停止操作，不会改用其他屏幕")
 
-def emit(line):
+def emit(msg):
     with out_lock:
-        sys.stdout.write(line if line.endswith("\n") else line + "\n")
+        sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
         sys.stdout.flush()
+
+def fail(rid, reason):
+    emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000,
+          "message": f"助理电脑：{reason}。操作结果可能未知，请先重新观察，不要重复执行。"}})
 
 class Inner:
     def __init__(self, key):
         self.key = key
         self.ready = threading.Event()
-        self.p = subprocess.Popen(["cua-driver", "mcp", "--socket", f"/tmp/cua-{key}.sock"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.closed = threading.Event()
+        self.reaped = threading.Event()
+        self.lock = threading.Lock()
+        self.pending_ids = set()
+        self.handshake = None
+        self.p = subprocess.Popen(["cua-driver", "mcp", "--socket", socket_path(key)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         threading.Thread(target=self.pump, daemon=True).start()
+
     def pump(self):
-        for line in self.p.stdout:
-            try:
-                m = json.loads(line)
-            except ValueError:
-                continue
-            if m.get("id") == INTERNAL:
-                self.ready.set()
-                continue
-            emit(line)
-    def send(self, obj):
-        self.p.stdin.write(json.dumps(obj) + "\n")
-        self.p.stdin.flush()
-    def alive(self):
-        return self.p.poll() is None
-    def close(self):
         try:
-            self.p.terminate()
-        except Exception:
+            for line in self.p.stdout:
+                msg = json.loads(line)
+                if not isinstance(msg, dict):
+                    break
+                with self.lock:
+                    if self.closed.is_set():
+                        return
+                    if "id" in msg and "method" not in msg:
+                        rid = msg["id"]
+                        if rid == INTERNAL and not self.ready.is_set():
+                            self.handshake = msg
+                            self.ready.set()
+                            continue
+                        if rid not in self.pending_ids:
+                            continue
+                        self.pending_ids.remove(rid)
+                    emit(msg)
+        except (ValueError, OSError, TypeError):
             pass
+        finally:
+            self.close("操作服务断开或返回了无效响应")
+
+    def send(self, obj, track=False):
+        line = json.dumps(obj) + "\n"
+        with self.lock:
+            if self.closed.is_set():
+                raise BrokenPipeError("操作服务已退出")
+            if track:
+                if obj["id"] in self.pending_ids:
+                    raise ValueError("请求编号重复")
+                self.pending_ids.add(obj["id"])
+        try:
+            self.p.stdin.write(line)
+            self.p.stdin.flush()
+        except (BrokenPipeError, OSError):
+            with self.lock:
+                if track:
+                    if obj["id"] not in self.pending_ids:
+                        return  # pump 或 close 已回执
+                    self.pending_ids.remove(obj["id"])
+            raise
+
+    def close(self, reason):
+        with self.lock:
+            if self.closed.is_set():
+                return
+            self.closed.set()
+            self.ready.set()
+            pending, self.pending_ids = self.pending_ids, set()
+        try:
+            for rid in pending:
+                fail(rid, reason)
+        finally:
+            try:
+                if self.p.poll() is None:
+                    self.p.terminate()
+                try:
+                    self.p.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self.p.kill()
+                    self.p.wait()
+            finally:
+                self.reaped.set()
 
 inner = None
-def ensure():
-    global inner
-    k = screen()
-    if inner and inner.alive() and inner.key == k:
-        return inner
-    if inner:
-        inner.close()
-    inner = Inner(k)
-    if init_req is not None:
-        inner.send({**init_req, "id": INTERNAL})
-        inner.ready.wait(30)
-        inner.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-    return inner
 
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        msg = json.loads(line)
-    except ValueError:
-        continue
-    if msg.get("method") == "initialize":
+def discard(reason):
+    global inner
+    if inner:
+        inner.close(reason)
+        inner.reaped.wait()
+        inner = None
+
+def dispatch(msg):
+    global inner, init_req
+    method = msg.get("method")
+    if method == "initialize":
         init_req = msg
-        if inner:
-            inner.close()
-        inner = Inner(screen())
-        inner.send(msg)  # 第一次握手的响应直接给 Pi
-        continue
-    if msg.get("method") == "notifications/initialized" and inner and inner.alive():
-        inner.send(msg)
-        continue
-    try:
-        ensure().send(msg)
-    except (BrokenPipeError, OSError):
+        discard("重新初始化")
+    key = screen()
+    if inner and (inner.closed.is_set() or inner.key != key):
+        discard("已切换屏幕或操作服务已退出")
+    if inner is None:
+        if not init_req:
+            raise ValueError("尚未初始化")
+        inner = Inner(key)
+        inner.send({**init_req, "id": INTERNAL})
+        if not inner.ready.wait(30):
+            discard("初始化超时")
+            raise ValueError("操作服务 30 秒内未完成握手")
+        reply = inner.handshake
+        if not reply or not isinstance(reply.get("result"), dict) or "error" in reply:
+            discard("初始化失败")
+            if method == "initialize" and reply and "error" in reply:
+                emit({**reply, "id": msg["id"]})
+                return
+            raise ValueError("操作服务初始化失败")
+        if method == "initialize":
+            emit({**reply, "id": msg["id"]})
+            return
+        if method != "notifications/initialized":
+            inner.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    if screen() != key:
+        discard("握手期间屏幕已更换")
+        raise ValueError("屏幕已更换，未派发请求")
+    inner.send(msg, "id" in msg and "method" in msg)
+
+try:
+    for line in sys.stdin:
         try:
-            ensure().send(msg)
-        except Exception as e:
+            msg = json.loads(line)
+            if not isinstance(msg, dict):
+                continue
+        except ValueError:
+            continue
+        try:
+            try:
+                dispatch(msg)
+            except (BrokenPipeError, OSError):
+                discard("连接已断开")
+                if msg.get("method") not in RETRYABLE:
+                    raise
+                dispatch(msg)
+        except (OSError, ValueError, TypeError) as error:
+            discard("操作服务不可用")
             if "id" in msg:
-                emit(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": f"助理电脑的操作服务暂时不可用：{e}"}}))
-if inner:
-    inner.close()
+                fail(msg["id"], error)
+finally:
+    discard("中继已关闭")

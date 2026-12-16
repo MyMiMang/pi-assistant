@@ -9,7 +9,7 @@
 import { backend, engine, engineCommand } from "./desktop/backend.ts";
 import { IdleTracker } from "./desktop/idle.ts";
 import { installState, startInstall } from "./desktop/image.ts";
-import { computerFor, describeScreens, isSharedComputer, MAIN, mainScreenDecision, ownScreenKey, SHARED, type Lease } from "./desktop/computers.ts";
+import { computerFor, describeScreens, isSharedComputer, MAIN, mainScreenDecision, ownScreenKey, screenTransaction, SHARED, type Lease } from "./desktop/computers.ts";
 import { containerName, LABEL, labelValues, volumeName } from "./desktop/names.ts";
 import { desktopSettings, localImage, setSeparate } from "./desktop/settings.ts";
 import { agentName, agentsOn, mergeVolumes, migrateLegacy } from "./desktop/volumes.ts";
@@ -134,6 +134,7 @@ export async function setSeparateComputer(agentId: string, on: boolean) {
 	setSeparate(agentId, on);
 	const after = computerFor(agentId);
 	if (before !== after) {
+		invalidateScreen(agentId);
 		// 离开原来的电脑：释放在那台电脑上的屏幕、记录
 		await releaseScreen(agentId, before).catch(() => {});
 		mainLease.get(before)?.agentId === agentId && mainLease.delete(before);
@@ -224,6 +225,12 @@ interface Screen {
 const screens = new Map<string, Map<string, Screen>>();
 /** 助理 → 它在自己电脑上用的屏幕（没有 = 主屏幕） */
 const agentScreen = new Map<string, string>();
+// 切换前批准的坐标和元素不能在另一块屏幕上使用；浏览器自己的暂停代次不受切屏影响。
+const screenEpoch = new Map<string, number>();
+const invalidateScreen = (id: string) => screenEpoch.set(id, (screenEpoch.get(id) ?? 0) + 1);
+function clearScreen(id: string) {
+	if (agentScreen.delete(id)) invalidateScreen(id);
+}
 /** 电脑 id → 最近在主屏幕上操作的助理 */
 const mainLease = new Map<string, Lease>();
 /** 助理最近一次用电脑的时间（自己的屏幕空闲了自动收回） */
@@ -232,26 +239,34 @@ export const touchAgent = (agentId: string) => (agentLastUse.set(agentId, Date.n
 function forgetScreens(cid: string) {
 	const m = screens.get(cid);
 	screens.delete(cid);
-	for (const s of m?.values() ?? []) if (s.agentId) agentScreen.delete(s.agentId);
-	for (const id of [...agentScreen.keys()]) if (computerFor(id) === cid) agentScreen.delete(id);
+	for (const s of m?.values() ?? []) if (s.agentId) clearScreen(s.agentId);
+	for (const id of [...agentScreen.keys()]) if (computerFor(id) === cid) clearScreen(id);
 }
 export const screenOf = (agentId: string) => agentScreen.get(agentId) ?? MAIN;
 const ownerOfKey = (cid: string, key: string) => (isSharedComputer(cid) ? agentsOn(cid) : [cid]).find((id) => ownScreenKey(id) === key);
 /** 这台电脑上的屏幕（主屏幕 + 现有的）；内存里没有记录时从容器里恢复 */
-async function screensOf(cid: string): Promise<Screen[]> {
+function screensOf(cid: string) {
+	return screenTransaction(cid, () => loadScreens(cid));
+}
+async function assignScreen(cid: string, agentId: string, key: string) {
+	await docker(["exec", containerName(cid), "pia-screen", "assign", safeKey(agentId), key], { timeout: 10_000 });
+	if (computerFor(agentId) !== cid) throw new Error("助理已切换电脑，请重新观察");
+	if (agentScreen.get(agentId) !== key) invalidateScreen(agentId);
+	agentScreen.set(agentId, key);
+}
+async function loadScreens(cid: string): Promise<Screen[]> {
 	let m = screens.get(cid);
 	if (!m) {
 		m = new Map();
-		try {
-			const { stdout } = await docker(["exec", containerName(cid), "pia-screen", "ls"], { timeout: 10_000 });
-			for (const line of String(stdout).split("\n")) {
-				const [key, d, port] = line.trim().split(/\s+/);
-				if (!key || key === MAIN) continue;
-				const agentId = ownerOfKey(cid, key);
-				m.set(key, { key, display: Number(d), port: Number(port), agentId });
-				if (agentId) agentScreen.set(agentId, key);
-			}
-		} catch {}
+		// ls 失败不能当成「没有屏幕」，否则会重用仍在占用的端口。
+		const { stdout } = await docker(["exec", containerName(cid), "pia-screen", "ls"], { timeout: 10_000 });
+		for (const line of String(stdout).split("\n")) {
+			const [key, d, port] = line.trim().split(/\s+/);
+			if (!key || key === MAIN) continue;
+			const agentId = ownerOfKey(cid, key);
+			m.set(key, { key, display: Number(d), port: Number(port), agentId });
+			if (agentId) await assignScreen(cid, agentId, key);
+		}
 		screens.set(cid, m);
 	}
 	return [{ key: MAIN, display: -1 }, ...m.values()];
@@ -266,20 +281,23 @@ export async function displayOf(agentId: string) {
 	await screensOf(cid);
 	const key = screenOf(agentId);
 	const s = screens.get(cid)?.get(key);
+	if (key !== MAIN && !s) throw new Error("指定的屏幕已失效，不能改用主屏幕");
 	return s ? s.display : mainDisplay(cid);
 }
 /** 给这个助理开一块自己的屏幕（同一台电脑、同一个家目录），之后它的 cua 操作、截图都在这块屏幕上 */
 export async function ensureOwnScreen(agentId: string): Promise<Screen> {
 	const cid = computerFor(agentId);
+	return screenTransaction(cid, () => allocateScreen(cid, agentId));
+}
+async function allocateScreen(cid: string, agentId: string): Promise<Screen> {
 	const st = await computerStatus(cid);
 	if (st.state !== "running") throw new Error("助理电脑没有运行");
-	await screensOf(cid);
+	await loadScreens(cid);
 	const key = ownScreenKey(agentId);
 	const m = screens.get(cid)!;
 	const cur = m.get(key);
 	if (cur) {
-		agentScreen.set(agentId, key);
-		await docker(["exec", containerName(cid), "pia-screen", "assign", safeKey(agentId), key], { timeout: 10_000 });
+		await assignScreen(cid, agentId, key);
 		return cur;
 	}
 	// VNC 端口：host 网络（WSL）的电脑共用一个网络，由我们挑空闲的；其他情况在容器自己的网络里，按顺序取
@@ -288,13 +306,20 @@ export async function ensureOwnScreen(agentId: string): Promise<Screen> {
 	let port = 5910;
 	while (taken.has(port)) port++;
 	if (backend().hostNetwork) port = await freePort();
-	const { stdout } = await docker(["exec", containerName(cid), "pia-screen", "add", key, String(port)], { timeout: 30_000 });
-	const display = Number(String(stdout).trim().split("\n").pop());
-	if (!(display >= 0) || used.has(display)) throw new Error("新屏幕没有启动起来");
-	await docker(["exec", containerName(cid), "pia-screen", "assign", safeKey(agentId), key], { timeout: 10_000 });
+	let display: number;
+	try {
+		const { stdout } = await docker(["exec", containerName(cid), "pia-screen", "add", key, String(port)], { timeout: 30_000 });
+		display = Number(String(stdout).trim().split("\n").pop());
+		if (!Number.isSafeInteger(display) || display <= 0 || used.has(display)) throw new Error("新屏幕没有启动起来");
+		if (screens.get(cid) !== m) throw new Error("电脑已重启，请重新观察");
+		await assignScreen(cid, agentId, key);
+	} catch (error) {
+		// add 可能在超时后成功；保留容器实况，下一次重新枚举，不能猜测端口未被占用。
+		screens.delete(cid);
+		throw error;
+	}
 	const s: Screen = { key, display, port, agentId };
 	m.set(key, s);
-	agentScreen.set(agentId, key);
 	if (mainLease.get(cid)?.agentId === agentId) mainLease.delete(cid);
 	notify(cid);
 	return s;
@@ -306,7 +331,7 @@ export async function forgetAgentComputer(agentId: string) {
 	const cid = computerFor(agentId);
 	await releaseScreen(agentId, cid).catch(() => {});
 	if (mainLease.get(cid)?.agentId === agentId) mainLease.delete(cid);
-	agentLastUse.delete(agentId); paused.delete(agentId); pauseGeneration.delete(agentId);
+	agentLastUse.delete(agentId); paused.delete(agentId); pauseGeneration.delete(agentId); screenEpoch.delete(agentId);
 	if (!isSharedComputer(cid)) {
 		await stopComputer(cid).catch(() => {});
 		setSeparate(agentId, false);
@@ -314,12 +339,14 @@ export async function forgetAgentComputer(agentId: string) {
 }
 /** 回到主屏幕：关掉这个助理自己的屏幕（上面的窗口会关掉） */
 export async function releaseScreen(agentId: string, cid = computerFor(agentId)) {
-	const key = agentScreen.get(agentId);
-	agentScreen.delete(agentId);
-	if (!key) return;
-	screens.get(cid)?.delete(key);
-	await docker(["exec", containerName(cid), "pia-screen", "rm", key], { timeout: 15_000 }).catch(() => {});
-	notify(cid);
+	return screenTransaction(cid, async () => {
+		const key = agentScreen.get(agentId);
+		if (!key) return;
+		await docker(["exec", containerName(cid), "pia-screen", "rm", key], { timeout: 15_000 });
+		clearScreen(agentId);
+		screens.get(cid)?.delete(key);
+		notify(cid);
+	});
 }
 /**
  * 会改变屏幕的电脑动作执行前（ext-computer 的 before）：主屏幕最近被另一个还在工作的助理用着 → 给这个助理开自己的屏幕，
@@ -328,14 +355,19 @@ export async function releaseScreen(agentId: string, cid = computerFor(agentId))
 export async function beforeComputerAction(agentId: string, busy: (agentId: string) => boolean): Promise<string | null> {
 	touchAgent(agentId);
 	const cid = computerFor(agentId);
-	if (!isSharedComputer(cid) || screenOf(agentId) !== MAIN) return null;
-	const lease = mainLease.get(cid);
-	if (mainScreenDecision(agentId, lease, Date.now(), busy) === "ok") {
-		mainLease.set(cid, { agentId, at: Date.now() });
-		return null;
-	}
-	await ensureOwnScreen(agentId);
-	return `主屏幕现在正被「${agentName(lease!.agentId)}」操作，为了不抢鼠标键盘，已经给你开了一块自己的屏幕（同一台电脑：同样的文件、浏览器登录状态和已装的应用）。这次操作没有执行：先用 computer_screenshot 看看新屏幕，再在新屏幕上重新打开需要的应用继续。顺便告诉用户你换到了自己的屏幕。`;
+	if (!isSharedComputer(cid)) return null;
+	return screenTransaction(cid, async () => {
+		await loadScreens(cid);
+		if (computerFor(agentId) !== cid) throw new Error("助理已切换电脑，请重新观察");
+		if (screenOf(agentId) !== MAIN) return null;
+		const lease = mainLease.get(cid);
+		if (mainScreenDecision(agentId, lease, Date.now(), busy) === "ok") {
+			mainLease.set(cid, { agentId, at: Date.now() });
+			return null;
+		}
+		await allocateScreen(cid, agentId);
+		return `主屏幕现在正被「${agentName(lease!.agentId)}」操作，为了不抢鼠标键盘，已经给你开了一块自己的屏幕（同一台电脑：同样的文件、浏览器登录状态和已装的应用）。这次操作没有执行：先用 computer_screenshot 看看新屏幕，再在新屏幕上重新打开需要的应用继续。顺便告诉用户你换到了自己的屏幕。`;
+	});
 }
 /** computer_screen 工具 */
 export function screenTools(agentId: string) {
@@ -455,6 +487,7 @@ export async function screenshotDesktop(agentId: string, screenKey?: string): Pr
 	if (screenKey && screenKey !== screenOf(agentId)) {
 		await screensOf(cid);
 		const s = screens.get(cid)?.get(screenKey);
+		if (!s && screenKey !== MAIN) throw new Error("指定屏幕不存在，不能改用主屏幕");
 		display = s ? s.display : await mainDisplay(cid);
 	} else display = await displayOf(agentId);
 	const { stdout } = await docker(["exec", "-e", `DISPLAY=:${display}`, containerName(cid), "import", "-window", "root", "png:-"], { encoding: "buffer", timeout: 15_000 });
@@ -477,7 +510,8 @@ export function cuaMcpCommand(agentId: string): { command: string; args: string[
 export { _desktopTicketCount, issueTicket, useTicket } from "./desktop/tickets.ts";
 export async function viewToken(agentId: string, screen?: string) {
 	const cid = computerFor(agentId), scr = await screensOf(cid), want = screen ?? screenOf(agentId);
-	return scr.some((s) => s.key === want) ? want : MAIN;
+	if (!scr.some((s) => s.key === want)) throw new Error("指定屏幕已失效，请重新选择");
+	return want;
 }
 /** 有人在看某个助理的电脑画面 */
 export const viewerOpen = (agentId: string) => idle.viewerOpen(computerFor(agentId));
@@ -486,6 +520,7 @@ export const viewerClose = (agentId: string) => idle.viewerClose(computerFor(age
 // ---------------------------------------------------------------- 一键暂停（按助理）
 const paused = new Set<string>(), pauseGeneration = new Map<string, number>();
 export const desktopPause = {
+	computerEpoch: (agentId: string) => (screenEpoch.get(agentId) ?? 0) + (pauseGeneration.get(agentId) ?? 0),
 	isPaused: (agentId: string) => paused.has(agentId), version: (agentId: string) => pauseGeneration.get(agentId) ?? 0,
 	set(agentId: string, v: boolean) {
 		if (v) { paused.add(agentId); pauseGeneration.set(agentId, (pauseGeneration.get(agentId) ?? 0) + 1); }

@@ -19,9 +19,10 @@ import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { pruneOldScreens } from "./screen-window.ts";
 import { structuredNote } from "./structured.ts";
-import { SENSITIVE_WORDS } from "./words.ts";
+import { isSensitiveAction, observationIndex } from "./sensitive.ts";
+export { isSensitiveAction } from "./sensitive.ts";
 import { registerQuickSteps, type QuickStepsConfig } from "./quick-steps-tool.ts";
-import { CUA_BROWSER_TOOLS, HIDDEN_TOOLS, INPUT_TOOLS, READ_ONLY, STEP_UNKNOWN, expandComputerSteps, isObserveTool } from "./batch-steps.ts";
+import { CUA_BROWSER_TOOLS, HIDDEN_TOOLS, INPUT_TOOLS, READ_ONLY, STEP_UNKNOWN, forbiddenOption, expandComputerSteps, isObserveTool } from "./batch-steps.ts";
 import { CUA_DRIVER_ENV } from "./driver-env.ts";
 export { CUA_BROWSER_TOOLS, HIDDEN_TOOLS, INPUT_TOOLS, STEP_CHECK, STEP_UNKNOWN, expandComputerSteps } from "./batch-steps.ts";
 export { CUA_DRIVER_ENV } from "./driver-env.ts";
@@ -38,24 +39,24 @@ export const HOST_MCP_PREFIX = "mcp__hostpc__";
 
 /** “限定”档位的 cua 守护进程按能力清单只放行 ALLOWED_TOOLS（host-control.ts），清单里没有的 get_guide（0.37 起的官方使用说明，只读）在这个档位调了也会被拒，不给模型 */
 export const BOUNDED_HIDDEN = ["get_guide"];
-/** 本机（hostpc）浏览器操作指引（按 cua 0.38 官方 BROWSER.md）：注入系统提示。fileAccess = 完全权限（文件路径可用用户主机上的绝对路径） */
+/** 本机（hostpc）浏览器操作指引（按 cua 0.76.3 官方 BROWSER.md）：注入系统提示。fileAccess = 完全权限（文件路径可用用户主机上的绝对路径） */
 export const hostBrowserPrompt = (fileAccess: boolean) => `<user-computer-browser>
 在用户自己的电脑上操作网页（Chrome / Edge）：用 hostpc 的 CDP 浏览器工具，按 get_browser_state 返回的 refs 操作；不要用截图 + 快捷键 + type_text 当浏览器接口。
 1. list_windows 找到浏览器的 pid 和 window_id；get_browser_state {pid, window_id, session} 绑定窗口。
 2. 只有返回 browser_requires_setup 或 browser_consent_required 时，才调用 browser_prepare {pid, window_id, session, strategy:{kind:"existing_profile"}}（保留登录状态、不重启浏览器；macOS 上 Chrome 可能自己弹“允许远程调试”）；之后重新 list_windows + get_browser_state 绑定。任务不需要用户的登录状态时，改用独立资料：browser_prepare {session, allow_launch:true, profile:{mode:"isolated_new"}}。
 3. 绑定结果必须是 binding_quality=exact 且 mutation_allowed=true 才能操作；否则只读，不要换个窗口硬来。
 4. get_browser_state {target_id, tab_id, session, snapshot_format:"semantic_v2"} 读页面拿 refs（p<快照>:<序号>），默认不带截图。操作：browser_navigate 打开网址；browser_click {ref}（macOS / Linux 返回 browser_input_trust_unavailable 时加 input_route:"dom_event"）；browser_type {ref, text, replace}；browser_select 选原生下拉；browser_pointer 滚动 / 悬停。导航或新快照后旧 ref 失效，用新读到的。
-5. 想好的几步连着做，只在检查点（一段操作完成、交付前）重新 get_browser_state 核对，不用每步都读；要看画面效果才加 include_screenshot:true。整个任务用同一个 session 标签。
+5. 想好的几步连着做，只在检查点（一段操作完成、交付前）重新 get_browser_state 核对，不用每步都读；要看画面效果才加 include_screenshot:true。整个任务用同一个 session 标签。浏览器截图换算到 CSS：clip 原点 + 图片像素 × pixel_to_css_scale_x/y（未裁剪原点为 0）。
 6. 上传用 browser_set_input_files {ref, files}：ref 要是 actions 里有 upload 的元素，一步完成，不要去点系统文件选择窗口；下载用 browser_download，路径${fileAccess ? "可以是用户电脑上的绝对路径（你在这个助理上是完全权限，工作区只是默认目录）" : "只能在你的工作区里"}。
 7. browser_prepare 被拒或返回 background_unavailable：先读返回的 hint / next_call。Chrome 在用户当前桌面空间且用户正在用别的应用时，不要硬连——让 Chrome 在另一个桌面空间，或先告诉用户、得到同意后才加 delivery_mode:"foreground"（浏览器会来到前台）；不需要登录状态就用上面的独立资料；实在不连，用 get_window_state（query 定向读）+ set_value / click 按结构操作。不要自己去点看起来相似的弹窗，也不要退回“全屏截图 + cmd+shift+g / cmd+l 快捷键”（macOS 上它们会抢前台，而且一步一截图很慢）。
 8. 只有标签栏、权限弹窗、原生文件选择框，或 CDP 不可用（Safari / Firefox、用户拒绝）时，才走 get_window_state + 原生动作。
 </user-computer-browser>`;
-/** 本机桌面应用的操作方式（按 cua 0.38 官方 SKILL / WORKFLOW），注入系统提示 */
+/** 本机桌面应用的操作方式（按 cua 0.76.3 官方 SKILL / WORKFLOW），注入系统提示 */
 export const hostDesktopPrompt = (p: Approvals) => `<user-computer-desktop>
 你可以像人一样操作用户的电脑${p === "all" ? "（“限定”档位：只能操作用户勾选的应用，每个动作都要用户批准）" : p === "none" ? "（用户给了完全权限：所有应用都能操作，应用层不再弹审批——包括关机、强制退出、系统设置这类受保护操作也会直接执行；只有凭据文件、用户暂停或调低档位、系统权限弹窗和网站验证码仍拦得住）" : "（“信任”档位：所有应用都能操作；发送、付款、删除、提交类动作会先问用户）"}。官方做法是先读结构、少截图、成批做、只在检查点核对：
 1. 找目标：list_apps / list_windows 找到应用的 pid 和 window_id（不要用记住的旧 pid，也不要随手拿第一个窗口）；没开就 launch_app，之后有限次地 list_windows 等窗口出现，不要反复启动。
 2. 先读结构，不先截图：get_window_state {pid, window_id, query:"要找的控件字样"} 只回相关行（约 2K 字符，整窗约 42K）；整窗太大时加 max_elements / max_depth，找不到再放宽。行 [N] 的 element_token 是 <snapshot_id>:N（每次快照都换新，不要自己编、不要复用旧的）；要结构化的 elements 数组传 tree_format:"elements"。再读同一窗口传 since:"latest" 只取变化。这里默认不带截图；只有树是空的、和画面对不上、要用 x,y 坐标、或要亲眼看效果（画布 / 图片类）时才传 include_screenshot:true。
-3. 动作用 run_steps {steps:[{tool,args}], observe:{}}，哪怕只有一步：做完顺带返回变化（默认只取变化、不截图），不用再单独读一次。最多 64 步，遇错即停、不自动回滚，批量里每一步都会按你的权限档位单独检查。工具：click / double_click / right_click / type_text / set_value / press_key / hotkey / scroll / drag，带精确的 {pid, window_id} 和最新的 element_token；控件够不到才用同一次截图上的 x,y。菜单用 invoke_menu，窗口大小位置用 set_window_frame。脚本 run_script 已关闭，不要用。
+3. 动作用 run_steps {steps:[{tool,args}], observe:{}}，哪怕只有一步：做完顺带返回变化（默认只取变化、不截图），不用再单独读一次。最多 64 步，遇错即停、不自动回滚，批量里每一步都会按你的权限档位单独检查。工具：click / double_click / right_click / type_text / set_value / press_key / hotkey / scroll / drag，带精确的 {pid, window_id} 和最新的 element_token；控件够不到才用同一次原始 PNG 上的 x,y，不重复乘 Retina 缩放；换屏、移动或缩放后先重读。菜单用 invoke_menu，窗口大小位置用 set_window_frame。脚本 run_script 已关闭，不要用。
 4. 默认后台送达（不抢用户的前台、不动用户的鼠标）。只有返回 background_unavailable 或动作明显没生效时，才对这一个动作用 delivery_mode:"foreground"（会把窗口提到前台，用户能看见）。
 ${p === "all" ? "" : '5. 窗口读不到、或必须操作整个桌面时，才用 get_desktop_state 看全屏（最后手段，又大又慢），再用 target:{kind:"desktop",display_id:"primary"} 操作。\n'}6. 只在检查点核对（一段有意义的状态变化之后、交付之前），不要每个动作后都核对：一次 verify_state 或一次带 query 的 get_window_state 通常够了。"成功"返回不等于任务完成；effect 为 unverifiable / suspected_noop 或动作被拒时，先读返回里的 hint 和 next_call 再决定，不要盲目重复。
 7. 系统权限弹窗（辅助功能、屏幕录制、钥匙串等）由用户自己点，不要替用户点，也不要改安全设置。
@@ -71,6 +72,9 @@ export interface ComputerHost {
 	target: "sandbox" | "host";
 	mcp: { command: string; args: string[]; env?: Record<string, string> };
 	isPaused(): boolean;
+	authEpoch?(): number;
+	isAuthorized?(): boolean;
+	fileDenied?(paths: string[]): boolean;
 	/** sandbox 目标：整屏截图（host 目标不提供整屏截图，只能看清单里允许的窗口） */
 	screenshot?(): Promise<Buffer>;
 	/** 请用户接管（扫码 / 验证码）；推送到手机，返回用户的结果说明。 */
@@ -129,47 +133,6 @@ export interface ActionLogEntry {
 
 /** 发送 / 付款 / 删除类的字样（中英文）；定义在 words.ts，和目标模式守门共用 */
 export { SENSITIVE_WORDS, GOAL_GUARD_WORDS, guardedOut } from "./words.ts";
-const SENSITIVE_KEYS = /^(enter|return|kp_enter|delete|del|backspace)$/i;
-/**
- * 是否“敏感动作”（sensitive 审批策略下仍需批准）：结束应用；回车/删除键（常用于发送、删除）；
- * 点击的元素名字或窗口内容里带发送/付款/删除等字样；输入框填写带这些字样的不算（只是打字）。
- * recent = 最近几次观察工具（读取窗口/可访问性树）的输出，用于按元素编号找到元素名字。启发式，宁严勿松。
- */
-export function isSensitiveAction(tool: string, input: Record<string, unknown>, recent: string[] = []): boolean {
-	if (tool === "kill_app" || tool === "browser_download") return true;
-	if (tool === "browser_dialog") return String(input.action ?? "") === "accept";
-	if (tool === "browser_click" || tool === "browser_pointer") {
-		const ref = String(input.ref ?? "");
-		if (!ref) return true; // 坐标点击看不出点的是什么，宁严勿松
-		for (const txt of recent) {
-			const i = txt.indexOf(`"${ref}"`);
-			if (i >= 0) return SENSITIVE_WORDS.test(txt.slice(Math.max(0, i - 300), i + 300));
-		}
-		return false;
-	}
-	if (tool === "press_key") return SENSITIVE_KEYS.test(String(input.key ?? input.keys ?? ""));
-	if (tool === "hotkey") {
-		const keys = (Array.isArray(input.keys) ? input.keys : [input.key ?? input.keys]).map(String);
-		return keys.some((k) => SENSITIVE_KEYS.test(k));
-	}
-	// 带换行的输入在聊天软件里等于按回车发送
-	if (tool === "type_text") return /[\n\r]/.test(String(input.text ?? ""));
-	if (tool === "invoke_menu") return SENSITIVE_WORDS.test(JSON.stringify(input.path ?? input.menu ?? input));
-	if (/^(click|double_click|right_click)$/.test(tool)) {
-		const label = [input.label, input.name, input.title, input.description].filter(Boolean).join(" ");
-		if (label && SENSITIVE_WORDS.test(label)) return true;
-		const token = String(input.element_token ?? input.element ?? input.element_index ?? "");
-		if (token) {
-			for (const txt of recent) {
-				const line = txt.split("\n").find((l) => l.includes(token));
-				if (line) return SENSITIVE_WORDS.test(line);
-			}
-		}
-		return false;
-	}
-	return false;
-}
-
 /** 连接用户浏览器的审批卡片说明 */
 export const BROWSER_PREPARE_SUMMARY = (input: Record<string, unknown>) =>
 	(input.allow_launch
@@ -178,16 +141,16 @@ export const BROWSER_PREPARE_SUMMARY = (input: Record<string, unknown>) =>
 	"之后打开网址、点击、输入仍按你的权限档位审批。";
 
 /** browser_download / browser_set_input_files 的路径：默认必须在工作区里，完全权限（hostAccess）下允许用户主机上的绝对路径；返回拒绝原因或 null */
-export function browserFileViolation(tool: string, input: Record<string, unknown>, workspace?: string, hostAccess = false): string | null {
+export function browserFileViolation(tool: string, input: Record<string, unknown>, workspace?: string, hostAccess = false, deny?: ComputerHost["fileDenied"]): string | null {
 	if (tool !== "browser_download" && tool !== "browser_set_input_files") return null;
+	const paths = tool === "browser_download" ? [input.destination_root] : Array.isArray(input.files) ? input.files : [undefined];
+	if (deny?.(paths.filter((x): x is string => typeof x === "string"))) return "不能用浏览器读写凭据文件或越过工作区。";
 	if (hostAccess) {
-		const paths = tool === "browser_download" ? [input.destination_root] : Array.isArray(input.files) ? input.files : [undefined];
 		return paths.every((p) => typeof p === "string" && isAbsolute(p) && !p.includes("\0")) ? null : "完全权限下也要用用户电脑上的绝对路径（destination_root 是目录，files 是文件）。";
 	}
 	if (!workspace) return "这台电脑上没有允许读写的工作区，不能上传或下载文件。";
 	const root = resolve(workspace);
 	const inside = (p: unknown) => typeof p === "string" && isAbsolute(p) && !p.includes("\0") && (resolve(p) === root || resolve(p).startsWith(root + sep));
-	const paths = tool === "browser_download" ? [input.destination_root] : Array.isArray(input.files) ? input.files : [undefined];
 	return paths.every(inside) ? null : `文件路径必须是你工作区（${root}）里的绝对路径。先把文件放进工作区再上传；下载的 destination_root 用工作区里的目录。`;
 }
 
@@ -206,7 +169,7 @@ export const isComputerTool = (name: string) => name.startsWith(MCP_PREFIX) || n
 
 /** 供审批扩展使用：sandbox 目标下的电脑工具由本扩展自己把关。 */
 export function trustedComputerTool(target: "sandbox" | "host") {
-	return (name: string) => target === "sandbox" && isComputerTool(name);
+	return (name: string) => target === "sandbox" && isComputerTool(name) && !name.startsWith(HOST_MCP_PREFIX);
 }
 /** 本机工具由本扩展逐项审批（避免通用审批再问一次） */
 export const isHostTool = (name: string) => name.startsWith(HOST_MCP_PREFIX);
@@ -217,10 +180,11 @@ export function computerExtension(host: ComputerHost) {
 		const prefix = host_ ? HOST_MCP_PREFIX : MCP_PREFIX;
 		/** 本任务内已允许的本机工具（审批时选了“本任务内都允许”） */
 		const granted = new Set<string>();
+		const policy = (): Approvals => host.approvals?.() ?? (host_ ? "all" : "none");
+		let grantEpoch = host.authEpoch?.(), grantPolicy = policy(), turn = 0;
 		/** 最近几次观察工具的输出（敏感动作判断用） */
 		const recent: string[] = [];
-		const pending = new Map<string, { tool: string; input: Record<string, unknown>; summary: string; approval?: ActionLogEntry["approval"] }>();
-		const policy = (): Approvals => host.approvals?.() ?? (host_ ? "all" : "none");
+		const pending = new Map<string, { tool: string; input: Record<string, unknown>; summary: string; epoch?: number; turn: number; approval?: ActionLogEntry["approval"] }>();
 		const browserOn = () => host_ && host.browserTools !== false && policy() !== "observe" && policy() !== "all";
 		const log = (e: Omit<ActionLogEntry, "target">) => {
 			try {
@@ -243,7 +207,7 @@ export function computerExtension(host: ComputerHost) {
 					? "用户本人的电脑（用户说“我的电脑 / 我电脑上的浏览器”时用这组工具；信任：所有应用都能看、能操作，发送/付款/删除类动作需要用户批准）"
 					: "用户本人的电脑（用户说“我的电脑 / 我电脑上的浏览器”时用这组工具；完全权限：所有应用都能看、能操作，像人一样使用，应用层不再弹审批（受保护操作也直接执行））"
 				: "助理自己的 Linux 桌面电脑（浏览器、微信等应用）——不是用户的电脑",
-			timeout: 60_000,
+			timeout: 60, // Pi MCP 配置按秒，SDK 内转成毫秒
 		});
 		// 旧屏幕截图只留最近几张（幂等；助理电脑和用户电脑两种目标都挂，重复挂载不互相干扰）
 		pi.on("context", (e) => {
@@ -329,26 +293,47 @@ export function computerExtension(host: ComputerHost) {
 			});
 		}
 		if (host.quickSteps && policy() !== "observe") registerQuickSteps(pi, { prefix, target: host.target, browser: browserOn(), config: host.quickSteps });
+		pi.on("agent_start", () => { turn++; granted.clear(); recent.length = 0; });
 		pi.on("tool_call", async (event) => {
-			if (!isComputerTool(event.toolName)) return;
+			if (!isComputerTool(event.toolName) || isHostTool(event.toolName) !== host_) return;
 			const own = event.toolName.startsWith(prefix);
 			const tool = own ? event.toolName.slice(prefix.length) : event.toolName;
 			const input = (event.input ?? {}) as Record<string, unknown>;
 			const summary = host.describe?.(tool, input) ?? (host_ ? `在你的电脑上执行 ${tool}` : `在助理电脑上执行 ${tool}`);
 			const callId = (event as { toolCallId?: string }).toolCallId ?? `${Date.now()}`;
-			if (host.isPaused()) {
-				if (own) log({ callId, tool, input, summary, phase: "blocked", detail: "已暂停" });
-				return { block: true, reason: "用户已暂停“操作电脑”。停止所有电脑操作，告诉用户你停在了哪一步。" };
+			const p = policy(), epoch = host.authEpoch?.(), currentTurn = turn;
+			if (epoch !== grantEpoch || p !== grantPolicy) {
+				granted.clear();
+				recent.length = 0;
+				grantEpoch = epoch;
+				grantPolicy = p;
 			}
-			if (!own) return;
+			const block = (reason: string) => {
+				log({ callId, tool, input, summary, phase: "blocked", detail: reason });
+				return { block: true as const, reason };
+			};
+			const recheck = (note?: string | null) => {
+				if (host.isPaused()) return block("用户已暂停“操作电脑”。立即停手，告诉用户停在了哪一步。");
+				if (host.isAuthorized?.() === false || policy() !== p || epoch !== host.authEpoch?.() || turn !== currentTurn)
+					return block(note || "电脑授权、目标屏幕或任务已变化，或连接未就绪。本次动作未执行，请先停手，旧批准已失效。");
+			};
+			const request = async (summary: string, allowTask: boolean) => {
+				try { return await host.request({ toolName: event.toolName, input, summary, risk: "high", allowTask }); }
+				catch { return { approved: false, note: "审批连接中断，请先停手", scope: undefined }; }
+			};
+			const denied = recheck();
+			if (denied || !own) return denied;
 			// 读窗口默认不带截图（官方文档：先读结构，截图只在树空 / 对不上 / 要看画面时）；模型显式传了就照它的。run_steps 的 observe 官方默认就不截图，不动
 			if (tool === "get_window_state" && event.input && typeof event.input === "object" && (event.input as Record<string, unknown>).include_screenshot === undefined) (event.input as Record<string, unknown>).include_screenshot = false;
 			let approval: ActionLogEntry["approval"] = "auto";
 			// 0.35 批量动作：展开成每一步，逐层过同一套权限检查（否则嵌套的动作会绕过 guard / 敏感动作 / 文件限制）
+			if (forbiddenOption(input)) return block("不允许锁屏输入或无法核验的深层参数。");
 			const steps = expandComputerSteps(tool, input);
 			const batch = steps.length > 1 ? `（批量 ${steps.length} 步：${[...new Set(steps.map((s) => s.tool))].join("、")}）` : "";
 			const fullSummary = summary + batch;
-			const hiddenStep = steps.find((s) => HIDDEN_TOOLS.includes(s.tool) || s.tool === STEP_UNKNOWN);
+			const hiddenStep = steps.find((s) => HIDDEN_TOOLS.includes(s.tool) || s.tool === STEP_UNKNOWN ||
+				(!isObserveTool(s.tool) && !INPUT_TOOLS.includes(s.tool) && s.tool !== "clipboard_read") ||
+				(s.tool === "check_permissions" && s.input.prompt !== undefined && s.input.prompt !== false));
 			if (hiddenStep) {
 				const why = hiddenStep.tool === STEP_UNKNOWN ? "批量动作里有认不出的步骤，不能确认安全，已整批拦下。" : `不提供的电脑工具：${hiddenStep.tool}（批量动作里也拦）。`;
 				log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: why });
@@ -359,7 +344,7 @@ export function computerExtension(host: ComputerHost) {
 				log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: why });
 				return { block: true, reason: why };
 			}
-			const fileWhy = steps.map((s) => browserFileViolation(s.tool, s.input, host.workspace, host.hostFileAccess?.() ?? false)).find(Boolean);
+			const fileWhy = steps.map((s) => browserFileViolation(s.tool, s.input, host.workspace, host.hostFileAccess?.() ?? false, host.fileDenied)).find(Boolean);
 			if (fileWhy) {
 				log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: fileWhy });
 				return { block: true, reason: fileWhy };
@@ -368,14 +353,19 @@ export function computerExtension(host: ComputerHost) {
 			if (!observe && host.before) {
 				for (const s of steps) {
 					if (isObserveTool(s.tool)) continue;
-					const why = await host.before(s.tool, s.input).catch(() => null);
+					let why: string | null;
+					try { why = await host.before(s.tool, s.input); }
+					catch (error) {
+						return block(`电脑操作准备失败，本次动作没有执行。请停手，重新确认目标屏幕：${error instanceof Error ? error.message : String(error)}`);
+					}
+					const stale = recheck(why);
+					if (stale) return stale;
 					if (why) {
 						log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: why });
 						return { block: true, reason: why };
 					}
 				}
 			}
-			const p = policy();
 			if (p === "observe" && !observe) {
 				log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: "“只看”档位不允许操作" });
 				return { block: true, reason: "你对用户电脑的权限是“只看”：只能截图和读取窗口内容，不能点击、输入或打开应用。需要操作请让用户在设置里调高权限。" };
@@ -395,7 +385,9 @@ export function computerExtension(host: ComputerHost) {
 			}
 			if (g) {
 				const label = gTool && gTool !== tool ? `${g.label}（批量里的 ${gTool}）` : g.label;
-				const res = await host.request({ toolName: event.toolName, input, summary: `⚠️ 受保护的操作（${label}）：${fullSummary}`, risk: "high", allowTask: false });
+				const res = await request(`⚠️ 受保护的操作（${label}）：${fullSummary}`, false);
+				const stale = recheck();
+				if (stale) return stale;
 				if (!res.approved) {
 					log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: `受保护的操作（${label}），用户没有批准${res.note ? `：${res.note}` : ""}` });
 					return { block: true, reason: `这是受保护的操作（${label}），用户没有批准。不要换方式重试。` };
@@ -404,18 +396,23 @@ export function computerExtension(host: ComputerHost) {
 			} else {
 				// browser_prepare 和其他动作一样按档位审批（完全权限 / 信任不问）；需要问时卡片上说明连接浏览器意味着什么
 				const sensitive = steps.some((s) => isSensitiveAction(s.tool, s.input, recent));
-				const needs = !observe && p !== "none" && (p === "all" || sensitive) && !granted.has(tool);
+				const allowTask = p === "all" && tool !== "run_steps";
+				const needs = !observe && p !== "none" && (p === "all" || sensitive) && !(allowTask && granted.has(tool));
 				if (needs) {
-					const res = await host.request({ toolName: event.toolName, input, summary: tool === "browser_prepare" && host_ ? BROWSER_PREPARE_SUMMARY(input) : fullSummary, risk: "high", allowTask: p === "all" });
+					const res = await request(tool === "browser_prepare" && host_ ? BROWSER_PREPARE_SUMMARY(input) : fullSummary, allowTask);
+					const stale = recheck();
+					if (stale) return stale;
 					if (!res.approved) {
 						log({ callId, tool, input, summary: fullSummary, phase: "blocked", detail: `用户拒绝${res.note ? `：${res.note}` : ""}` });
 						return { block: true, reason: `用户拒绝了这个电脑操作${res.note ? `：${res.note}` : ""}。不要换方式重试。` };
 					}
-					approval = res.scope === "task" ? "task" : "approved";
-					if (res.scope === "task") granted.add(tool);
+					approval = allowTask && res.scope === "task" ? "task" : "approved";
+					if (approval === "task") granted.add(tool);
 				}
 			}
-			pending.set(callId, { tool, input, summary: fullSummary, approval });
+			const stale = recheck();
+			if (stale) return stale;
+			pending.set(callId, { tool, input, summary: fullSummary, approval, epoch, turn: currentTurn });
 			log({ callId, tool, input, summary: fullSummary, phase: "start", approval });
 		});
 		pi.on("tool_result", async (event) => {
@@ -423,11 +420,12 @@ export function computerExtension(host: ComputerHost) {
 			if (!e.toolName.startsWith(prefix)) return;
 			const text = (e.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
 			const tool = e.toolName.slice(prefix.length);
-			if (READ_ONLY.test(tool)) {
-				recent.unshift(text.slice(0, 50_000));
+			const p = pending.get(e.toolCallId);
+			if (!e.isError && (READ_ONLY.test(tool) || tool === "run_steps") && (!p || p.epoch === host.authEpoch?.() && p.turn === turn)) {
+				const index = observationIndex(text, e.structuredContent, p?.input);
+				if (recent[0] !== index) recent.unshift(index);
 				recent.length = Math.min(recent.length, 3);
 			}
-			const p = pending.get(e.toolCallId);
 			pending.delete(e.toolCallId);
 			if (p) log({ callId: e.toolCallId, tool: p.tool, input: p.input, summary: p.summary, phase: e.isError ? "error" : "done", detail: text.slice(0, 500), approval: p.approval });
 			// cua 的 tab_id / refs / elements / next_call 在 structuredContent 里，Pi 不发给模型：压成一个 text 块追加（截图块不动）

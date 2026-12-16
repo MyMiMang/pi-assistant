@@ -295,6 +295,24 @@ test("带 steps：同一次调用里执行并记住 target，下一步 quick_ste
 	assert.equal(clicks[1]!.args.tab_id, "t1");
 });
 
+test("打开后已执行部分步骤再断开：保留进度，不误报没有开始也不重复执行", async () => {
+	const world = webWorld();
+	let clicks = 0;
+	const ctx = {
+		executeTool: async (name: string, args: Record<string, unknown>) => {
+			if (short(name) === "browser_click" && ++clicks === 2) throw new Error("连接断开");
+			return world.exec(name, args);
+		},
+		modelRegistry: { findOfType: () => ({ input: ["text"] }) },
+	};
+	const steps = Array(3).fill({ do: "click", what: "名称" });
+	const r = await register().get("hostpc_quick_open")!.execute("id", { url: "https://example.com", steps }, undefined, undefined, ctx);
+	assert.equal(clicks, 2);
+	assert.match(textOf(r), /已完成前 1 步、第 2 步状态不明，请先重新观察.*连接断开/);
+	assert.doesNotMatch(textOf(r), /步骤没有开始/);
+	assert.equal((r.details as { action: { steps: unknown[] } }).action.steps.length, 1);
+});
+
 test("config() 为 null 时不注册", () => {
 	const tools = register({ config: null });
 	assert.equal(tools.size, 0);

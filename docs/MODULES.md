@@ -94,6 +94,7 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `ext-sandbox` | 工作区命令 |
 | `ext-computer` | 电脑操作（cua）；`screen-window.ts`：context 钩子里只留最近 3 张电脑截图（每 5 张一批清旧的，纯逻辑）；`structured.ts`：把 cua 的 structuredContent（tab_id / refs / elements / next_call）压成紧凑 JSON 追加给模型（上限 12K，纯逻辑）；`quick-steps.ts`：快速执行者的纯逻辑（候选解析 / 过滤排序 / 问题构造 / 判断 / 拼调用 / 核对 / 窗口只读文字摘要 windowTextRows / 变化行 changedText）；`quick-steps-tool.ts`：`computer_quick_steps` / `hostpc_quick_steps` 工具和共用执行函数 runQuickAction（问 classifier、走 `ctx.executeTool` 照常过审批；target 可省略用最近一次目标）；`words.ts`：敏感 / 危险动作的字样（审批与目标模式守门共用）；`quick-io.ts`：快速执行 / 快速打开共用的 textOf / observe / pageSummary；`quick-open.ts`：`computer_quick_open` / `hostpc_quick_open` 工具（开浏览器 / 应用、按窗口优先级找并绑定、打开网址、读页面；可同时传 steps / goal 直接执行）；`quick-goal.ts`：目标模式的纯逻辑（候选动作生成 / 剪枝 / 危险按钮守门 / 问题构造 / 动作转步骤）；`quick-goal-run.ts`：目标模式执行循环（问 classifier、执行、核对） |
 | `ext-computer/src/batch-steps.ts` | 工具隐藏/输入/浏览器分类与批量步骤纯逻辑；兼容嵌套、平铺、别名和只读检查，冲突/未知整批拒绝；由 index 原接口导出 |
+| `ext-computer/src/sensitive.ts` | 按窗口、快照与完整元素句柄索引文本和结构化观察；敏感动作与 shared 硬保护共用解析，未知标签请示 |
 | `ext-computer/src/driver-env.ts` | 守护进程、MCP 启动器及扩展共用的遥测关闭与脚本禁用常量 |
 | `ext-computer/src/quick-steps.ts`（窗口编号） | 公共 WindowId / parseWindowId：安全整数或纯数字字符串原样保留；快速打开、步骤与目标模式共用，不强转大整数 |
 | `ext-browser` | 浏览器工具；`session.ts` 为宿主页身份/输入执行端口，移除扩展内部current/owned状态；导航/表单/上传复用宿主执行器和requests |
@@ -268,9 +269,14 @@ Antigravity 当前生产接线以 [0042](decisions/0042-antigravity-official-acp
 | `desktop/image-download.ts` | 统一镜像进度；开机零唤醒快检、后台升级、升级临时唤醒且无人使用才休眠 |
 | `test/desktop-image-download.test.ts` | 镜像下载登记与开机升级/失败休眠的纯内存假后端回归 |
 | `sandbox.ts` | 沙箱驱动（工作区 / Docker） |
-| `host-control.ts` | 操作用户电脑；macOpenDaemonArgs 显式透传 HOME 与固定安全开关 |
+| `host-control.ts` | 操作用户电脑；持久暂停和授权代次，守护进程与 macOS 授权共用 HOME 与固定安全开关 |
+| `host-control-daemon.ts` | 启停串行和代次作废、就绪期限、版本及目标端点身份验证、按实例获取并缓存权限 |
+| `host-control-install.ts` | host-control 内部安装与查询：固定平台、目录、摘要和版本，原生环境与打包预装共用 |
 | `host-control-reap.ts` | 同数据目录端点的旧守护进程识别、优雅退出与兜底回收；IO 可注入，演练跳过真实扫描 |
 | `test/host-control-reap.test.ts` | 回收范围、假进程终止、未安装时兜底及 macOS 显式环境参数回归 |
+| `test/host-control-hardening.test.ts` | 暂停跨进程、审批作废、启停竞态、实例探针及端点隔离回归 |
+| `test/computer-hardening.test.ts` | 两台电脑隔离、延迟审批、结构化敏感操作、安全工具分类及分屏互斥回归 |
+| `test/sandbox-desktop-cua-relay.test.ts` | 真 Python 中继与临时假驱动：切屏、在途回执、握手超时及拒绝重放写入 |
 | `fast-executor.ts` | 快速执行（computer_quick_steps）的设置：开关、用哪个决策模型（复用 Pi 的 classifier 目录，只取已配置的）、实际生效的那个 |
 | `action-log.ts` | 电脑操作记录；redactActionInput 递归脱敏、精确保留 CUA 控件句柄；复用 pruneActions 强制清理 |
 | `test/action-log.test.ts` | 临时库与假截图验证脱敏、动作生命周期、历史隔离及记录 / 截图保留边界 |

@@ -10,7 +10,8 @@ import { syncDelegationCards } from "./agent-receipts.ts";
 import { turnSource } from "./agent-runtime/delegation-store.ts";
 import { bus } from "./bus.ts";
 import { db, now, uid } from "./db.ts";
-import { hostFileAccess } from "./host-control.ts";
+import { isHostTool } from "@pi-assistant/ext-computer";
+import { hostApprovalSignal, hostFileAccess, hostPaused } from "./host-control.ts";
 import { insertMessage, roomOfConversation, updateMessage } from "./messages.ts";
 import { notify } from "./push.ts";
 
@@ -82,7 +83,13 @@ function create(kind: "approval" | "question", agentId: string, taskId: string |
 export const requests = {
 	/** allowTask：卡片上多一个“本任务内都允许”（同一任务里同类动作不再逐个询问） */
 	approval(agentId: string, taskId: string | null, toolName: string, input: Record<string, unknown>, summary: string, risk: string, conversationId?: string | null, opts: { allowTask?: boolean; signal?: AbortSignal } = {}) {
-		return create("approval", agentId, taskId, toolName, { input, summary, risk, ...(opts.allowTask ? { allowTask: true } : {}) }, "需要你批准一个操作", conversationId, opts.signal);
+		let signal = opts.signal;
+		if (isHostTool(toolName)) {
+			const auth = hostApprovalSignal();
+			signal = signal ? AbortSignal.any([auth, signal]) : auth;
+			if (hostPaused()) signal = AbortSignal.abort();
+		}
+		return create("approval", agentId, taskId, toolName, { input, summary, risk, ...(opts.allowTask ? { allowTask: true } : {}) }, "需要你批准一个操作", conversationId, signal);
 	},
 	/** extra：卡片上多带的字段（比如群里项目的 projectId，界面按项目筛选用） */
 	question(agentId: string, taskId: string | null, question: string, options: string[], allowFreeText: boolean, conversationId?: string | null, extra: Record<string, unknown> = {}, signal?: AbortSignal) {
@@ -97,6 +104,8 @@ export const requests = {
 		const row = db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as RequestRow | undefined;
 		if (!row) return { ok: false, error: "not_found" };
 		if (row.status !== "pending") return { ok: false, error: "already_resolved" };
+		if (r.scope === "task" && (!r.approved || row.kind !== "approval" || JSON.parse(row.payload).allowTask !== true))
+			r = { ...r, scope: undefined };
 		const status = row.kind === "approval" ? (r.approved ? "approved" : "rejected") : "answered";
 		const answer = row.kind === "approval" ? (r.note ?? null) : (r.answer ?? "");
 		db.prepare("UPDATE requests SET status = ?, answer = ?, resolved_by = ?, resolved_at = ? WHERE id = ?").run(status, answer, by, now(), id);

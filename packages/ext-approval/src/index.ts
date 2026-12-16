@@ -58,16 +58,19 @@ const RISKY_BASH: [RegExp, string, "medium" | "high"][] = [
 const SECRET_PATHS = [/\.ssh\b/, /\.aws\b/, /\.gnupg\b/, /\.pi\/agent/, /auth\.json$/, /Cookies$/, /Login Data$/, /keychain/i];
 
 /**
- * 直接调 cua：运行 driver 的子命令（mcp / call / serve / daemon，含 ['cua-driver','mcp'] 这类脚本写法）、CuaDriver.app、cua 套接字（数据目录 host-control 下的 .sock）。
+ * 直接调 cua：运行 driver 的子命令（含 0.76 的裸工具名、mcp / call / serve / daemon，含 ['cua-driver','mcp'] 这类脚本写法）、CuaDriver.app、cua 套接字（数据目录 host-control 下的 .sock）。
  * 只提到 cua-driver 这个词（搜索、写笔记、开发相关代码）不算。执行命令的工具和写文件的工具都查，写脚本再运行也拦在写入这一步。
  */
-const CUA_DIRECT = /cua-?driver[^\n]{0,40}?\b(?:mcp|call|serve|daemon)\b|CuaDriver\.app\b|host-control[\\/][^\s"']*\.sock|\bcua-[\w.-]*\.sock/i;
+const CUA_DIRECT = /cua-?driver(?:\.exe)?\b[^\n]{0,160}?\b(?:mcp|call|serve|daemon|click|double_click|right_click|scroll|drag|move_cursor|press_key|hotkey|type_text|set_value|invoke_menu|launch_app|kill_app|run_steps|run_script|lock_input|browser_\w+|get_(?:desktop|window)_state|revoke|permissions)\b|CuaDriver\.app\b|host-control[\\/][^\s"']*\.sock|\bcua-[\w.-]*\.sock|\bpipe[\\/]+pia-cua-(?:open|bounded)-[\da-f]+\b|\bpia-cua-mcp\b/i;
 export const CUA_DIRECT_REASON = "操作电脑只能用电脑工具（mcp__hostpc__* / mcp__computer__*），不能用命令或脚本直接调 cua";
 export function usesCuaDirectly(toolName: string, input: Record<string, unknown>): boolean {
 	if (toolName.startsWith("mcp__")) return false;
 	if (toolName === "write") return CUA_DIRECT.test(String(input.content ?? ""));
 	if (toolName === "edit") return CUA_DIRECT.test(JSON.stringify([input.newText, input.new_string, input.newString, input.edits, input.content]));
-	return typeof input.command === "string" && CUA_DIRECT.test(input.command);
+	const cmd = Array.isArray(input.command) ? input.command.join(" ") : input.command;
+	if (typeof cmd !== "string") return false;
+	const argv = Array.isArray(input.args) ? [cmd, ...input.args].join(" ") : cmd;
+	return CUA_DIRECT.test(argv) || /(?:^|[;&|]\s*)\s*["']?(?:[^\n"' ]*[\\/])?cua-?driver(?:\.exe)?["']?\s*(?:$|[;&|])/i.test(argv);
 }
 
 function outside(workspace: string, p: string): boolean {

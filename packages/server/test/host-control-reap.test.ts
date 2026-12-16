@@ -112,10 +112,11 @@ test("reapStaleDaemons：SIGTERM 即退，不等待也不升级信号", async ()
 });
 
 test("reapStaleDaemons：默认 1500ms 窗口每 100ms 检查，再升 SIGKILL", async () => {
-	const f = fake({ isAlive: () => true });
+	let checks = 0;
+	const f = fake({ isAlive: () => ++checks <= 16 });
 	assert.deepEqual(await reapStaleDaemons(sockets, f.deps), { reaped: [701], failed: [] });
 	assert.deepEqual(f.calls, [[701, "SIGTERM"], [701, "SIGKILL"]]);
-	assert.deepEqual(f.sleeps, Array(15).fill(100));
+	assert.deepEqual(f.sleeps, Array(16).fill(100));
 });
 
 test("reapStaleDaemons：窗口中退出不升级；尾段等待不超过 graceMs", async () => {
@@ -123,9 +124,10 @@ test("reapStaleDaemons：窗口中退出不升级；尾段等待不超过 graceM
 	const exits = fake({ isAlive: () => ++checks < 3 });
 	assert.deepEqual(await reapStaleDaemons(sockets, exits.deps), { reaped: [701], failed: [] });
 	assert.deepEqual(exits.sleeps, [100, 100]); assert.deepEqual(exits.calls, [[701, "SIGTERM"]]);
-	const timeout = fake({ isAlive: () => true, graceMs: 250 });
+	let alive = 0;
+	const timeout = fake({ isAlive: () => ++alive <= 4, graceMs: 250 });
 	assert.deepEqual(await reapStaleDaemons(sockets, timeout.deps), { reaped: [701], failed: [] });
-	assert.deepEqual(timeout.sleeps, [100, 100, 50]);
+	assert.deepEqual(timeout.sleeps, [100, 100, 50, 100]);
 });
 
 test("reapStaleDaemons：TERM、存活查询、KILL 的 ESRCH 均归入 reaped", async () => {
@@ -146,13 +148,34 @@ test("reapStaleDaemons：EPERM/其他错误记 failed 并告警，仍继续其�
 	assert.equal(warnings.mock.callCount(), 3);
 });
 
-test("reapStaleDaemons：查询失败不阻断启动，空目标不调用查询", async (t) => {
+test("reapStaleDaemons：查询失败显式标记，空目标不调用查询", async (t) => {
 	const warnings = t.mock.method(console, "warn", () => {});
 	let calls = 0;
 	const f = fake({ listProcesses: () => { calls++; throw err("EACCES"); } });
-	assert.deepEqual(await reapStaleDaemons(sockets, f.deps), { reaped: [], failed: [] });
+	assert.deepEqual(await reapStaleDaemons(sockets, f.deps), { reaped: [], failed: [], scanFailed: true });
 	assert.equal(warnings.mock.callCount(), 1); assert.equal(calls, 1);
 	assert.deepEqual(await reapStaleDaemons([], f.deps), { reaped: [], failed: [] }); assert.equal(calls, 1);
+});
+
+test("回收：KILL 后仍存活不报成功；二次扫描发现 PID 换主不再升级", async (t) => {
+	t.mock.method(console, "warn", () => {});
+	for (const changed of [true, false]) {
+		let scans = 0;
+		const f = fake({ graceMs: 0, isAlive: () => true, listProcesses: () => [row(701, changed && scans++ ? line(paths.exe, argv(otherSocket)) : line())] });
+		assert.deepEqual(await reapStaleDaemons(sockets, f.deps), { reaped: [], failed: [701] });
+		assert.equal(f.calls.length, changed ? 1 : 2);
+	}
+});
+
+test("升级信号前复扫失败也显式标记，不盲发 SIGKILL", async (t) => {
+	t.mock.method(console, "warn", () => {});
+	let scans = 0;
+	const f = fake({ graceMs: 0, isAlive: () => true, listProcesses: () => {
+		if (scans++) throw err("EPERM");
+		return [row(701, line())];
+	} });
+	assert.deepEqual(await reapStaleDaemons(sockets, f.deps), { reaped: [], failed: [701], scanFailed: true });
+	assert.deepEqual(f.calls, [[701, "SIGTERM"]]);
 });
 
 test("reapStaleDaemons：DRY_RUN 跳过默认系统 IO，自定义依赖仍可测", async (t) => {
@@ -170,7 +193,7 @@ test("stopDaemon：未安装当前版本仍查询并回收旧进程，系统 IO 
 	const query = t.mock.method(childProcess, "execFile", ((...args: unknown[]) => {
 		const [file, flags, opts, callback] = args;
 		assert.equal(file, process.platform === "win32" ? "powershell.exe" : "ps");
-		assert.equal((opts as { timeout: number }).timeout, 5000);
+		assert.equal((opts as { timeout: number }).timeout, 1200);
 		assert.equal((opts as { maxBuffer: number }).maxBuffer, 4 * 1024 * 1024);
 		if (process.platform !== "win32") assert.deepEqual(flags, ["-axo", "pid=,args="]);
 		const stdout = process.platform === "win32" ? JSON.stringify(listing.map(({ pid, args: command }) => ({ ProcessId: pid, CommandLine: command }))) : listing.map(({ pid, args: command }) => `${pid} ${command}`).join("\n");
@@ -218,6 +241,9 @@ test("macOpenDaemonArgs：只透传 HOME 和全部四个固定安全开关", () 
 		assert.equal(args.includes(penv.UNRELATED), false);
 	}
 	assert.deepEqual(penv, snapshot);
-	assert.deepEqual(hc.macOpenDaemonArgs(appPath, {}, "open"), ["-n", "-g", "-a", appPath, "--args", ...hc.serveArgs("open")]);
+	const fixed = Object.entries(CUA_DRIVER_ENV).flatMap(([k, v]) => ["--env", k + "=" + v]);
+	assert.deepEqual(hc.macOpenDaemonArgs(appPath, {}, "open"), ["-n", "-g", "-a", appPath, ...fixed, "--args", ...hc.serveArgs("open")]);
+	assert.deepEqual(hc.macGrantArgs(appPath, { ...penv, CUA_DRIVER_DISABLE_RUN_SCRIPT: "0" }),
+		["-n", "-a", appPath, "--env", "HOME=" + penv.HOME, ...fixed, "--args", "permissions", "grant"]);
 	assert.deepEqual(hc.macOpenDaemonArgs(appPath, { HOME: "", ...Object.fromEntries(Object.keys(CUA_DRIVER_ENV).map((key) => [key, ""])) }, "open"), hc.macOpenDaemonArgs(appPath, {}, "open"));
 });

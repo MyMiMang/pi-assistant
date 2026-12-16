@@ -347,7 +347,8 @@ export function startHttp() {
 		if (proxyPeerUpgrade(req, socket, head)) return;
 		const url = new URL(req.url ?? "/", "http://x");
 		if (url.pathname === "/browser/ws") return upgradeBrowserViewer(req, socket, head, url);
-		if (url.pathname === "/desktop/ws") return void proxyDesktop(req, socket, head, url);
+		// 已释放的副屏票据不能落到主屏；查询失败只断开这条握手，不抛未处理的拒绝。
+		if (url.pathname === "/desktop/ws") return void proxyDesktop(req, socket, head, url).catch(() => socket.destroy());
 		if (url.pathname !== "/ws") return socket.destroy();
 		const headers = new Headers(Object.entries(req.headers).flatMap(([k, v]) => (v === undefined ? [] : [[k, Array.isArray(v) ? v.join(",") : v] as [string, string]])));
 		const local = isLocalRequest(req.socket.remoteAddress, headers);

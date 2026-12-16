@@ -125,9 +125,10 @@ export function mountHostControlRoutes(app: Hono<Env>) {
 	});
 	/** 一键暂停 / 继续：任何已配对的设备（包括手机）都能点 */
 	app.post("/api/host-control/pause", async (c) => {
-		const { paused } = await c.req.json<{ paused: boolean }>();
+		const body = await c.req.json<{ paused?: unknown }>().catch(() => null);
+		if (typeof body?.paused !== "boolean") return c.json({ error: "paused 必须是布尔值" }, 400);
 		hostManifest();
-		await setHostPaused(!!paused);
+		await setHostPaused(body.paused);
 		return c.json(hostStatus());
 	});
 	app.post("/api/host-control/permissions", localOnly, async (c) => {

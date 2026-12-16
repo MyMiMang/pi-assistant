@@ -4,7 +4,7 @@ import { autoUpgradeDesktopOnStartup } from "./desktop/image-download.ts";
 import { bus } from "./bus.ts";
 import { closeAllBrowsers } from "./browser.ts";
 import { startChannels, stopChannels } from "./channels/index.ts";
-import { hostSettings, retryableDaemonFailure, setHostEnv, startDaemon, stopDaemon } from "./host-control.ts";
+import { hostAuthEpoch, hostSettings, retryableDaemonFailure, setHostEnv, startDaemon, stopDaemon } from "./host-control.ts";
 import { config } from "./config.ts";
 import { getSetting } from "./db.ts";
 import { startHttp } from "./http.ts";
@@ -64,13 +64,17 @@ void startChannels();
 setHostEnv({ workspaceOf, agentIds: () => listAgents().map((a) => a.id) });
 // 完全权限：降权 / 暂停后中止正在跑的主机命令（每次工具调用仍由 hostFileAccess 动态判定）
 initHostAccessWatch();
-// 更新后重启时 Cua 偶尔来不及在 10 秒内就绪（下载 / 解压 / 上一个实例退出中），原来一次失败就再也不试，
+// 更新后重启时 Cua 偶尔来不及在 15 秒内就绪（下载 / 解压 / 上一个实例退出中），原来一次失败就再也不试，
 // 用户回来只看到“电脑操作不可用”、以为授权被重置。这里改成有限重试，但每次失败都单独判定原因：
 // 只有“还没就绪 / 下载中断”才重试；权限计划已变化或认不出的错误立即停下等用户（不改任何权限语义）。
 if (hostSettings().enabled)
 	void (async () => {
 		for (const [i, wait] of [0, 3_000, 10_000, 30_000].entries()) {
-			if (wait) await new Promise((r) => setTimeout(r, wait));
+			if (wait) {
+				const epoch = hostAuthEpoch();
+				await new Promise((r) => setTimeout(r, wait));
+				if (hostAuthEpoch() !== epoch) return; // 停机、暂停或用户手动重启后，旧重试不再接管
+			}
 			try {
 				await startDaemon();
 				if (i) console.log(`[host-control] Cua Driver 第 ${i + 1} 次启动成功`);
