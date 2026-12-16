@@ -77,7 +77,7 @@ async function listSystemProcesses(): Promise<ProcessRow[]> {
 	const query = `Get-CimInstance Win32_Process -Filter "Name='${DAEMON_BINARY_NAME}' OR Name='${DAEMON_BINARY_NAME}.exe'" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`;
 	const args = windows ? ["-NoProfile", "-NonInteractive", "-Command", query] : ["-axo", "pid=,args="];
 	const stdout = await new Promise<string>((resolve, reject) => {
-		childProcess.execFile(windows ? "powershell.exe" : "ps", args, { timeout: 5000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8", windowsHide: true }, (error, out) => error ? reject(error) : resolve(out));
+		childProcess.execFile(windows ? "powershell.exe" : "ps", args, { timeout: 1200, maxBuffer: 4 * 1024 * 1024, encoding: "utf8", windowsHide: true }, (error, out) => error ? reject(error) : resolve(out));
 	});
 	if (!windows) return parsePsOutput(stdout);
 	const parsed = stdout.trim() ? JSON.parse(stdout) : [];
@@ -85,8 +85,8 @@ async function listSystemProcesses(): Promise<ProcessRow[]> {
 		r && Number.isSafeInteger(r.ProcessId) && typeof r.CommandLine === "string" ? [{ pid: r.ProcessId, args: r.CommandLine }] : []);
 }
 
-export async function reapStaleDaemons(targetSockets: string[], deps?: ReapDeps): Promise<{ reaped: number[]; failed: number[] }> {
-	const result: { reaped: number[]; failed: number[] } = { reaped: [], failed: [] };
+export async function reapStaleDaemons(targetSockets: string[], deps?: ReapDeps, graceMs = 1500): Promise<{ reaped: number[]; failed: number[]; scanFailed?: boolean }> {
+	const result: { reaped: number[]; failed: number[]; scanFailed?: boolean } = { reaped: [], failed: [] };
 	if ((!deps && process.env.PIA_HOST_CONTROL_DRY_RUN === "1") || !targetSockets.length) return result;
 	const d: ReapDeps = deps ?? {
 		listProcesses: listSystemProcesses,
@@ -99,24 +99,43 @@ export async function reapStaleDaemons(targetSockets: string[], deps?: ReapDeps)
 	};
 	let pids: number[];
 	try { pids = findStaleDaemonPids(await d.listProcesses(), targetSockets, d); }
-	catch (error) { console.warn("[host-control] 无法查询旧守护进程：", errorCode(error)); return result; }
-	for (const pid of pids) {
+	catch (error) { console.warn("[host-control] 无法查询旧守护进程：", errorCode(error)); return { ...result, scanFailed: true }; }
+	// 两个端点共用一个退出窗口。升级信号前再确认 PID 仍对应本目录，不动其他服务。
+	let rescan: Promise<number[]> | undefined;
+	await Promise.all(pids.map(async (pid) => {
 		try {
 			await d.signal(pid, "SIGTERM");
 			let alive = await d.isAlive(pid);
-			const grace = Math.max(0, d.graceMs ?? 1500);
+			const grace = Math.max(0, d.graceMs ?? graceMs);
 			for (let waited = 0; alive && waited < grace;) {
 				const ms = Math.min(100, grace - waited);
 				await d.sleep(ms);
 				waited += ms;
 				alive = await d.isAlive(pid);
 			}
-			if (alive) await d.signal(pid, "SIGKILL");
+			if (alive) {
+				rescan ??= Promise.resolve().then(() => d.listProcesses())
+					.then((rows) => findStaleDaemonPids(rows, targetSockets, d))
+					.catch((error) => { result.scanFailed = true; throw error; });
+				if (!(await rescan).includes(pid)) {
+					if (await d.isAlive(pid)) { result.failed.push(pid); return; }
+				} else {
+					await d.signal(pid, "SIGKILL");
+					await d.sleep(100);
+					if (await d.isAlive(pid)) {
+						result.failed.push(pid);
+						console.warn("[host-control] 旧守护进程仍未退出：", pid);
+						return;
+					}
+				}
+			}
 			result.reaped.push(pid);
 		} catch (error) {
 			if (errorCode(error) === "ESRCH") result.reaped.push(pid);
 			else { result.failed.push(pid); console.warn(`[host-control] 无法回收旧守护进程 ${pid}：`, errorCode(error)); }
 		}
-	}
+	}));
+	result.reaped.sort((a, b) => a - b);
+	result.failed.sort((a, b) => a - b);
 	return result;
 }

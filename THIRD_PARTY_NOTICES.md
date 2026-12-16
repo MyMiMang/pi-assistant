@@ -134,7 +134,7 @@ App 随官方 Node 发布包保留其自带 npm 完整目录（Artistic-2.0，�
 | 组件 | 版本 | 许可证 | 用途 |
 |---|---|---|---|
 | [cloudflared](https://github.com/cloudflare/cloudflared) | 2026.10.0 | Apache-2.0 | 远程访问隧道 |
-| [Cua Driver](https://github.com/trycua/cua) | 0.70.7 | MIT | 截图与键鼠操作（本机固定 0.70.7；助理电脑镜像 `0.1.4` 内当前为 0.35.4，待镜像重建对齐） |
+| [Cua Driver](https://github.com/trycua/cua) | 0.76.3 | MIT | 截图与键鼠操作（本机固定 0.76.3；已发布的助理电脑镜像 `0.1.5` 仍为 0.70.7，待 GHCR 镜像重建后升级至 0.76.3）；[上游第三方声明](https://github.com/trycua/cua/blob/cua-driver-rs-v0.76.3/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md) |
 | [Lima](https://github.com/lima-vm/lima) | 2.2.1 | Apache-2.0 | macOS 助理电脑虚拟机 |
 | [nerdctl-full](https://github.com/containerd/nerdctl)（containerd、nerdctl、runc、CNI、BuildKit） | 2.4.1 | Apache-2.0 | 虚拟机内容器引擎 |
 | [Debian 12 genericcloud](https://cloud.debian.org/images/cloud/) | 20260923-2610 | DFSG 自由软件（各包许可证不同） | Lima 虚拟机系统盘 |

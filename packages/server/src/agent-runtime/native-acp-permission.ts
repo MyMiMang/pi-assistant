@@ -1,9 +1,9 @@
 /** 原生 ACP 的权限请求复用 Pi 审批入口；只返回工具提供的一次性选项。 */
-import { credentialAccessDenied } from "@pi-assistant/ext-approval";
+import { credentialAccessDenied, usesCuaDirectly } from "@pi-assistant/ext-approval";
 import { isAbsolute, resolve } from "node:path";
 import { bus } from "../bus.ts";
 import { db } from "../db.ts";
-import { hostFileAccess, hostPaused } from "../host-control.ts";
+import { hostAuthEpoch, hostFileAccess, hostPaused } from "../host-control.ts";
 import { requests } from "../requests.ts";
 import type { NativeSessionContext } from "../pi-adapter/cli-models/session-context.ts";
 
@@ -55,13 +55,16 @@ export function createNativePermissionContext(input: {
 				const option = (kind: string) => options.find((entry) => entry.kind === kind && typeof entry.optionId === "string")?.optionId as string | undefined;
 				const reject = option("reject_once");
 				const allow = option("allow_once");
-				if (hostPaused() || credentialAccessDenied({ paths, command }) || !allow || !reject) return reject;
+				const epoch = hostAuthEpoch();
+				const raw = object(call.rawInput);
+				if (hostPaused() || credentialAccessDenied({ paths, command }) || !allow || !reject ||
+					usesCuaDirectly("bash", raw) || usesCuaDirectly("edit", raw)) return reject;
 				if (hostFileAccess(input.agentId)) return allow;
 				const controller = new AbortController();
 				pending.add(controller);
 				try {
 					const answer = await requests.approval(input.agentId, input.taskId, "native_acp", { paths, ...(command ? { command } : {}) }, String(call.title ?? "工具操作").slice(0, 400), "medium", input.conversationId, { signal: controller.signal });
-					return answer.approved && !hostPaused() && !controller.signal.aborted ? allow : reject;
+					return answer.approved && epoch === hostAuthEpoch() && !hostPaused() && !controller.signal.aborted ? allow : reject;
 				} finally {
 					pending.delete(controller);
 				}

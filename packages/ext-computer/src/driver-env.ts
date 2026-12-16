@@ -1,4 +1,4 @@
-/** Cua 0.38 / 0.70 共用的固定安全开关；守护进程、MCP 启动器与扩展注册保持一致。 */
+/** Cua 0.70 / 0.76 共用的固定安全开关；守护进程、MCP 启动器与扩展注册保持一致。 */
 export const CUA_DRIVER_ENV = {
 	CUA_DRIVER_RS_TELEMETRY_ENABLED: "0",
 	CUA_TELEMETRY_ENABLED: "0",

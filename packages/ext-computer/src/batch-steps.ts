@@ -10,6 +10,11 @@ export const HIDDEN_TOOLS = [
 	"run_script", "run_actions",
 	// 历史元数据已有自己的 computer_action_history，不再开第二份。
 	"history_status", "history_query",
+	// 0.76.3：不开放锁屏输入、跨会话读取、低级拆分事件及驱动/显示控制。
+	"lock_input", "unlock_input", "locked_input", "set_locked_input", "set_input_lock", "lock_screen",
+	"get_session", "list_sessions", "revoke_session", "set_permission_mode", "set_display", "create_display", "remove_display",
+	"update", "self_update", "probe", "debug_window_info", "type_text_chars",
+	"mouse_button_down", "mouse_button_up", "mouse_drag", "parallel_mouse_drag",
 ];
 /** 助理电脑的网页走 Playwright；本机只看 / 限定档位也不提供 Cua 的 CDP 浏览器工具。 */
 export const CUA_BROWSER_TOOLS = [
@@ -23,12 +28,22 @@ export const INPUT_TOOLS = [
 	"clipboard_write", "set_window_frame", "start_recording", "stop_recording", "set_agent_cursor_enabled",
 	"set_agent_cursor_motion", "set_agent_cursor_theme", "set_agent_cursor_badge", "run_steps",
 ];
-export const READ_ONLY = /^(get_|list_|zoom$|check_permissions$|health_report$|verify_state$|screenshot$)/;
+// 未审阅的新增工具不能因为有 get_ / list_ 前缀而被当成只读。
+export const READ_ONLY = /^(get_(screen_size|desktop_state|cursor_position|accessibility_tree|window_state|config|guide|agent_cursor_state|recording_state|browser_state)|list_(apps|windows)|zoom|check_permissions|health_report|verify_state|screenshot)$/;
 /** 批量里只有检查、没有动作的步骤（只读）。 */
 export const STEP_CHECK = "__check__";
 /** 不能证明安全的批量步骤，由调用方整批拦下。 */
 export const STEP_UNKNOWN = "__unknown__";
 export const isObserveTool = (t: string) => READ_ONLY.test(t) || t === "start_session" || t === "end_session" || t === STEP_CHECK;
+
+/** 0.76.3 的锁屏输入还可以是动作参数；批量外层、内层和 target 都要查。 */
+export function forbiddenOption(value: unknown, depth = 0): boolean {
+	if (!value || typeof value !== "object") return false;
+	if (depth > 20) return true;
+	return Object.entries(value).some(([k, v]) =>
+		(/^(locked_input|lock_input|lockedInput|lockInput)$/.test(k) && v !== false) ||
+		((k === "delivery_mode" || k === "input_route") && v === "locked_input") || forbiddenOption(v, depth + 1));
+}
 
 const STEP_KEY_NAMES = /^(return|enter|tab|escape|esc|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown|f([1-9]|1[0-2]))$/i;
 const TOOL_ALIASES = new Map([
@@ -45,9 +60,10 @@ const CHECK_KEYS = new Set(["role", "name", "text", "gone", "value", "value_cont
  * 未知或冲突步骤标为 STEP_UNKNOWN；嵌套批量递归展开，不在这里执行动作。
  */
 export function expandComputerSteps(tool: string, input: Record<string, unknown>): { tool: string; input: Record<string, unknown> }[] {
-	if (tool !== "run_steps" && tool !== "run_actions") return [{ tool, input }];
+	if (tool !== "run_steps") return [{ tool, input }];
 	const out: { tool: string; input: Record<string, unknown> }[] = [];
 	const steps = Array.isArray(input.steps) ? input.steps : [];
+	if (!steps.length || steps.length > 64) return [{ tool: STEP_UNKNOWN, input }];
 	for (const raw of steps) {
 		const s = asObj(raw) ?? {};
 		let name = typeof s.tool === "string" ? s.tool : "";

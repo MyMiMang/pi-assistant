@@ -13,8 +13,8 @@ import { approvalExtension } from "@pi-assistant/ext-approval";
 import { visionExtension } from "../vision-ext.ts";
 import { computerExtension, computerLauncherExtension, isHostTool, trustedComputerTool, type ComputerHost } from "@pi-assistant/ext-computer";
 import { actionHistoryText, recordAction } from "../action-log.ts";
-import { guardContext } from "../guard.ts";
-import { describeHostAction, cuaInstalled, macPermissionState, tierOf, hostApprovals, sandboxComputerSettings, hostAllowedFor, hostNeedsApps, HOST_NEEDS_APPS_PROMPT, hostFileAccess, hostMcpCommand, hostPaused, hostStatus } from "../host-control.ts";
+import { browserPathsDenied, guardContext } from "../guard.ts";
+import { hostAuthEpoch, authorizedHostConnection, daemonKindOf, describeHostAction, cuaInstalled, macPermissionState, tierOf, hostApprovals, sandboxComputerSettings, hostAllowedFor, hostNeedsApps, HOST_NEEDS_APPS_PROMPT, hostFileAccess, hostMcpCommand, hostPaused, hostStatus } from "../host-control.ts";
 import { fastExecutorFor } from "../fast-executor.ts";
 import { browserExtension, isBrowserTool } from "@pi-assistant/ext-browser";
 import { emailExtension, isEmailTool, wechatExtension } from "@pi-assistant/ext-connectors";
@@ -400,6 +400,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	const sandboxComputer = (): ComputerHost => ({
 		target: "sandbox",
 		mcp: cuaMcpCommand(agentId),
+		authEpoch: () => desktopPause.computerEpoch(agentId),
 		isPaused: () => desktopPause.isPaused(agentId),
 		screenshot: () => screenshotDesktop(agentId),
 		approvals: () => sandboxComputerSettings().approvals,
@@ -425,13 +426,17 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 	// 这里只看“授权在不在”，不看守护进程此刻是不是 running：更新后服务刚重启、Cua 还在 starting（或刚失败重试中）时，
 	// 如果按瞬时状态决定挂不挂，这个会话就整组没有电脑工具，用户会以为“授权被重置了，得去设置重新开一次”。
 	// 未就绪时由下面的 before 明确告诉他原因（结构化原因，不靠沉默）。
+	const hostKind = daemonKindOf(tierOf(agentId));
 	if (hostAllowedFor(agentId) && cuaInstalled())
 		exts.push({
 			name: "pia-hostpc",
 			factory: computerExtension({
 				target: "host",
 				mcp: hostMcpCommand(agentId),
-				isPaused: () => hostPaused(),
+				isPaused: hostPaused,
+				authEpoch: hostAuthEpoch,
+				isAuthorized: () => authorizedHostConnection(agentId, hostKind),
+				fileDenied: (paths) => browserPathsDenied(paths, workspace, hostFileAccess(agentId)),
 				describe: describeHostAction,
 				workspace,
 				browserTools: tierOf(agentId) !== "bounded",
@@ -445,7 +450,7 @@ export async function extensionsFor(agentId: string, conversationId: string | nu
 				before: async () => {
 					const st = hostStatus();
 					const s = st.daemon.state;
-					if (s === "running" || s === "starting" || s === "paused") return null;
+					if (s === "running") return null;
 					const detail = st.daemon.detail;
 					// 按真实原因分岔：权限计划真的变了 / 缺系统授权 / 只是没就绪，不说成“权限被重置”，也不把真原因藏在“稍后重试”里
 					const planChanged = /权限设置已变化/.test(detail);

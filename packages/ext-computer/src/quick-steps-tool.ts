@@ -8,7 +8,7 @@
  */
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { observe as observePage, sleep, textOf, type ExecContext } from "./quick-io.ts";
+import { failedOutcome, observe as observePage, partialFailure, sleep, textOf, type ExecContext } from "./quick-io.ts";
 import { buildCall, buildClassifierContext, decide, describeStep, emptyObservation, exactMatch, filterByKind, MAX_STEPS, parseWindowId, rankCandidates, summarize, verifyStep, type Candidate, type Observation, type QuickStep, type QuickTarget, type StepResult, type StopInfo } from "./quick-steps.ts";
 import { registerQuickOpen } from "./quick-open.ts";
 import { runGoal, type GoalContext } from "./quick-goal-run.ts";
@@ -172,7 +172,7 @@ export async function runQuickAction(ctx: QuickActionContext, o: QuickStepsOptio
 		const started = Date.now();
 		for (;;) {
 			if (!obs) {
-				const r = await observe(shotTried ? false : imageOk);
+				const r = await observe(imageOk);
 				if (typeof r === "string") return { ok: false, reason: `读取页面失败：${r}`, obs: emptyObservation() };
 				obs = r;
 			}
@@ -220,7 +220,7 @@ export async function runQuickAction(ctx: QuickActionContext, o: QuickStepsOptio
 			}
 			const out = await ctx.executeTool(call.tool, call.args, { signal });
 			// 被审批拒绝 / 受保护动作没批准 / 暂停：原样告诉大模型，不许换方式重试
-			if (out.isError) return { ok: false, reason: `${textOf(out).slice(0, 300) || "执行失败"}（不要换方式重试被拒绝的动作）`, obs };
+			if (failedOutcome(out)) return { ok: false, reason: `${textOf(out).slice(0, 300) || "执行失败"}（不要换方式重试被拒绝的动作）`, obs };
 			const first = await observe(false);
 			if (typeof first === "string") return { ok: false, reason: `读取页面失败：${first}`, obs };
 			let after = first;
@@ -247,7 +247,14 @@ export async function runQuickAction(ctx: QuickActionContext, o: QuickStepsOptio
 			stopped = { index: i, reason: "已中断", obs: obs ?? emptyObservation() };
 			break;
 		}
-		const r = await runStep(i, step, obs);
+		let r: StepOutcome;
+		try {
+			r = await runStep(i, step, obs);
+		} catch (error) {
+			obs = emptyObservation(); // 异常前的候选不能冒充最新页面
+				stopped = { index: i, reason: partialFailure(results.length, error), obs };
+			break;
+		}
 		obs = r.obs;
 		if (!r.ok) {
 			stopped = { index: i, reason: r.reason, obs: r.obs };
@@ -284,9 +291,9 @@ export function registerQuickSteps(pi: ExtensionAPI, o: QuickStepsOptions): void
 				o.target === "host" && o.browser
 					? Type.Union([
 							Type.Object({ kind: Type.Literal("browser"), tab_id: Type.String({ description: "get_browser_state 返回的 tab_id" }), target_id: Type.Optional(Type.String()), session: Type.Optional(Type.String()) }),
-							Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Union([Type.Number(), Type.String()]) }),
+							Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Union([Type.Number(), Type.String()]), session: Type.Optional(Type.String()) }),
 						])
-					: Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Union([Type.Number(), Type.String()]) }),
+					: Type.Object({ kind: Type.Literal("window"), pid: Type.Number(), window_id: Type.Union([Type.Number(), Type.String()]), session: Type.Optional(Type.String()) }),
 			),
 			...QUICK_ACTION_PARAMS,
 			stop_if: Type.Optional(Type.String({ description: "遇到什么情况就停下（写在返回说明里提醒自己）" })),

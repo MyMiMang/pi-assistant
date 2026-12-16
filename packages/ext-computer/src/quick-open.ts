@@ -8,7 +8,7 @@
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { unwrapStructured } from "./structured.ts";
-import { observe as observePage, pageSummary, sleep, textOf, type ExecContext, type Outcome } from "./quick-io.ts";
+import { failedOutcome, observe as observePage, pageSummary, sleep, textOf, type ExecContext, type Outcome } from "./quick-io.ts";
 import { asObj, parseWindowId, type QuickTarget } from "./quick-steps.ts";
 import { QUICK_ACTION_PARAMS, runQuickAction, type QuickActionContext, type QuickActionParams, type QuickStepsConfig } from "./quick-steps-tool.ts";
 
@@ -80,14 +80,14 @@ export function registerQuickOpen(pi: ExtensionAPI, o: QuickOpenOptions & { conf
 			const session = p.session?.trim() || `quick-${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
 			const exec = async (tool: string, args: Record<string, unknown>): Promise<Outcome> => {
 				const out = await (ctx as unknown as ExecContext).executeTool(`${o.prefix}${tool}`, args, { signal });
-				if (out.isError) throw new Error(`${tool} 失败：${textOf(out).slice(0, 300) || "没有返回内容"}`);
+				if (failedOutcome(out)) throw new Error(`${tool} 失败：${textOf(out).slice(0, 300) || "没有返回内容"}`);
 				return out;
 			};
 			const structured = (out: Outcome) => unwrapStructured(out.result.structuredContent);
 			/** list_windows 最多试 10 次、每次间隔 300 毫秒，返回按优先级排好的窗口列表 */
 			const waitWindows = async (pid: number) => {
 				for (let i = 0; i < 10; i++) {
-					const list = windowsInOrder(structured(await exec("list_windows", { pid, session }))).filter((w) => parseWindowId(w.window_id) !== undefined);
+					const list = windowsInOrder(structured(await exec("list_windows", { pid, session }))).filter((w) => (w.pid == null || w.pid === pid) && parseWindowId(w.window_id) !== undefined);
 					if (list.length) return list;
 					if (i < 9) await sleep(300);
 				}
@@ -154,7 +154,7 @@ export function registerQuickOpen(pi: ExtensionAPI, o: QuickOpenOptions & { conf
 				if (pid === undefined) throw new Error(`打开「${app}」后没找到它的窗口`);
 				const win = (await waitWindows(pid))[0];
 				if (!win) throw new Error(`打开「${app}」后一直没等到窗口`);
-				target = { kind: "window", pid, window_id: parseWindowId(win.window_id)! };
+				target = { kind: "window", pid, window_id: parseWindowId(win.window_id)!, ...(p.session?.trim() ? { session } : {}) };
 				label = app!;
 			}
 			// 刚打开 / 刚导航时页面可能还没渲染出元素：读到空就等一下再读（最多 3 次），不让大模型为此再多一轮

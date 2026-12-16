@@ -15,17 +15,19 @@
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { CUA_DRIVER_ENV } from "@pi-assistant/ext-computer";
 import { bus } from "./bus.ts";
 import { config } from "./config.ts";
+import { DaemonQueue, HostDaemonError, cachedPermissions, hostPermissionsCache, instancePermissions, unknownPermissions, verifyDriverVersion, waitForDaemon, type DaemonState } from "./host-control-daemon.ts";
+export { HostDaemonError, daemonFailReason, retryableDaemonFailure, hostPermissionsCache, lastMacPermissionProbeAt, macPermissionState, type DaemonState, type DaemonFailReason, type MacPermissionState } from "./host-control-daemon.ts";
 import { DAEMON_SUBCOMMAND, reapStaleDaemons } from "./host-control-reap.ts";
 import { getSetting, setSetting } from "./db.ts";
-import { readZip } from "./memory/hindsight/zip.ts";
-import { fetchWithProgress, registerDownload, trackDownload } from "./downloads.ts";
-import { nativeLaunchCommand, nativeLaunchEnvForChild, nativeLaunchEnvProblems, osAccountHome, type NativeLaunchCommand } from "./native-launch-env.ts";
+import { cuaInstalled, cuaManifest, cuaPaths, driverEnv, ensureCua, queryDriver } from "./host-control-install.ts";
+export { cuaAssetKey, cuaPaths, cuaInstalled, driverEnv, ensureCua } from "./host-control-install.ts";
+import { nativeLaunchCommand, osAccountHome, type NativeLaunchCommand } from "./native-launch-env.ts";
 
 const run = promisify(execFile);
 
@@ -37,6 +39,7 @@ export interface HostApp {
 }
 export interface HostControlSettings {
 	enabled: boolean;
+	paused?: boolean;
 	/** 哪些助理可以操作这台电脑 */
 	agents: "all" | string[];
 	apps: HostApp[];
@@ -132,89 +135,8 @@ export function buildManifest(s: Pick<HostControlSettings, "apps" | "workspaceFi
 }
 export const manifestHash = (yaml: string) => createHash("sha256").update(yaml).digest("hex").slice(0, 16);
 
-// ---------------------------------------------------------------- Cua 二进制
-type Asset = { file: string; sha256: string };
-function cuaManifest(): { version: string; repo: string; tagPrefix: string; assets: Record<string, Asset> } {
-	const j = JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "..", "third-party.json"), "utf8")) as { components: { name: string }[] };
-	return j.components.find((x) => x.name === "cua-driver") as never;
-}
-export function cuaAssetKey(platform = process.platform, arch = process.arch) {
-	if (platform === "darwin") return "darwin";
-	if (platform === "win32") return arch === "arm64" ? "win-arm64" : "win-x64";
-	return arch === "arm64" ? "linux-arm64" : "linux-x64";
-}
-const cuaDir = () => join(config.dataDir, "bin", `cua-driver-${cuaManifest().version}`);
-/** 可执行文件（macOS 用 .app 里的那个，权限归属于 CuaDriver.app） */
-export function cuaPaths() {
-	const dir = cuaDir();
-	if (isMac()) {
-		const sub = existsSync(dir) ? readdirSync(dir).find((d) => d.startsWith("cua-driver-rs-")) : undefined;
-		const app = sub ? join(dir, sub, "CuaDriver.app") : join(dir, "CuaDriver.app");
-		return { dir, app, exe: join(app, "Contents", "MacOS", "cua-driver") };
-	}
-	return { dir, app: null, exe: join(dir, process.platform === "win32" ? "cua-driver.exe" : "cua-driver") };
-}
-export const cuaInstalled = () => existsSync(cuaPaths().exe);
-
-let installing: Promise<string> | null = null;
-registerDownload({ id: "cua-driver", name: "Cua Driver（操作这台电脑）", group: "操作这台电脑", size: 30e6, installed: () => cuaInstalled(), start: () => ensureCua() });
-export function ensureCua(onProgress?: (m: string) => void): Promise<string> {
-	if (cuaInstalled()) return Promise.resolve(cuaPaths().exe);
-	installing ??= trackDownload("cua-driver", async (prog) => {
-		const m = cuaManifest();
-		const a = m.assets[cuaAssetKey()];
-		if (!a) throw new Error(`Cua Driver 不支持这个平台：${cuaAssetKey()}`);
-		const file = a.file.replaceAll("{v}", m.version);
-		onProgress?.(`正在下载 Cua Driver ${m.version}…`);
-		const buf = await fetchWithProgress(`https://github.com/${m.repo}/releases/download/${m.tagPrefix}${m.version}/${file}`, prog, { timeoutMs: 10 * 60_000 }).catch((e) => Promise.reject(new Error(`下载 Cua Driver 失败：${e instanceof Error ? e.message : e}`)));
-		if (createHash("sha256").update(buf).digest("hex") !== a.sha256) throw new Error("Cua Driver 校验失败（SHA256 与 third-party.json 不一致），已丢弃");
-		const dir = cuaDir();
-		rmSync(dir, { recursive: true, force: true });
-		mkdirSync(dir, { recursive: true });
-		if (file.endsWith(".zip")) {
-			for (const e of readZip(buf)) if (!e.name.endsWith("/")) writeFileSync(join(dir, e.name.split("/").pop()!), e.data());
-		} else {
-			const tgz = join(dir, file);
-			writeFileSync(tgz, buf);
-			await run("tar", ["xzf", tgz, "-C", dir]);
-			rmSync(tgz, { force: true });
-		}
-		const { exe } = cuaPaths();
-		if (!existsSync(exe)) throw new Error("Cua Driver 解压后找不到可执行文件");
-		if (process.platform !== "win32") chmodSync(exe, 0o755);
-		onProgress?.(`Cua Driver ${m.version} 已就绪`);
-		return exe;
-	}).finally(() => (installing = null));
-	return installing;
-}
-
 // ---------------------------------------------------------------- 守护进程（bounded）
 const hcDir = () => join(config.dataDir, "host-control");
-
-/**
- * 原生驱动 / 浏览器用的环境：服务自己的合成 HOME（隔离启动时）**不传给原生进程**。
- * 规则与理由见 `native-launch-env.ts`；这里只管“生产上取 OS 账户家目录 + 数据目录算合成根 + 只记一次日志”。
- */
-let nativeEnvNotice: string | null = null;
-export function driverEnv(why?: string): NodeJS.ProcessEnv {
-	const r = nativeLaunchEnvForChild(CUA_DRIVER_ENV, { syntheticRoots: [config.dataDir] });
-	if (nativeEnvNotice === null) {
-		const problems = nativeLaunchEnvProblems(r.env, { realHome: r.realHome, syntheticRoots: [config.dataDir] });
-		// 只记录、不拒绝启动：隔离问题不该变成“电脑操作打不开”。
-		// 取不到 OS 账户家目录时必须说实话：HOME 没被改写，原生进程仍会看到服务自己的 HOME。
-		const unknown = r.homeSource === "unknown" ? "取不到 OS 账户家目录（os.userInfo 失败）：HOME 未改写，原生驱动仍会拿到服务自己的 HOME，隔离环境下的家目录问题**未解决**" : "";
-		nativeEnvNotice = [
-			r.diverged ? "服务的 HOME 不是登录用户家目录，原生驱动改用 OS 账户家目录" : "",
-			r.stripped.length ? `已剥离 ${r.stripped.join(" / ")}` : "",
-			problems.length ? `自检问题：${problems.join("；")}` : "",
-			unknown,
-		]
-			.filter(Boolean)
-			.join("，");
-		if (nativeEnvNotice) console.warn(`[host] ${nativeEnvNotice}${why ? `（${why}）` : ""}`);
-	}
-	return r.env;
-}
 
 /** 用户自己的家目录（列应用用）：取 OS 账户信息，不拿服务的合成 HOME 当用户目录。 */
 const userHomeDir = () => osAccountHome() ?? process.env.HOME;
@@ -223,38 +145,18 @@ export const socketPath = (kind: DaemonKind = "bounded") =>
 	process.platform === "win32" ? `\\\\.\\pipe\\pia-cua-${kind}-${createHash("sha1").update(config.dataDir).digest("hex").slice(0, 8)}` : join(hcDir(), `cua-${kind}.sock`);
 const manifestPath = () => join(hcDir(), "manifest.yaml");
 
-export type DaemonState = "off" | "starting" | "running" | "paused" | "error";
-/**
- * 启动失败的原因分类：只有“还没起来 / 下载中断”这两类值得重试；
- * 权限计划已变化、校验失败、以及任何没认出来的错误都必须立即停，等用户或人来看（不能靠“消息里出现某个词”猜）。
- */
-export type DaemonFailReason = "permissions_changed" | "not_ready" | "download" | "other";
-export class HostDaemonError extends Error {
-	constructor(
-		message: string,
-		readonly reason: Exclude<DaemonFailReason, "other">,
-	) {
-		super(message);
-		this.name = "HostDaemonError";
-	}
-}
-export function daemonFailReason(e: unknown): DaemonFailReason {
-	if (e instanceof HostDaemonError) return e.reason;
-	const msg = e instanceof Error ? e.message : String(e);
-	// 兼容未带类型的历史抛出点：只认确切文案，不做“含权限 / 含失败”这类模糊匹配
-	if (msg.startsWith("权限设置已变化")) return "permissions_changed";
-	if (/没有在 10 秒内就绪$/.test(msg)) return "not_ready";
-	if (msg.startsWith("下载 Cua Driver 失败")) return "download";
-	return "other";
-}
-/** 是否值得（再一次性地）重试启动：每次失败都要重新判，不能沿用上一次的结论 */
-export function retryableDaemonFailure(e: unknown) {
-	const r = daemonFailReason(e);
-	return r === "not_ready" || r === "download";
-}
 const daemons = new Map<DaemonKind, ChildProcess>();
 let state: { state: DaemonState; detail: string } = { state: "off", detail: "未开启" };
-let paused = false;
+let epoch = 0, approvals = new AbortController();
+export const hostAuthEpoch = () => epoch;
+export const hostApprovalSignal = () => approvals.signal;
+function invalidateApprovals() {
+	epoch++;
+	const old = approvals;
+	approvals = new AbortController();
+	old.abort();
+}
+const instances = new Map<DaemonKind, number>();
 const setState = (s: DaemonState, detail: string) => {
 	state = { state: s, detail };
 	bus.emit({ type: "host.changed", status: hostStatus() });
@@ -263,9 +165,16 @@ const setState = (s: DaemonState, detail: string) => {
 export function hostStatus() {
 	const s = hostSettings();
 	// macPermissions 是最近一次只读探测的结果（没有探测过就是 null），绝不在这里触发系统授权弹窗
-	return { enabled: s.enabled, tiers: Object.fromEntries(allowedAgents(s).map((a) => [a, tierOf(a, s)])), paused, daemon: state, platform: process.platform, installed: cuaInstalled(), version: cuaManifest().version, macPermissions: hostPermissionsCache() };
+	return { enabled: s.enabled, tiers: Object.fromEntries(allowedAgents(s).map((a) => [a, tierOf(a, s)])), paused: !!s.paused, daemon: state, platform: process.platform, installed: cuaInstalled(), version: cuaManifest().version, macPermissions: hostPermissionsCache() };
 }
-export const hostPaused = () => paused;
+export const hostPaused = () => !!hostSettings().paused;
+/** 已注册的 MCP 绑定具体端点。跨限定/开放切换必须重建连接，不能借用旧端点。 */
+export function authorizedHostConnection(agentId: string, kind: DaemonKind) {
+	const s = hostSettings();
+	return !s.paused && hostAllowedFor(agentId) && allowedAgents(s).includes(agentId) && s.approvedHash === manifestHash(hostPlan(s)) &&
+		daemonKindOf(tierOf(agentId, s)) === kind && state.state === "running" &&
+		(dry() || instances.has(kind));
+}
 /** “正在操作你的电脑”：最近一次 host 动作还在进行，或结束不到 HOST_ACTIVE_MS。聊天顶部提示、托盘悬浮条共用这个判断 */
 export const HOST_ACTIVE_MS = 8_000;
 export function hostActive(last: { outcome: string; started_at: number; finished_at?: number | null } | null | undefined, now = Date.now()): boolean {
@@ -356,88 +265,134 @@ export const serveArgs = (kind: DaemonKind) =>
 		? [DAEMON_SUBCOMMAND, "--socket", socketPath("open"), "--permission-mode", "unrestricted", "--dangerously-bypass-approvals", "--no-permissions-gate"]
 		: [DAEMON_SUBCOMMAND, "--socket", socketPath("bounded"), "--permission-mode", "bounded", "--capability-manifest", manifestPath(), "--approve-capability-manifest", "--no-permissions-gate"];
 
-/** LaunchServices 只显式传账户 HOME 与固定安全开关，不能把敏感环境放进 argv。 */
+/** macOS 经 LaunchServices 启动。服务和手动授权复用相同的环境白名单。 */
+function macEnvArgs(penv: NodeJS.ProcessEnv) {
+	return [
+		...(penv.HOME ? ["--env", "HOME=" + penv.HOME] : []),
+		...Object.entries(CUA_DRIVER_ENV).flatMap(([key, value]) => ["--env", key + "=" + value]),
+	];
+}
 export function macOpenDaemonArgs(appPath: string, penv: NodeJS.ProcessEnv, kind: DaemonKind): string[] {
-	const envArgs = ["HOME", ...Object.keys(CUA_DRIVER_ENV)].flatMap((key) => penv[key] ? ["--env", `${key}=${penv[key]}`] : []);
-	return ["-n", "-g", "-a", appPath, ...envArgs, "--args", ...serveArgs(kind)];
+	return ["-n", "-g", "-a", appPath, ...macEnvArgs(penv), "--args", ...serveArgs(kind)];
+}
+export function macGrantArgs(appPath: string, penv: NodeJS.ProcessEnv) {
+	return ["-n", "-a", appPath, ...macEnvArgs(penv), "--args", "permissions", "grant"];
 }
 
-/**
- * 启动（或重启）需要的 Cua 守护进程。plan = 用户审阅并批准过的权限计划（hostPlan）。
- * bounded 守护进程用清单限定；open 守护进程以 unrestricted 运行，给“只看/信任/完全权限”档位的助理用。
- */
-export async function startDaemon(plan = hostPlan()) {
-	const s = hostSettings();
-	if (!s.enabled || s.approvedHash !== manifestHash(plan)) throw new HostDaemonError("权限设置已变化，需要在设置里重新确认后才能开启", "permissions_changed");
-	setState("starting", "正在启动 Cua Driver…");
-	await stopDaemon(true);
-	// 端到端测试用：不下载、不启动 Cua，只走设置与审批流程
-	if (process.env.PIA_HOST_CONTROL_DRY_RUN === "1") return setState(paused ? "paused" : "running", "运行中（演练模式，未启动 Cua）");
-	try {
-		const exe = await ensureCua((m) => setState("starting", m));
-		mkdirSync(hcDir(), { recursive: true });
-		const kinds = neededDaemons(s);
-		if (kinds.includes("bounded")) writeFileSync(manifestPath(), boundedManifest(s), { mode: 0o600 });
-		else rmSync(manifestPath(), { force: true });
-		for (const kind of kinds) await spawnDaemon(kind, exe);
-		const label = kinds.length ? kinds.map((k) => (k === "bounded" ? "限定" : "开放")).join(" + ") : "没有允许的助理";
-		setState(paused ? "paused" : "running", paused ? "已暂停" : `运行中（${label}）`);
-	} catch (e) {
-		setState("error", e instanceof Error ? e.message : String(e));
-		throw e;
+const kinds: DaemonKind[] = ["bounded", "open"];
+const dry = () => process.env.PIA_HOST_CONTROL_DRY_RUN === "1";
+async function controlBoth(action: "stop" | "revoke") {
+	if (dry()) return;
+	if (!cuaInstalled()) {
+		if (action === "revoke" && instances.size) console.warn("[host-control] 驱动文件不可用，无法撤销会话");
+		return;
 	}
+	const query = queryDriver(cuaPaths().exe);
+	try { await verifyDriverVersion(query, cuaManifest().version, undefined, 650); }
+	catch { console.warn("[host-control] 当前驱动版本无法核验，跳过", action); return; }
+	await Promise.all(kinds.map(async (kind) => {
+		try {
+			await query([action, ...(action === "revoke" ? ["--all"] : []), "--socket", socketPath(kind)], action === "stop" ? 1000 : 1800);
+		} catch (error) {
+			if (action === "revoke") console.warn("[host-control] 撤销会话失败", kind, (error as NodeJS.ErrnoException).code);
+		}
+	}));
 }
-async function spawnDaemon(kind: DaemonKind, exe: string) {
-	if (process.platform !== "win32") rmSync(socketPath(kind), { force: true });
-	const penv = driverEnv("启动守护进程");
+
+async function stopInstances() {
+	instances.clear();
+	const children = [...daemons.values()];
+	daemons.clear(); // 旧代次的迟到 exit 不能把新服务打成 error
+	await controlBoth("stop");
+	for (const child of children) {
+		try { if (child.exitCode === null && !child.signalCode) child.kill(); }
+		catch (e) { console.warn("[host-control] 子进程停止失败：", (e as NodeJS.ErrnoException).code); }
+	}
+	return reapStaleDaemons(kinds.map(socketPath), undefined, 850);
+}
+
+async function spawnDaemon(kind: DaemonKind, exe: string, signal: AbortSignal) {
+	// 不自行 unlink：0.76.3 在持端点锁后处理 stale socket，不抢占另一个实例。
+	const deadline = Date.now() + 15_000, penv = driverEnv("启动守护进程");
+	let child: ChildProcess | undefined;
+	const failed = new AbortController();
 	if (isMac()) {
-		// macOS：经 LaunchServices 启动 CuaDriver.app，辅助功能/屏幕录制授权归属于它（而不是终端或我们的服务）。
-		// open 继承已剥离的环境；HOME 和安全开关另用 --env 明示，不只依赖继承。
-		// --env 只能加、不能删，CFFIXED_USER_HOME 等仍由 driverEnv 剥离。
-		const args = macOpenDaemonArgs(cuaPaths().app!, penv, kind);
-		await run("open", args, { env: penv });
+		try {
+			await run("open", macOpenDaemonArgs(cuaPaths().app!, penv, kind), { env: penv, timeout: Math.max(1, deadline - Date.now()), signal });
+		} catch (error) {
+			if (Date.now() >= deadline) throw new HostDaemonError("Cua Driver（" + kind + "）没有在 15 秒内就绪", "not_ready");
+			throw error;
+		}
 	} else {
-		const child = spawn(exe, serveArgs(kind), { env: penv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+		child = spawn(exe, serveArgs(kind), { env: penv, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
 		daemons.set(kind, child);
 		let err = "";
 		child.stderr?.on("data", (d) => (err = (err + d).slice(-2000)));
-		child.on("exit", (code) => {
-			if (daemons.get(kind) === child) daemons.delete(kind);
-			if (state.state === "running" || state.state === "starting") setState("error", `Cua Driver（${kind}）退出了（${code}）：${err.split("\n").filter(Boolean).at(-1) ?? ""}`);
-		});
+		const exit = (why: string) => {
+			if (daemons.get(kind) !== child) return;
+			daemons.delete(kind);
+			instances.delete(kind);
+			const reason = `Cua Driver（${kind}）退出了：${why}`;
+			failed.abort(new Error(reason));
+			if (state.state === "running") setState("error", reason);
+		};
+		child.once("error", (e) => exit(e.message));
+		child.once("exit", (code) => exit(err.trim().split("\n").at(-1) || String(code)));
 	}
-	for (let i = 0; i < 40; i++) {
-		if (await ping(exe, kind)) return;
-		await new Promise((r) => setTimeout(r, 250));
-	}
-	throw new HostDaemonError(`Cua Driver（${kind}）没有在 10 秒内就绪`, "not_ready");
-}
-async function ping(exe: string, kind: DaemonKind) {
-	try {
-		await run(exe, ["status", "--socket", socketPath(kind)], { timeout: 3000, env: driverEnv() });
-		return true;
-	} catch {
-		return false;
-	}
-}
-export async function stopDaemon(quiet = false) {
-	if (cuaInstalled()) for (const k of ["bounded", "open"] as DaemonKind[]) await run(cuaPaths().exe, ["stop", "--socket", socketPath(k)], { timeout: 5000, env: driverEnv() }).catch(() => {});
-	for (const c of daemons.values()) {
-		try { c.kill(); } catch (e) { console.warn("[host-control] 子进程停止失败：", (e as NodeJS.ErrnoException).code); }
-	}
-	daemons.clear();
-	await reapStaleDaemons([socketPath("bounded"), socketPath("open")]);
-	if (!quiet) setState("off", "未开启");
+	const active = AbortSignal.any([signal, failed.signal]);
+	const pid = await waitForDaemon(queryDriver(exe), kind, socketPath(kind), active, deadline);
+	active.throwIfAborted();
+	if (child && pid !== child.pid) throw new Error("实际驱动实例与本次启动的进程不符");
+	instances.set(kind, pid);
 }
 
-/** 一键暂停：立即拒绝所有动作（我们这层），并让 Cua 撤销全部会话；恢复时重启守护进程 */
-export async function setHostPaused(v: boolean) {
-	paused = v;
-	if (v) {
-		if (cuaInstalled()) for (const k of ["bounded", "open"] as DaemonKind[]) await run(cuaPaths().exe, ["revoke", "--all", "--socket", socketPath(k)], { timeout: 5000, env: driverEnv() }).catch(() => {});
-		setState(state.state === "off" ? "off" : "paused", "已暂停");
-	} else if (hostSettings().enabled) await startDaemon().catch(() => {});
-	else setState("off", "未开启");
+async function launch(plan: string, signal: AbortSignal) {
+	const s = hostSettings();
+	if (!s.enabled || s.approvedHash !== manifestHash(plan) || plan !== hostPlan(s))
+		throw new HostDaemonError("权限设置已变化，需要在设置里重新确认后才能开启", "permissions_changed");
+	if (dry()) return "运行中（演练模式，未启动 Cua）";
+	// 下载可以继续写入自己的固定版本目录，但不得卡住暂停、退出，或在取消后启动。
+	const exe = await Promise.race([
+		ensureCua((m) => { if (!signal.aborted) setState("starting", m); }),
+		new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+	]);
+	signal.throwIfAborted();
+	mkdirSync(hcDir(), { recursive: true });
+	const needed = neededDaemons(s);
+	if (needed.includes("bounded")) writeFileSync(manifestPath(), boundedManifest(s), { mode: 0o600 });
+	else rmSync(manifestPath(), { force: true });
+	try {
+		for (const kind of needed) {
+			signal.throwIfAborted();
+			await spawnDaemon(kind, exe, signal);
+		}
+		if (needed.some((kind) => !instances.has(kind))) throw new Error("启动期间驱动已经退出");
+	} catch (e) {
+		if (!signal.aborted) await stopInstances();
+		throw e;
+	}
+	return needed.length ? "运行中（" + needed.map((k) => k === "bounded" ? "限定" : "开放").join(" + ") + "）" : "没有允许的助理";
+}
+const lifecycle = new DaemonQueue({
+	stop: stopInstances, revoke: () => controlBoth("revoke"), launch, state: setState, paused: hostPaused,
+});
+
+export async function startDaemon(plan = hostPlan()) {
+	const s = hostSettings();
+	if (!s.enabled || s.approvedHash !== manifestHash(plan) || plan !== hostPlan(s))
+		throw new HostDaemonError("权限设置已变化，需要在设置里重新确认后才能开启", "permissions_changed");
+	invalidateApprovals();
+	return lifecycle.start(plan);
+}
+export function stopDaemon(quiet = false) {
+	invalidateApprovals();
+	return lifecycle.stop(quiet);
+}
+export async function setHostPaused(paused: boolean) {
+	saveHostSettings({ paused }); // 先同步落库 + 拒绝在途审批，不能排在网络等待后面
+	if (paused) return lifecycle.pause();
+	if (hostSettings().enabled) return startDaemon().catch(() => {});
+	return lifecycle.stop();
 }
 
 /** MCP 命令：按助理档位连到对应的守护进程 */
@@ -447,78 +402,35 @@ export function hostMcpCommand(agentId: string): NativeLaunchCommand {
 	// argv 只含待删键名、账户路径及下列固定开关，不包含整份环境；扩展侧开关在这里一起声明以保持一致。
 	return nativeLaunchCommand(
 		{ command: cuaPaths().exe, args: ["mcp", "--socket", socketPath(daemonKindOf(tierOf(agentId)))] },
-		{ syntheticRoots: [config.dataDir], extra: CUA_DRIVER_ENV },
+		// 仅代理进程用此开关：0.76.3 的 ensure_mcp_daemon 在端点消失时会自行
+		// 拉起系统安装的 App。代理只准连接给定端点；serve 仍是原本签名的独立 App。
+		{ syntheticRoots: [config.dataDir], extra: { ...CUA_DRIVER_ENV, CUA_DRIVER_EMBEDDED: "1" } },
 	);
 }
 
 export function saveHostSettings(patch: Partial<HostControlSettings>) {
 	const next = { ...hostSettings(), ...patch };
 	setSetting("hostControl", next);
+	lifecycle.invalidate();
+	invalidateApprovals();
 	return next;
 }
 
-// ---------------------------------------------------------------- macOS 权限
-/**
- * 系统权限（辅助功能 / 屏幕录制）的**只读**探测与缓存。
- * 设置页会轮询、系统提示也会引用，所以不能每次都起一个 `permissions status` 进程（最多 8 秒超时）；
- * 但也不能因此去“请求”授权：这里只读状态，绝不弹系统框，弹框只由用户在 设置 › 操作这台电脑 主动点。
- */
-const PERM_CACHE_MS = 15_000;
-type MacPermissions = { accessibility: string; screenRecording: string };
-let permCacheAt = 0;
-let permCacheValue: MacPermissions | null = null;
-let permProbe: Promise<MacPermissions | null> | null = null;
-const permCacheValid = (now = Date.now()) => permCacheAt > 0 && now - permCacheAt < PERM_CACHE_MS;
-/**
- * 最近一次探测结果（过期或没探测过返回 null，调用方按“未知”处理，不额外起进程）。
- * 注意：null 也是“有效结果”（例如非 macOS / 未安装 Cua），所以缓存时刻单独记，不能拿 null 当“没探过”。
- */
-export function hostPermissionsCache(now = Date.now()): MacPermissions | null {
-	return permCacheValid(now) ? permCacheValue : null;
-}
-/** 上次只读探测的时间（0 = 从未探测）；供状态提示 / 测试判断“有没有重复起进程” */
-export const lastMacPermissionProbeAt = () => permCacheAt;
-/**
- * 系统授权状态只有三值：明确有、明确没有、未知。`unknown` / 空 / 认不出的值一律不得当“已授权”。
- */
-export type MacPermissionState = "granted" | "denied" | "unknown";
-export function macPermissionState(v: string | null | undefined): MacPermissionState {
-	const s = String(v ?? "").trim().toLowerCase();
-	if (["granted", "true", "yes", "authorized", "allowed", "ok"].includes(s)) return "granted";
-	if (["denied", "false", "no", "not_granted", "not granted", "missing", "revoked"].includes(s)) return "denied";
-	return "unknown";
-}
-export async function macPermissions(force = false): Promise<MacPermissions | null> {
-	if (!force) {
-		if (permCacheValid()) return permCacheValue;
-		if (permProbe) return permProbe; // 设置页轮询 / 状态查询同时来，合并成一次只读探测
-	}
-	permProbe = probeMacPermissions().finally(() => (permProbe = null));
-	return permProbe;
-}
-async function probeMacPermissions(): Promise<MacPermissions | null> {
-	let value: MacPermissions | null;
-	if (!isMac() || !cuaInstalled()) {
-		value = null;
-	} else {
-		try {
-			const { stdout } = await run(cuaPaths().exe, ["permissions", "status", "--json", "--socket", socketPath()], { timeout: 8000, env: driverEnv() });
-			const j = JSON.parse(String(stdout)) as Record<string, unknown>;
-			const pick = (k: RegExp) => String(Object.entries(j).find(([x]) => k.test(x))?.[1] ?? "unknown");
-			value = { accessibility: pick(/accessib/i), screenRecording: pick(/screen/i) };
-		} catch {
-			// 探测失败只是“不知道”，不是“没授权”，也不是“已授权”
-			value = { accessibility: "unknown", screenRecording: "unknown" };
-		}
-	}
-	permCacheAt = Date.now();
-	permCacheValue = value;
-	return value;
+// 只读取本代已验证的实例。无驱动 / 受限清单拒绝时返回未知，不碰默认 socket。
+export function macPermissions(force = false) {
+	return cachedPermissions(async () => {
+		if (!isMac() || !cuaInstalled()) return null;
+		const kind = instances.has("open") ? "open" : "bounded";
+		const pid = instances.get(kind);
+		if (!pid || state.state !== "running" || dry()) return unknownPermissions();
+		return instancePermissions(queryDriver(cuaPaths().exe), kind, socketPath(kind), pid);
+	}, force);
 }
 export async function macGrantPermissions() {
-	if (!isMac()) return;
+	if (!isMac() || dry()) return;
 	await ensureCua();
-	await run("open", ["-n", "-a", cuaPaths().app!, "--args", "permissions", "grant"], { env: driverEnv() });
+	const penv = driverEnv();
+	await run("open", macGrantArgs(cuaPaths().app!, penv), { env: penv, timeout: 5000 });
 }
 
 // ---------------------------------------------------------------- 可选应用列表（帮用户勾选）

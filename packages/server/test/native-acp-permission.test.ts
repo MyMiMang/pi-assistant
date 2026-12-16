@@ -65,6 +65,16 @@ test("native 权限输入：归一化三个路径字段及 locations，保留明
 	assert.equal(nativePermissionInput({ toolCall: { rawInput: { command: 3, path: false } } }, workspace).command, undefined);
 });
 
+test("原生 ACP 的命令、分离参数和改写脚本不能直调电脑控制，完全权限也拒绝", async (t) => {
+	hc.saveHostSettings({ tiers: { [agentId]: "full" } });
+	const native = contextFor(t);
+	const command = (await import("../src/host-control-reap.ts")).DAEMON_BINARY_NAME;
+	for (const raw of [{ command }, { command: [command, "mcp"] }, { command, args: ["click"] },
+		{ content: command + " run_steps" }, { edits: [{ newText: command + " type_text" }] }]) {
+		assert.equal(await native.context.requestPermission(permission(raw)), "deny-this-call");
+	}
+});
+
 test("native 有效 full：自动返回工具提供的 allow_once，不创建请求或卡片", async (t) => {
 	hc.saveHostSettings({ tiers: { [agentId]: "full" } });
 	assert.equal(hc.hostFileAccess(agentId), true);

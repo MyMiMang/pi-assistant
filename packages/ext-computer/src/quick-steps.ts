@@ -25,7 +25,7 @@ export function parseWindowId(v: unknown): WindowId | undefined {
 }
 
 /** 操作目标：网页（cua 的 CDP 浏览器）或者一个窗口 */
-export type QuickTarget = { kind: "browser"; tab_id: string; target_id?: string; session?: string } | { kind: "window"; pid: number; window_id: WindowId };
+export type QuickTarget = { kind: "browser"; tab_id: string; target_id?: string; session?: string } | { kind: "window"; pid: number; window_id: WindowId; session?: string };
 /** 候选元素：`id` 是给决策模型看的编号（c1、c2…），`handle` 是网页 ref 或窗口 element_token */
 export interface Candidate {
 	id: string;
@@ -379,7 +379,7 @@ export function buildCall(step: QuickStep, c: Candidate | null, target: QuickTar
 		if (step.do === "select") return { tool: `${prefix}browser_select`, args: { ...base, ref: c.handle, label: step.value ?? "" } };
 		return { tool: `${prefix}browser_set_input_files`, args: { ...base, ref: c.handle, files: step.files ?? [] } };
 	}
-	const base = { pid: target.pid, window_id: target.window_id };
+	const base = { pid: target.pid, window_id: target.window_id, ...(target.session ? { session: target.session } : {}) };
 	if (step.do === "press") return { tool: `${prefix}press_key`, args: { ...base, key: step.key ?? step.value ?? "" } };
 	if (step.do === "upload") return { error: "窗口里上传文件请用普通工具做" };
 	if (!c) return { error: `${describeStep(step)}：没有可操作的元素` };
@@ -389,16 +389,26 @@ export function buildCall(step: QuickStep, c: Candidate | null, target: QuickTar
 
 /**
  * 核对一步有没有真的生效：填写 / 选择要看到值变了（ref 变了就按角色 + 名字找），
- * 点击 / 勾选 / 上传要看到页面有变化（按键不核对）。找不到原来的输入框不算失败（页面可能已经跳走了）。
+ * 点击 / 勾选 / 上传要看到页面有变化（按键不核对）。仅在页面确实切换时允许原控件消失。
  */
 export function verifyStep(step: QuickStep, picked: Candidate | null, before: Observation, after: Observation): { ok: true; note: string } | { ok: false; reason: string } {
 	if (step.do === "type" || step.do === "select") {
 		const want = picked ?? before.candidates.find((c) => normalize(c.name) === normalize(step.what));
-		if (!want) return { ok: true, note: "页面变了，没找到原来的输入框，交给后面的步骤" };
-		const now = after.candidates.find((c) => roleKey(c.role) === roleKey(want.role) && c.name === want.name);
-		if (!now) return { ok: true, note: "页面变了，没找到原来的输入框，交给后面的步骤" };
-		if (normalize(now.value ?? "").includes(normalize(step.value ?? ""))) return { ok: true, note: `值已是「${now.value ?? ""}」` };
-		return { ok: false, reason: `填了但值没变（现在是「${now.value ?? ""}」）` };
+		if (!want) return { ok: false, reason: "无法确认原来的输入框" };
+		const matches = after.candidates.filter((c) => roleKey(c.role) === roleKey(want.role) && c.name === want.name);
+		const now = matches.length === 1 ? matches[0] : matches.find((c) => c.handle === want.handle);
+		if (!now) {
+			// 指纹也包含控件本身；仅丢了一行或读到了空树，不等于跳转。
+			const changed = (after.url && after.url !== before.url) || (after.title && after.title !== before.title) ||
+				after.candidates.some((c) => !before.candidates.some((old) => old.role === c.role && old.name === c.name));
+			if (!matches.length && changed && after.fingerprint !== before.fingerprint)
+				return { ok: true, note: "页面已切换，原字段的值未核实，交给后面的步骤" };
+			return { ok: false, reason: "无法唯一定位原来的输入框，请重新观察" };
+		}
+		// 元素名称的 normalize 会去掉标点；字段值不能把 1.2 和 12 也当成一样。
+		if (now.value != null && normalize(now.value ?? "") === normalize(step.value ?? "") &&
+			now.value.trim() === (step.value ?? "").trim()) return { ok: true, note: `值已是「${now.value ?? ""}」` };
+		return { ok: false, reason: `填了但值没变或不完全匹配（现在是「${now.value ?? ""}」）` };
 	}
 	// 按 Tab / 方向键这类键页面不一定有看得出的变化，不核对（按回车提交之类的结果由后面的步骤或大模型核对）
 	if (step.do === "press") return { ok: true, note: "已按键（不核对页面变化）" };

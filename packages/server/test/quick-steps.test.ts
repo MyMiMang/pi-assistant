@@ -203,7 +203,20 @@ test("buildCall：窗口动作保留大字符串、前导零和旧 number ID", (
 	}
 });
 
-test("verifyStep：值对上 ok、值不对 fail、找不到 ok、点击有变化 ok、没变化 fail", () => {
+test("核对填写与选择不能按子串放行；失去字段但没有整体跳转必须停", () => {
+	const field = (value: string) => obsOf([{ element_token: "s2:1", role: "textfield", label: "数量", value }]);
+	const before = field("0"), picked = before.candidates[0]!;
+	for (const kind of ["type", "select"] as const) {
+		const step = { do: kind, what: "数量", value: "12" };
+		assert.equal(verifyStep(step, picked, before, field("1234")).ok, false);
+		assert.equal(verifyStep(step, picked, before, field("1.2")).ok, false);
+		assert.equal(verifyStep(step, picked, before, field("12")).ok, true);
+		assert.equal(verifyStep(step, picked, before, { ...before, candidates: [] }).ok, false);
+		assert.equal(verifyStep(step, picked, before, obsOf([])).ok, false);
+	}
+});
+
+test("verifyStep：值对上 ok、值不对 fail、页面跳转可继续、点击有变化 ok、没变化 fail", () => {
 	const before = obsOf([{ element_token: "s1:1", role: "textfield", label: "名称", value: "" }]);
 	const picked = before.candidates[0]!;
 	const afterOk = obsOf([{ element_token: "s2:1", role: "textfield", label: "名称", value: "苏折竹" }]);

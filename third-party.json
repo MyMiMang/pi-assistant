@@ -2,278 +2,147 @@
   "$comment": "第三方组件清单：所有集成只通过公开接口（npm / MCP / CLI），版本在此集中固定。见 docs/DESIGN.md §5.16。",
   "components": [
     {
-      "name": "node",
-      "kind": "runtime",
-      "version": "22.23.4",
+      "name": "node", "kind": "runtime", "version": "22.23.4",
       "license": "MIT",
       "$comment": "安装包内置的 Node 运行时（Tauri sidecar），官方发布包 + 固定 SHA256",
       "base": "https://nodejs.org/dist/v{v}/",
       "assets": {
-        "aarch64-apple-darwin": {
-          "file": "node-v{v}-darwin-arm64.tar.gz",
-          "sha256": "c9e1dbc748b33ed2d14f42445191ecaf14c56259c7a9a26d0042c49ec2b66428"
-        },
-        "x86_64-apple-darwin": {
-          "file": "node-v{v}-darwin-x64.tar.gz",
-          "sha256": "efcc2b0db6f94bf53eddb038fe2b370277a042bd29e4f19b8f8e23598795b819"
-        },
-        "x86_64-pc-windows-msvc": {
-          "file": "node-v{v}-win-x64.zip",
-          "sha256": "cbc74b5e0982c9dbb41525fd8fb5dcd32fbee237863f7829072f4639a1ce5f20"
-        },
-        "aarch64-pc-windows-msvc": {
-          "file": "node-v{v}-win-arm64.zip",
-          "sha256": "a8b8cd79cbbb3062435f449591d98dd63730bbbf30ce2d7cc3a6376c236cb111"
-        },
-        "x86_64-unknown-linux-gnu": {
-          "file": "node-v{v}-linux-x64.tar.xz",
-          "sha256": "1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce"
-        },
-        "aarch64-unknown-linux-gnu": {
-          "file": "node-v{v}-linux-arm64.tar.xz",
-          "sha256": "6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b"
-        }
+        "aarch64-apple-darwin": { "file": "node-v{v}-darwin-arm64.tar.gz", "sha256": "c9e1dbc748b33ed2d14f42445191ecaf14c56259c7a9a26d0042c49ec2b66428" },
+        "x86_64-apple-darwin": { "file": "node-v{v}-darwin-x64.tar.gz", "sha256": "efcc2b0db6f94bf53eddb038fe2b370277a042bd29e4f19b8f8e23598795b819" },
+        "x86_64-pc-windows-msvc": { "file": "node-v{v}-win-x64.zip", "sha256": "cbc74b5e0982c9dbb41525fd8fb5dcd32fbee237863f7829072f4639a1ce5f20" },
+        "aarch64-pc-windows-msvc": { "file": "node-v{v}-win-arm64.zip", "sha256": "a8b8cd79cbbb3062435f449591d98dd63730bbbf30ce2d7cc3a6376c236cb111" },
+        "x86_64-unknown-linux-gnu": { "file": "node-v{v}-linux-x64.tar.xz", "sha256": "1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce" },
+        "aarch64-unknown-linux-gnu": { "file": "node-v{v}-linux-arm64.tar.xz", "sha256": "6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b" }
       },
       "adapter": "apps/tray/scripts/build-sidecar.mjs",
       "smoke": ".github/workflows/release.yml"
     },
     {
-      "name": "@earendil-works/pi-coding-agent",
-      "kind": "npm",
-      "version": "1.10.0",
+      "name": "@earendil-works/pi-coding-agent", "kind": "npm", "version": "1.10.0",
       "license": "MIT",
       "adapter": "packages/server/src/pi-adapter",
       "smoke": "packages/server/test/pi-compat.test.ts"
     },
     {
-      "name": "@earendil-works/pi-ai",
-      "kind": "npm",
-      "version": "1.10.0",
+      "name": "@earendil-works/pi-ai", "kind": "npm", "version": "1.10.0",
       "license": "MIT",
       "adapter": "packages/server/src/pi-adapter",
       "smoke": "packages/server/test/pi-compat.test.ts"
     },
     {
-      "name": "cua-driver",
-      "kind": "github-release",
-      "repo": "trycua/cua",
+      "name": "cua-driver", "kind": "github-release", "repo": "trycua/cua",
       "tagPrefix": "cua-driver-rs-v",
-      "version": "0.70.7",
+      "version": "0.76.3",
       "license": "MIT",
       "assets": {
-        "linux-x64": {
-          "file": "cua-driver-rs-{v}-linux-x86_64-binary.tar.gz",
-          "sha256": "79422cc296a9099a05c99e01de5a7b4e7946a96f9dffcb31a334dafc42ce5e55"
-        },
-        "linux-arm64": {
-          "file": "cua-driver-rs-{v}-linux-arm64-binary.tar.gz",
-          "sha256": "4074c15af7c57dfb165b2b4f90196155ee80e54caa112a5859bdbd3b345a920a"
-        },
-        "darwin": {
-          "file": "cua-driver-rs-{v}-darwin-universal.tar.gz",
-          "sha256": "f06e0bc3690f379953a22143feafc8391f243e85cbd82df191c7eb64b3145f41",
-          "$comment": "含已签名的 CuaDriver.app（macOS 的辅助功能/屏幕录制授权归属于它）"
-        },
-        "win-x64": {
-          "file": "cua-driver-rs-{v}-windows-x86_64-binary.zip",
-          "sha256": "f87e5e57ef3e5657e5f7ad34e3195c3bbac7e496cde41bd2d9b63ba836d95956"
-        },
-        "win-arm64": {
-          "file": "cua-driver-rs-{v}-windows-arm64-binary.zip",
-          "sha256": "23758ef0666fd33e24b71868d20115049ff2726a649fe6eb8ebc326013510eee"
-        }
+        "linux-x64": { "file": "cua-driver-rs-{v}-linux-x86_64-binary.tar.gz", "sha256": "51961012e8789e25049085e0c2190c6d2ebda5eef2b8215e4260cb7a99c020fc" },
+        "linux-arm64": { "file": "cua-driver-rs-{v}-linux-arm64-binary.tar.gz", "sha256": "643bdd302a45a47abc7f9d92376060f39f977ecb6d10c05c50cd0547eb263f18" },
+        "darwin": { "file": "cua-driver-rs-{v}-darwin-universal.tar.gz", "sha256": "75152a94d69f0fd3577aeb0c49049e4912af0e5e59c4976cddede0938c7f6bbb", "$comment": "含已签名的 CuaDriver.app（macOS 的辅助功能/屏幕录制授权归属于它）" },
+        "win-x64": { "file": "cua-driver-rs-{v}-windows-x86_64-binary.zip", "sha256": "be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4" },
+        "win-arm64": { "file": "cua-driver-rs-{v}-windows-arm64-binary.zip", "sha256": "7c56a0191809dc0ad43db84d7d2d4c77151236d3025cbcd9d549cd47d91e2b44" }
       },
       "checksums": "SHA256SUMS",
       "adapter": "packages/ext-computer + packages/server/src/host-control.ts",
-      "smoke": "packages/sandbox-desktop/smoke.mjs",
+      "smoke": "packages/server/test/sandbox-desktop-cua.test.ts",
       "forbid": [
         "cua-perception",
         "omniparser",
         "cua-spaces",
         "cua-agent[omni]"
       ],
-      "$comment": "助理电脑镜像里内置 linux-x64；“操作这台电脑”在用户开启时下载到 数据目录/bin 并按这里固定的 SHA256 校验（同时与官方 SHA256SUMS 对照）。升级靠开发时手动：改 version 与各 sha256（取官方 SHA256SUMS 并与实际下载文件核对），再跑测试；不做自动升级。"
+      "$comment": "助理电脑镜像按架构内置 linux-x64 或 linux-arm64；“操作这台电脑”在用户开启时下载到 数据目录/bin 并按这里固定的 SHA256 校验（镜像构建同时核对官方 SHA256SUMS）。升级靠开发时手动：改 version 与各 sha256（取官方 SHA256SUMS 并与实际下载文件核对），再跑测试；不做自动升级。"
     },
     {
-      "name": "cloudflared",
-      "kind": "github-release",
-      "repo": "cloudflare/cloudflared",
+      "name": "cloudflared", "kind": "github-release", "repo": "cloudflare/cloudflared",
       "version": "2026.10.7",
       "license": "Apache-2.0",
       "$comment": "首次开启远程访问时由服务按此清单下载到 数据目录/bin 并校验 SHA256（GitHub 发布资产摘要）。升级：改 version 与各 sha256。",
       "assets": {
-        "darwin-arm64": {
-          "file": "cloudflared-darwin-arm64.tgz",
-          "sha256": "3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd"
-        },
-        "darwin-x64": {
-          "file": "cloudflared-darwin-amd64.tgz",
-          "sha256": "02f3edfd87684dd5b705607688e4eb4b323f6e777b81e7b3a85af556aa356848"
-        },
-        "linux-x64": {
-          "file": "cloudflared-linux-amd64",
-          "sha256": "1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872"
-        },
-        "linux-arm64": {
-          "file": "cloudflared-linux-arm64",
-          "sha256": "3df43aedc9ff291d1735b5cb576cb97e0b157488796db2e32b28aecabb445775"
-        },
-        "win32-x64": {
-          "file": "cloudflared-windows-amd64.exe",
-          "sha256": "2493dbc168923bb3e59e5e7716f71deced92992eea9acd6e9d74f84ac7751343"
-        }
+        "darwin-arm64": { "file": "cloudflared-darwin-arm64.tgz", "sha256": "3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd" },
+        "darwin-x64": { "file": "cloudflared-darwin-amd64.tgz", "sha256": "02f3edfd87684dd5b705607688e4eb4b323f6e777b81e7b3a85af556aa356848" },
+        "linux-x64": { "file": "cloudflared-linux-amd64", "sha256": "1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872" },
+        "linux-arm64": { "file": "cloudflared-linux-arm64", "sha256": "3df43aedc9ff291d1735b5cb576cb97e0b157488796db2e32b28aecabb445775" },
+        "win32-x64": { "file": "cloudflared-windows-amd64.exe", "sha256": "2493dbc168923bb3e59e5e7716f71deced92992eea9acd6e9d74f84ac7751343" }
       },
       "adapter": "packages/server/src/cloudflared-bin.ts + tunnel.ts",
       "smoke": "packages/server/test/cloudflared-bin.test.ts"
     },
     {
-      "name": "lima",
-      "kind": "github-release",
-      "repo": "lima-vm/lima",
+      "name": "lima", "kind": "github-release", "repo": "lima-vm/lima",
       "version": "2.3.0",
       "license": "Apache-2.0",
       "$comment": "macOS 助理电脑虚拟机（vmType vz）。开启助理电脑时下载到 数据目录/vm/dist 并校验 SHA256；只用这里的 limactl，从不调用 PATH 里的。升级：改 version + sha256，并跑 macOS CI 的 limactl validate。",
       "assets": {
-        "darwin-arm64": {
-          "file": "lima-{v}-Darwin-arm64.tar.gz",
-          "sha256": "b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc",
-          "size": 50317981
-        },
-        "darwin-x64": {
-          "file": "lima-{v}-Darwin-x86_64.tar.gz",
-          "sha256": "d58bc7d6b8158d638720d8c8fdb17eb58527dfead6a29a5b60f48a35ee4a65a6",
-          "size": 37793345
-        }
+        "darwin-arm64": { "file": "lima-{v}-Darwin-arm64.tar.gz", "sha256": "b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc", "size": 50317981 },
+        "darwin-x64": { "file": "lima-{v}-Darwin-x86_64.tar.gz", "sha256": "d58bc7d6b8158d638720d8c8fdb17eb58527dfead6a29a5b60f48a35ee4a65a6", "size": 37793345 }
       },
       "adapter": "packages/server/src/desktop/lima.ts",
       "smoke": "packages/server/test/desktop-lima.test.ts + .github/workflows/ci.yml (macos)"
     },
     {
-      "name": "nerdctl-full",
-      "kind": "github-release",
-      "repo": "containerd/nerdctl",
+      "name": "nerdctl-full", "kind": "github-release", "repo": "containerd/nerdctl",
       "version": "2.4.2",
       "license": "Apache-2.0",
       "$comment": "Lima 虚拟机里的容器引擎（containerd + nerdctl + CNI + BuildKit，rootful）。与 Lima 2.3.0 搭配（Lima 2.x 要求 ≥2.1.6 端口转发才正常）。由我们下载校验后以本地路径交给 Lima。",
       "assets": {
-        "linux-arm64": {
-          "file": "nerdctl-full-{v}-linux-arm64.tar.gz",
-          "sha256": "fe0ef0e9840ee8932640e6058f84b7fa98050f9726e44af44883a5b804ae830e",
-          "size": 270513423
-        },
-        "linux-x64": {
-          "file": "nerdctl-full-{v}-linux-amd64.tar.gz",
-          "sha256": "1f12c1a5840744fdf7029483c55a69813d44aa2ec1ef879d52d81ff6a3049ecd",
-          "size": 297720400
-        }
+        "linux-arm64": { "file": "nerdctl-full-{v}-linux-arm64.tar.gz", "sha256": "fe0ef0e9840ee8932640e6058f84b7fa98050f9726e44af44883a5b804ae830e", "size": 270513423 },
+        "linux-x64": { "file": "nerdctl-full-{v}-linux-amd64.tar.gz", "sha256": "1f12c1a5840744fdf7029483c55a69813d44aa2ec1ef879d52d81ff6a3049ecd", "size": 297720400 }
       },
       "adapter": "packages/server/src/desktop/lima.ts"
     },
     {
-      "name": "pia-wsl-rootfs",
-      "kind": "github-release",
-      "repo": "MyMiMang/pi-assistant",
+      "name": "pia-wsl-rootfs", "kind": "github-release", "repo": "MyMiMang/pi-assistant",
       "tagPrefix": "wsl-rootfs-v",
       "version": "0.1.0",
       "license": "MIT (Debian / containerd / nerdctl / runc 各自许可证见 rootfs 内 /usr/share/doc 与上游)",
       "$comment": "Windows 助理电脑运行时：我们自己构建的 WSL2 发行版根文件系统（Debian 12 slim + nerdctl-full 里的 containerd / nerdctl / runc），packages/wsl-rootfs，CI .github/workflows/wsl-rootfs.yml 发布到 Release wsl-rootfs-v<版本>；同时作为 OCI 制品推到公开的 GHCR 包（标签 wsl-rootfs-<版本>-<架构>，blob 摘要 = 压缩包 SHA256），App 优先从 GHCR 下载（仓库私有时 Release 资产不能匿名下载）",
       "assets": {
-        "win-x64": {
-          "file": "pia-wsl-rootfs-{v}-amd64.tar.gz",
-          "sha256": "698a73ddf1f110f338e656164df2a008d823870e3aeb287b433805fe7035fb25",
-          "size": 93906825
-        },
-        "win-arm64": {
-          "file": "pia-wsl-rootfs-{v}-arm64.tar.gz",
-          "sha256": "4c3c094d82b3539a8aafd3b22774ee0f46603c3f4ad221e4dfc05de01a9fc3ab",
-          "size": 87722494
-        }
+        "win-x64": { "file": "pia-wsl-rootfs-{v}-amd64.tar.gz", "sha256": "698a73ddf1f110f338e656164df2a008d823870e3aeb287b433805fe7035fb25", "size": 93906825 },
+        "win-arm64": { "file": "pia-wsl-rootfs-{v}-arm64.tar.gz", "sha256": "4c3c094d82b3539a8aafd3b22774ee0f46603c3f4ad221e4dfc05de01a9fc3ab", "size": 87722494 }
       },
       "adapter": "packages/server/src/desktop/wsl.ts",
       "smoke": "packages/server/test/desktop-wsl-fake.test.ts",
       "ghcr": "ghcr.io/mymimang/pi-assistant-desktop"
     },
     {
-      "name": "debian-12-genericcloud",
-      "kind": "url",
-      "version": "20260923-2610",
+      "name": "debian-12-genericcloud", "kind": "url", "version": "20260923-2610",
       "license": "DFSG（Debian 自由软件）",
       "$comment": "Lima 虚拟机的系统盘。与 Lima 2.2.1 templates/_images/debian-12.yaml 同一版本，按 SHA512 固定。",
       "base": "https://cloud.debian.org/images/cloud/bookworm/{v}/",
       "assets": {
-        "linux-arm64": {
-          "file": "debian-12-genericcloud-arm64-{v}.qcow2",
-          "sha512": "89a752d5c7d8e88bee39a57d88d496cca574f7d1e8df5df7a169825435f99feb11ed13ab27ec7bee96fe1584be4ff9479358fbca6cc859efa109f4aba18724c8",
-          "size": 340590592
-        },
-        "linux-x64": {
-          "file": "debian-12-genericcloud-amd64-{v}.qcow2",
-          "sha512": "3d94c9dd66d8a283fde060b8810373b7ae04038b956ee00d553d1ae564f6fbdeaa2fd6e7404e87e53348b5a9509170f3ea7c0731ba737590c5c4cb8d559a47f8",
-          "size": 349372416
-        }
+        "linux-arm64": { "file": "debian-12-genericcloud-arm64-{v}.qcow2", "sha512": "89a752d5c7d8e88bee39a57d88d496cca574f7d1e8df5df7a169825435f99feb11ed13ab27ec7bee96fe1584be4ff9479358fbca6cc859efa109f4aba18724c8", "size": 340590592 },
+        "linux-x64": { "file": "debian-12-genericcloud-amd64-{v}.qcow2", "sha512": "3d94c9dd66d8a283fde060b8810373b7ae04038b956ee00d553d1ae564f6fbdeaa2fd6e7404e87e53348b5a9509170f3ea7c0731ba737590c5c4cb8d559a47f8", "size": 349372416 }
       },
       "adapter": "packages/server/src/desktop/lima.ts"
     },
     {
-      "name": "playwright-core",
-      "kind": "npm",
-      "version": "^1",
+      "name": "playwright-core", "kind": "npm", "version": "^1",
       "license": "Apache-2.0",
       "adapter": "e2e / packages/ext-browser",
       "smoke": "e2e/run.mjs"
     },
     {
-      "name": "noVNC",
-      "kind": "debian",
-      "package": "novnc",
+      "name": "noVNC", "kind": "debian", "package": "novnc",
       "license": "MPL-2.0",
       "adapter": "packages/sandbox-desktop",
       "smoke": "packages/sandbox-desktop/smoke.mjs"
     },
     {
-      "name": "uv",
-      "kind": "github-release",
-      "repo": "astral-sh/uv",
+      "name": "uv", "kind": "github-release", "repo": "astral-sh/uv",
       "version": "0.13.7",
       "license": "MIT OR Apache-2.0",
       "$comment": "高级记忆（Hindsight）用的 Python 包管理器。首次开启时下载到 数据目录/bin 并校验 SHA256；GitHub 不通时改从 PyPI（或国内镜像）下载同版本 wheel，同样校验固定的 SHA256。",
       "assets": {
-        "darwin-arm64": {
-          "file": "uv-aarch64-apple-darwin.tar.gz",
-          "sha256": "81b811b57e4624df7ed3aac148e0359100d9962f3d9dce00aec533dc2e086731",
-          "wheel": "uv-0.13.7-py3-none-macosx_11_0_arm64.whl",
-          "wheelSha256": "f91a229093163eefca89ea1b220a221d64c3beade05d03519a6584d1797a5a5f"
-        },
-        "darwin-x64": {
-          "file": "uv-x86_64-apple-darwin.tar.gz",
-          "sha256": "20c47e4c1f630b8abaff8c291fa9b9aa300fef92c4fbff95adf198b55287cda7",
-          "wheel": "uv-0.13.7-py3-none-macosx_10_12_x86_64.whl",
-          "wheelSha256": "fd04bf01ba5f2829f4f94ca8f0c24a743f21e73d75045613ed6fc2fd66fc7bda"
-        },
-        "linux-x64": {
-          "file": "uv-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83",
-          "wheel": "uv-0.13.7-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
-          "wheelSha256": "2c9bdc4a872b60a93c5f26c0791089ea11585a4f9d3b3c017d78eb8487505e25"
-        },
-        "linux-arm64": {
-          "file": "uv-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57dc",
-          "wheel": "uv-0.13.7-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl",
-          "wheelSha256": "a90f5d95716ab83091f0f73a8e7ec64e557abf2a28537fcd719b2ac88e6f725a"
-        },
-        "win32-x64": {
-          "file": "uv-x86_64-pc-windows-msvc.zip",
-          "sha256": "0cdc5b38fe5a8168ed6a25814f5ba43c21d313dd3187314fccb37b7cec46e021",
-          "wheel": "uv-0.13.7-py3-none-win_amd64.whl",
-          "wheelSha256": "2835e2ab397d0db86323b9975dce75ecd76aa9cfa0d6a2aea84734aae7f8c9b3"
-        }
+        "darwin-arm64": { "file": "uv-aarch64-apple-darwin.tar.gz", "sha256": "81b811b57e4624df7ed3aac148e0359100d9962f3d9dce00aec533dc2e086731", "wheel": "uv-0.13.7-py3-none-macosx_11_0_arm64.whl", "wheelSha256": "f91a229093163eefca89ea1b220a221d64c3beade05d03519a6584d1797a5a5f" },
+        "darwin-x64": { "file": "uv-x86_64-apple-darwin.tar.gz", "sha256": "20c47e4c1f630b8abaff8c291fa9b9aa300fef92c4fbff95adf198b55287cda7", "wheel": "uv-0.13.7-py3-none-macosx_10_12_x86_64.whl", "wheelSha256": "fd04bf01ba5f2829f4f94ca8f0c24a743f21e73d75045613ed6fc2fd66fc7bda" },
+        "linux-x64": { "file": "uv-x86_64-unknown-linux-gnu.tar.gz", "sha256": "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83", "wheel": "uv-0.13.7-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", "wheelSha256": "2c9bdc4a872b60a93c5f26c0791089ea11585a4f9d3b3c017d78eb8487505e25" },
+        "linux-arm64": { "file": "uv-aarch64-unknown-linux-gnu.tar.gz", "sha256": "71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57dc", "wheel": "uv-0.13.7-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl", "wheelSha256": "a90f5d95716ab83091f0f73a8e7ec64e557abf2a28537fcd719b2ac88e6f725a" },
+        "win32-x64": { "file": "uv-x86_64-pc-windows-msvc.zip", "sha256": "0cdc5b38fe5a8168ed6a25814f5ba43c21d313dd3187314fccb37b7cec46e021", "wheel": "uv-0.13.7-py3-none-win_amd64.whl", "wheelSha256": "2835e2ab397d0db86323b9975dce75ecd76aa9cfa0d6a2aea84734aae7f8c9b3" }
       },
       "adapter": "packages/server/src/memory/hindsight/uv-bin.ts"
     },
     {
-      "name": "hindsight",
-      "kind": "pypi",
+      "name": "hindsight", "kind": "pypi",
       "packages": {
         "hindsight-embed": "1.3.0",
         "hindsight-api-slim[local-onnx,embedded-db]": "1.3.0",
@@ -286,9 +155,7 @@
       "smoke": "packages/server/test/hindsight.smoke.ts"
     },
     {
-      "name": "@anthropic-ai/claude-code",
-      "kind": "npm",
-      "version": "2.1.322",
+      "name": "@anthropic-ai/claude-code", "kind": "npm", "version": "2.1.322",
       "integrity": "sha512-oP7oW4vM5DREWfL1jn4JSGlmLcrJ5QmppgADrVNJBUPiC1mQ5YvRrke0on+YZ/3QhKIaCJtdr6jPvehcAQIHLQ==",
       "bin": "claude",
       "executable": "binary",
@@ -296,18 +163,14 @@
       "adapter": "packages/server/src/cli-agents/native-install.ts"
     },
     {
-      "name": "@openai/codex",
-      "kind": "npm",
-      "version": "0.167.0",
+      "name": "@openai/codex", "kind": "npm", "version": "0.167.0",
       "integrity": "sha512-1FSQgbTIKAdTub5Ln6z36NT4eXDmBRkinfigzycbgn9yLZdJ3UdkQZqr0N7jnl8/D1xxT/Pz3Fl2l7S2dmRaFA==",
       "bin": "codex",
       "license": "Apache-2.0",
       "adapter": "packages/server/src/cli-agents/native-install.ts"
     },
     {
-      "name": "opencode-ai",
-      "kind": "npm",
-      "version": "1.19.5",
+      "name": "opencode-ai", "kind": "npm", "version": "1.19.5",
       "integrity": "sha512-tEqMvQahfhdDj8vceYpXtoIrvjPXm5XRfetWnPN5YISueU7adNx9JcUA3zZ+2GKuDVgDpGdQe1ZLtCZDjqodvA==",
       "bin": "opencode",
       "executable": "binary",
@@ -315,9 +178,7 @@
       "adapter": "packages/server/src/cli-agents/native-install.ts"
     },
     {
-      "name": "antigravity-cli",
-      "kind": "binary",
-      "source": "binary",
+      "name": "antigravity-cli", "kind": "binary", "source": "binary",
       "version": "1.5.4-5037094733742080",
       "license": "Proprietary (Google)",
       "bin": "antigravity",
@@ -325,59 +186,25 @@
       "integrity": "",
       "updateManifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}_{arch}.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/darwin-arm/cli_mac_arm64.tar.gz",
-          "sha256": "196e677727a0542f040a92e4a192bef844bfb40bd56d8925ddfa389aaac65834",
-          "archive": "tar.gz",
-          "entry": "antigravity"
-        },
-        "darwin-x64": {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/darwin-x64/cli_mac_x64.tar.gz",
-          "sha256": "214f8fbceacc0f79fa886501923c6a254ee0080343d3a829ea136e51f8b3e6d3",
-          "archive": "tar.gz",
-          "entry": "antigravity"
-        },
-        "linux-arm64": {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/linux-arm/cli_linux_arm64.tar.gz",
-          "sha256": "aa8870d1b93b646ed52fd0862752b3ec8c5e91afd22d943eb2a9a0b0671fd939",
-          "archive": "tar.gz",
-          "entry": "antigravity"
-        },
-        "linux-x64": {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/linux-x64/cli_linux_x64.tar.gz",
-          "sha256": "96cccfec6f205db8fa4016531bda1567827f1d056095238735af6b8b55a7f7d6",
-          "archive": "tar.gz",
-          "entry": "antigravity"
-        },
-        "win32-x64": {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/windows-x64/cli_windows_x64.exe",
-          "sha256": "df853652519e7a235271524776a31011d330d0ca50d568255a5072183fc7f057",
-          "archive": "binary",
-          "entry": "antigravity"
-        },
-        "win32-arm64": {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/windows-arm/cli_windows_arm64.exe",
-          "sha256": "e27f5c3da466901cb9a883b46e11466a77dad590413063a4f04a2aa7a734c07a",
-          "archive": "binary",
-          "entry": "antigravity"
-        }
+        "darwin-arm64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/darwin-arm/cli_mac_arm64.tar.gz", "sha256": "196e677727a0542f040a92e4a192bef844bfb40bd56d8925ddfa389aaac65834", "archive": "tar.gz", "entry": "antigravity" },
+        "darwin-x64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/darwin-x64/cli_mac_x64.tar.gz", "sha256": "214f8fbceacc0f79fa886501923c6a254ee0080343d3a829ea136e51f8b3e6d3", "archive": "tar.gz", "entry": "antigravity" },
+        "linux-arm64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/linux-arm/cli_linux_arm64.tar.gz", "sha256": "aa8870d1b93b646ed52fd0862752b3ec8c5e91afd22d943eb2a9a0b0671fd939", "archive": "tar.gz", "entry": "antigravity" },
+        "linux-x64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/linux-x64/cli_linux_x64.tar.gz", "sha256": "96cccfec6f205db8fa4016531bda1567827f1d056095238735af6b8b55a7f7d6", "archive": "tar.gz", "entry": "antigravity" },
+        "win32-x64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/windows-x64/cli_windows_x64.exe", "sha256": "df853652519e7a235271524776a31011d330d0ca50d568255a5072183fc7f057", "archive": "binary", "entry": "antigravity" },
+        "win32-arm64": { "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.4-5037094733742080/windows-arm/cli_windows_arm64.exe", "sha256": "e27f5c3da466901cb9a883b46e11466a77dad590413063a4f04a2aa7a734c07a", "archive": "binary", "entry": "antigravity" }
       },
       "adapter": "packages/server/src/cli-agents/native-install.ts",
       "$comment": "专有软件；不随 App 分发。仅用户点击后从 Google 官方存储下载并校验 SHA256。官方新版无 SHA256 时只提示，等待 App 更新固定清单。"
     },
     {
-      "name": "@google/gemini-cli",
-      "kind": "npm",
-      "version": "0.67.0",
+      "name": "@google/gemini-cli", "kind": "npm", "version": "0.67.0",
       "integrity": "sha512-lDJfCcYem6/6QZdwZFiGfOu1ZxJJ+j4wsr4HlmcYBfqUHTDXLKDv1MPUXYL2Ok1ygdfMve0F5KrW/ORNZRSHIg==",
       "bin": "gemini",
       "license": "Apache-2.0",
       "adapter": "packages/server/src/cli-agents/native-install.ts"
     },
     {
-      "name": "@tencent-ai/codebuddy-code",
-      "kind": "npm",
-      "version": "2.181.0",
+      "name": "@tencent-ai/codebuddy-code", "kind": "npm", "version": "2.181.0",
       "integrity": "sha512-7PTMUsVcbP4ouTe9EsrqhFu4FS95GKo7VM18+d4gy2OsJokMzkx9Vwf3OVLBlZJ90NwQxrL2YFuJ8g68/lOe4g==",
       "bin": "codebuddy",
       "license": "MIT",
@@ -385,87 +212,61 @@
       "$comment": "许可证以该固定发布包 LICENSE.txt 的 MIT 全文为准；npm license 字段指向 README.md"
     },
     {
-      "name": "@vectorize-io/hindsight-all",
-      "kind": "npm",
-      "version": "1.3.0",
+      "name": "@vectorize-io/hindsight-all", "kind": "npm", "version": "1.3.0",
       "license": "MIT",
       "adapter": "packages/server/src/memory/hindsight/sidecar.ts"
     },
     {
-      "name": "@vectorize-io/hindsight-client",
-      "kind": "npm",
-      "version": "1.3.0",
+      "name": "@vectorize-io/hindsight-client", "kind": "npm", "version": "1.3.0",
       "license": "MIT",
       "adapter": "packages/server/src/memory/hindsight/provider.ts"
     },
     {
-      "name": "@larksuiteoapi/node-sdk",
-      "kind": "npm",
-      "version": "1.74.0",
+      "name": "@larksuiteoapi/node-sdk", "kind": "npm", "version": "1.74.0",
       "license": "MIT",
       "adapter": "packages/server/src/channels/feishu.ts",
       "$comment": "飞书官方 SDK：长连接收消息 + OpenAPI 回消息"
     },
     {
-      "name": "dingtalk-stream",
-      "kind": "npm",
-      "version": "2.1.5",
+      "name": "dingtalk-stream", "kind": "npm", "version": "2.1.5",
       "license": "MIT",
       "adapter": "packages/server/src/channels/dingtalk.ts",
       "$comment": "钉钉官方 Stream SDK（选最新的非 beta 版本）"
     },
     {
-      "name": "@wecom/aibot-node-sdk",
-      "kind": "npm",
-      "version": "1.0.7",
+      "name": "@wecom/aibot-node-sdk", "kind": "npm", "version": "1.0.7",
       "license": "MIT",
       "adapter": "packages/server/src/channels/wecom-bot.ts",
       "$comment": "企业微信官方智能机器人 SDK（WebSocket 长连接，不需要公网地址）"
     },
     {
-      "name": "imapflow",
-      "kind": "npm",
-      "version": "2.4.0",
+      "name": "imapflow", "kind": "npm", "version": "2.4.0",
       "license": "MIT",
       "adapter": "packages/server/src/email.ts"
     },
     {
-      "name": "nodemailer",
-      "kind": "npm",
-      "version": "10.1.0",
+      "name": "nodemailer", "kind": "npm", "version": "10.1.0",
       "license": "MIT-0",
       "adapter": "packages/server/src/email.ts"
     },
     {
-      "name": "mailparser",
-      "kind": "npm",
-      "version": "3.9.38",
+      "name": "mailparser", "kind": "npm", "version": "3.9.38",
       "license": "MIT",
       "adapter": "packages/server/src/email.ts"
     },
     {
-      "name": "wechat-linux",
-      "kind": "binary",
-      "version": "4.1.13.23",
+      "name": "wechat-linux", "kind": "binary", "version": "4.1.13.23",
       "license": "Proprietary (Tencent)",
       "optional": true,
       "adapter": "packages/server/src/wechat.ts",
       "$comment": "可选：个人微信（Linux 官方版），只在用户主动开启后下载到数据目录，装进助理电脑的家目录卷；腾讯会原地替换安装包，SHA 不一致时拒绝安装，等每周升级流程更新这里",
       "assets": {
-        "x86_64": {
-          "url": "https://dldir1.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb",
-          "sha256": "b7d0f8d53e9f648bc2c77a6096a04100d008f2d9f0d3988a2a4859b5992aca0a"
-        },
-        "aarch64": {
-          "url": "https://dldir1.qq.com/weixin/Universal/Linux/WeChatLinux_arm64.deb",
-          "sha256": "51784a262c725ef1595dd833f456190e913583dd81c24dd8fe587532bc91c0dc"
-        }
+        "x86_64": { "url": "https://dldir1.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb", "sha256": "b7d0f8d53e9f648bc2c77a6096a04100d008f2d9f0d3988a2a4859b5992aca0a" },
+        "aarch64": { "url": "https://dldir1.qq.com/weixin/Universal/Linux/WeChatLinux_arm64.deb", "sha256": "51784a262c725ef1595dd833f456190e913583dd81c24dd8fe587532bc91c0dc" }
       }
     },
     {
-      "name": "@tencent-weixin/openclaw-weixin",
-      "kind": "npm",
-      "version": "2.4.10",
+      "name": "@tencent-weixin/openclaw-weixin", "kind": "npm", "version": "2.4.10",
       "license": "MIT",
       "adapter": "packages/server/src/channels/wechat-clawbot.ts",
       "shim": "packages/openclaw-shim",
@@ -473,9 +274,7 @@
       "note": "腾讯官方微信 ClawBot 插件：只复用协议层（api/cdn/media/send），OpenClaw SDK 由最小垫片提供"
     },
     {
-      "name": "@github/copilot",
-      "kind": "npm",
-      "version": "1.0.107",
+      "name": "@github/copilot", "kind": "npm", "version": "1.0.107",
       "license": "proprietary",
       "bin": "copilot",
       "executable": "node",
@@ -486,9 +285,7 @@
       "npmMetadata": "https://registry.npmjs.org/%40github%2Fcopilot/1.0.107"
     },
     {
-      "name": "@xai-official/grok",
-      "kind": "npm",
-      "version": "1.0.79",
+      "name": "@xai-official/grok", "kind": "npm", "version": "1.0.79",
       "license": "proprietary",
       "bin": "grok",
       "executable": "auto",
@@ -500,9 +297,7 @@
       "$comment": "Published entry is a Node shim; postinstall may replace it with native/symlink/hardlink. Installer must validate actual installed entry and choose native vs Node execution; no install or runtime validation in this research."
     },
     {
-      "name": "cursor",
-      "kind": "binary",
-      "source": "binary",
+      "name": "cursor", "kind": "binary", "source": "binary",
       "version": "2026.11.05",
       "license": "proprietary",
       "bin": "cursor-agent",
@@ -512,79 +307,17 @@
       "registryId": "cursor",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/cursor/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/darwin/arm64/agent-cli-package.tar.gz",
-          "sha256": "67847e47e3ebd32b64c3fb4e6f36d475f1971b76e033b0ed6c9e01a3c1b440d7",
-          "archive": "tar.gz",
-          "entry": "dist-package/node",
-          "size": 174484846,
-          "args": [
-            "dist-package/index.js"
-          ],
-          "executable": "binary"
-        },
-        "darwin-x64": {
-          "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/darwin/x64/agent-cli-package.tar.gz",
-          "sha256": "75f345ce7638ff136e5cd09c45c3b2de4e73e5f590b50655e01e826c02bd7cfa",
-          "archive": "tar.gz",
-          "entry": "dist-package/node",
-          "size": 182110953,
-          "args": [
-            "dist-package/index.js"
-          ],
-          "executable": "binary"
-        },
-        "linux-arm64": {
-          "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/linux/arm64/agent-cli-package.tar.gz",
-          "sha256": "131554bfdbf683d8ebfef83a2bb46ac4e5d060f198711040b07ed063c2471871",
-          "archive": "tar.gz",
-          "entry": "dist-package/node",
-          "size": 174742182,
-          "args": [
-            "dist-package/index.js"
-          ],
-          "executable": "binary"
-        },
-        "linux-x64": {
-          "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/linux/x64/agent-cli-package.tar.gz",
-          "sha256": "170b77786cbf4c93064d64fff12b71a178b968730561c64afc2e8e752535442e",
-          "archive": "tar.gz",
-          "entry": "dist-package/node",
-          "size": 176081904,
-          "args": [
-            "dist-package/index.js"
-          ],
-          "executable": "binary"
-        },
-        "win32-arm64": {
-          "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/windows/arm64/agent-cli-package.zip",
-          "sha256": "5f3672f3b855a7d8112fa330d05dcefee79f19d775da18973b7fe705c93fc64a",
-          "archive": "zip",
-          "entry": "dist-package/node.exe",
-          "size": 76694513,
-          "args": [
-            "dist-package/index.js"
-          ],
-          "executable": "binary"
-        },
-        "win32-x64": {
-          "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/windows/x64/agent-cli-package.zip",
-          "sha256": "c886cf57681e596163318814d1ec559b10ce81ca2d050aab7a6ad12592840184",
-          "archive": "zip",
-          "entry": "dist-package/node.exe",
-          "size": 79418789,
-          "args": [
-            "dist-package/index.js"
-          ],
-          "executable": "binary"
-        }
+        "darwin-arm64": { "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/darwin/arm64/agent-cli-package.tar.gz", "sha256": "67847e47e3ebd32b64c3fb4e6f36d475f1971b76e033b0ed6c9e01a3c1b440d7", "archive": "tar.gz", "entry": "dist-package/node", "size": 174484846, "args": [ "dist-package/index.js" ], "executable": "binary" },
+        "darwin-x64": { "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/darwin/x64/agent-cli-package.tar.gz", "sha256": "75f345ce7638ff136e5cd09c45c3b2de4e73e5f590b50655e01e826c02bd7cfa", "archive": "tar.gz", "entry": "dist-package/node", "size": 182110953, "args": [ "dist-package/index.js" ], "executable": "binary" },
+        "linux-arm64": { "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/linux/arm64/agent-cli-package.tar.gz", "sha256": "131554bfdbf683d8ebfef83a2bb46ac4e5d060f198711040b07ed063c2471871", "archive": "tar.gz", "entry": "dist-package/node", "size": 174742182, "args": [ "dist-package/index.js" ], "executable": "binary" },
+        "linux-x64": { "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/linux/x64/agent-cli-package.tar.gz", "sha256": "170b77786cbf4c93064d64fff12b71a178b968730561c64afc2e8e752535442e", "archive": "tar.gz", "entry": "dist-package/node", "size": 176081904, "args": [ "dist-package/index.js" ], "executable": "binary" },
+        "win32-arm64": { "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/windows/arm64/agent-cli-package.zip", "sha256": "5f3672f3b855a7d8112fa330d05dcefee79f19d775da18973b7fe705c93fc64a", "archive": "zip", "entry": "dist-package/node.exe", "size": 76694513, "args": [ "dist-package/index.js" ], "executable": "binary" },
+        "win32-x64": { "url": "https://downloads.cursor.com/lab/2026.11.05-86047df/windows/x64/agent-cli-package.zip", "sha256": "c886cf57681e596163318814d1ec559b10ce81ca2d050aab7a6ad12592840184", "archive": "zip", "entry": "dist-package/node.exe", "size": 79418789, "args": [ "dist-package/index.js" ], "executable": "binary" }
       },
       "$comment": "SHA256 calculated from static official archive download; not an independently published vendor checksum. Keep required archive files and relative layout; entry alone is insufficient. No execution/install/auth/runtime validation."
     },
     {
-      "name": "amp-cli-runtime",
-      "kind": "binary",
-      "source": "binary",
+      "name": "amp-cli-runtime", "kind": "binary", "source": "binary",
       "version": "0.0.1794441653-gbe68d4",
       "license": "Proprietary; https://ampcode.com/terms",
       "bin": "amp",
@@ -592,36 +325,11 @@
       "integrity": "",
       "adapter": "packages/server/src/cli-agents/native-amp.ts",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-darwin-arm64",
-          "sha256": "91a07721f4639743dd751a2390c0cfb8690a297700226d170a94f497f089595e",
-          "archive": "raw",
-          "entry": "amp"
-        },
-        "darwin-x64": {
-          "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-darwin-x64",
-          "sha256": "a37de99f81eca3a6f655db0d4170c53c14d14d95df8b45b8e34c07a603c6415e",
-          "archive": "raw",
-          "entry": "amp"
-        },
-        "linux-arm64": {
-          "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-linux-arm64",
-          "sha256": "d0f7458cac430916f8733d4866111d86ec5e772f4162093abe6034de8ffd12e9",
-          "archive": "raw",
-          "entry": "amp"
-        },
-        "linux-x64": {
-          "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-linux-x64",
-          "sha256": "54997a3965dee8dbf3164939950d6dc2860a33c1cccdec45eebeb1f50573d2e1",
-          "archive": "raw",
-          "entry": "amp"
-        },
-        "win32-x64": {
-          "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-windows-x64.exe",
-          "sha256": "8cac565d411619f8c0d1274365d3c036bb9cde50c44587245868e4b65782aaa4",
-          "archive": "raw",
-          "entry": "amp.exe"
-        }
+        "darwin-arm64": { "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-darwin-arm64", "sha256": "91a07721f4639743dd751a2390c0cfb8690a297700226d170a94f497f089595e", "archive": "raw", "entry": "amp" },
+        "darwin-x64": { "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-darwin-x64", "sha256": "a37de99f81eca3a6f655db0d4170c53c14d14d95df8b45b8e34c07a603c6415e", "archive": "raw", "entry": "amp" },
+        "linux-arm64": { "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-linux-arm64", "sha256": "d0f7458cac430916f8733d4866111d86ec5e772f4162093abe6034de8ffd12e9", "archive": "raw", "entry": "amp" },
+        "linux-x64": { "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-linux-x64", "sha256": "54997a3965dee8dbf3164939950d6dc2860a33c1cccdec45eebeb1f50573d2e1", "archive": "raw", "entry": "amp" },
+        "win32-x64": { "url": "https://static.ampcode.com/cli/0.0.1794441653-gbe68d4/amp-windows-x64.exe", "sha256": "8cac565d411619f8c0d1274365d3c036bb9cde50c44587245868e4b65782aaa4", "archive": "raw", "entry": "amp.exe" }
       },
       "unsupportedPlatforms": {
         "win32-arm64": "Official Amp runtime has no native Windows ARM64 distribution"
@@ -629,9 +337,7 @@
       "$comment": "Official install.sh/install.ps1 fixed-version raw URLs; SHA256 is the official <platform>-amp.sha256 for the uncompressed binary. On-demand official download only; runtime and adapter compatibility/keyring isolation not verified."
     },
     {
-      "name": "amp-acp",
-      "kind": "binary",
-      "source": "binary",
+      "name": "amp-acp", "kind": "binary", "source": "binary",
       "version": "0.12.0",
       "license": "Apache-2.0",
       "bin": "amp-acp",
@@ -641,36 +347,11 @@
       "registryId": "amp-acp",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/amp-acp/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-darwin-aarch64.tar.gz",
-          "sha256": "1c5f08f44f3711710769585855cefcdbaed53e4133c2263d59a368b5a1597151",
-          "archive": "tar.gz",
-          "entry": "amp-acp"
-        },
-        "darwin-x64": {
-          "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-darwin-x86_64.tar.gz",
-          "sha256": "4245776441b18c05621dd66376064e66aebba90806a0d787592ea558207c5a68",
-          "archive": "tar.gz",
-          "entry": "amp-acp"
-        },
-        "linux-arm64": {
-          "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-linux-aarch64.tar.gz",
-          "sha256": "f75b1f4a2adc1c243601952070eb24bbcfecf328692f799815b59efeb9791528",
-          "archive": "tar.gz",
-          "entry": "amp-acp"
-        },
-        "linux-x64": {
-          "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-linux-x86_64.tar.gz",
-          "sha256": "c25e3635159ee12f8a77bd775dd8a8fc21cc4d25a3a23483ffafec73ccb910fe",
-          "archive": "tar.gz",
-          "entry": "amp-acp"
-        },
-        "win32-x64": {
-          "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-windows-x86_64.zip",
-          "sha256": "7377158ddac570d50f1eb98e0ce39ca6ecf18990bf917c1930bf628509ae12b4",
-          "archive": "zip",
-          "entry": "amp-acp.exe"
-        }
+        "darwin-arm64": { "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-darwin-aarch64.tar.gz", "sha256": "1c5f08f44f3711710769585855cefcdbaed53e4133c2263d59a368b5a1597151", "archive": "tar.gz", "entry": "amp-acp" },
+        "darwin-x64": { "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-darwin-x86_64.tar.gz", "sha256": "4245776441b18c05621dd66376064e66aebba90806a0d787592ea558207c5a68", "archive": "tar.gz", "entry": "amp-acp" },
+        "linux-arm64": { "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-linux-aarch64.tar.gz", "sha256": "f75b1f4a2adc1c243601952070eb24bbcfecf328692f799815b59efeb9791528", "archive": "tar.gz", "entry": "amp-acp" },
+        "linux-x64": { "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-linux-x86_64.tar.gz", "sha256": "c25e3635159ee12f8a77bd775dd8a8fc21cc4d25a3a23483ffafec73ccb910fe", "archive": "tar.gz", "entry": "amp-acp" },
+        "win32-x64": { "url": "https://github.com/tao12345666333/amp-acp/releases/download/v0.12.0/amp-acp-windows-x86_64.zip", "sha256": "7377158ddac570d50f1eb98e0ce39ca6ecf18990bf917c1930bf628509ae12b4", "archive": "zip", "entry": "amp-acp.exe" }
       },
       "unsupportedPlatforms": {
         "win32-arm64": "No binary distribution in fixed official registry snapshot"
@@ -678,9 +359,7 @@
       "$comment": "Community Amp ACP wrapper by tao12345666333, listed in the official ACP registry; not a first-party Amp release."
     },
     {
-      "name": "devin",
-      "kind": "binary",
-      "source": "binary",
+      "name": "devin", "kind": "binary", "source": "binary",
       "version": "3000.12.32",
       "license": "proprietary",
       "bin": "devin",
@@ -690,55 +369,17 @@
       "registryId": "devin",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/devin/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-aarch64-apple-darwin.tar.gz",
-          "sha256": "97d2c8779795661cdf56326985373ae9776d3121bd3616b3817fd57f6e539342",
-          "archive": "tar.gz",
-          "entry": "bin/devin",
-          "size": 65913256
-        },
-        "darwin-x64": {
-          "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-x86_64-apple-darwin.tar.gz",
-          "sha256": "82a81d1a37261b9cd8af4a1bfc2ef1ee4858ad7fcb3e88d8905694338b752d2d",
-          "archive": "tar.gz",
-          "entry": "bin/devin",
-          "size": 70377190
-        },
-        "linux-arm64": {
-          "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-aarch64-unknown-linux.tar.gz",
-          "sha256": "73a7cb329d9dc6a1da9712c8ebf20c67d5ae60ef5fac7cbe86e46a7e8ff85a68",
-          "archive": "tar.gz",
-          "entry": "bin/devin",
-          "size": 67823615
-        },
-        "linux-x64": {
-          "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-x86_64-unknown-linux.tar.gz",
-          "sha256": "c4f5a4e277f67190daed2f032515219b1fbfcb2320f46140cf0ce70019d41c58",
-          "archive": "tar.gz",
-          "entry": "bin/devin",
-          "size": 71467369
-        },
-        "win32-arm64": {
-          "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-aarch64-pc-windows.zip",
-          "sha256": "68bd8639bda9df69ed6ba55d89e5e9a8d45450ae6e0300a243f43a2c97e2de63",
-          "archive": "zip",
-          "entry": "bin/devin.exe",
-          "size": 64546916
-        },
-        "win32-x64": {
-          "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-x86_64-pc-windows.zip",
-          "sha256": "071528ffe2822cc93d04931e9be384cb61a8910c33027c128b5e3992fdab99a0",
-          "archive": "zip",
-          "entry": "bin/devin.exe",
-          "size": 70413379
-        }
+        "darwin-arm64": { "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-aarch64-apple-darwin.tar.gz", "sha256": "97d2c8779795661cdf56326985373ae9776d3121bd3616b3817fd57f6e539342", "archive": "tar.gz", "entry": "bin/devin", "size": 65913256 },
+        "darwin-x64": { "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-x86_64-apple-darwin.tar.gz", "sha256": "82a81d1a37261b9cd8af4a1bfc2ef1ee4858ad7fcb3e88d8905694338b752d2d", "archive": "tar.gz", "entry": "bin/devin", "size": 70377190 },
+        "linux-arm64": { "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-aarch64-unknown-linux.tar.gz", "sha256": "73a7cb329d9dc6a1da9712c8ebf20c67d5ae60ef5fac7cbe86e46a7e8ff85a68", "archive": "tar.gz", "entry": "bin/devin", "size": 67823615 },
+        "linux-x64": { "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-x86_64-unknown-linux.tar.gz", "sha256": "c4f5a4e277f67190daed2f032515219b1fbfcb2320f46140cf0ce70019d41c58", "archive": "tar.gz", "entry": "bin/devin", "size": 71467369 },
+        "win32-arm64": { "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-aarch64-pc-windows.zip", "sha256": "68bd8639bda9df69ed6ba55d89e5e9a8d45450ae6e0300a243f43a2c97e2de63", "archive": "zip", "entry": "bin/devin.exe", "size": 64546916 },
+        "win32-x64": { "url": "https://static.devin.ai/cli/3000.12.32/devin-3000.12.32-x86_64-pc-windows.zip", "sha256": "071528ffe2822cc93d04931e9be384cb61a8910c33027c128b5e3992fdab99a0", "archive": "zip", "entry": "bin/devin.exe", "size": 70413379 }
       },
       "$comment": "SHA256 calculated from static official archive download; not an independently published vendor checksum. Keep required archive files and relative layout; entry alone is insufficient. No execution/install/auth/runtime validation."
     },
     {
-      "name": "goose",
-      "kind": "binary",
-      "source": "binary",
+      "name": "goose", "kind": "binary", "source": "binary",
       "version": "1.57.0",
       "license": "Apache-2.0",
       "bin": "goose",
@@ -748,57 +389,20 @@
       "registryId": "goose",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/goose/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-aarch64-apple-darwin.tar.bz2",
-          "sha256": "2fbafa227ab28654c47065f1c9ebcd12f527f017e30c08e618bc6fcf363d7935",
-          "archive": "tar.bz2",
-          "entry": "goose"
-        },
-        "darwin-x64": {
-          "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-apple-darwin.tar.bz2",
-          "sha256": "e48fe024891a4c272a89c74b9ae843d76a73229643c917b785b0680fef9c647a",
-          "archive": "tar.bz2",
-          "entry": "goose"
-        },
-        "linux-arm64": {
-          "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-aarch64-unknown-linux-gnu.tar.bz2",
-          "sha256": "17c6b090db6acc5605da904bbe19cc2765bc7a6786019d85a6d0a361de06dbf7",
-          "archive": "tar.bz2",
-          "entry": "goose"
-        },
-        "linux-x64": {
-          "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-unknown-linux-gnu.tar.bz2",
-          "sha256": "e54036f3b7f95d3b0d7854c09465af5ef52a28c7fa03d2497d0ea68a6382282d",
-          "archive": "tar.bz2",
-          "entry": "goose"
-        },
-        "linux-arm64-musl": {
-          "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-aarch64-unknown-linux-musl.tar.bz2",
-          "sha256": "26dc9be443e92760c4b74c85a0c9be327ac8b48f74cca0985398e8dfdbb7e0d4",
-          "archive": "tar.bz2",
-          "entry": "goose"
-        },
-        "linux-x64-musl": {
-          "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-unknown-linux-musl.tar.bz2",
-          "sha256": "90ac71084236e1a896098e26a4cb9c3e090de6eba30782886d64de839924a966",
-          "archive": "tar.bz2",
-          "entry": "goose"
-        },
-        "win32-x64": {
-          "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-pc-windows-msvc.zip",
-          "sha256": "1ab2117ceec37f95be4d3ad0cdb921d3e97fd8b0fa244046631ecf4b7619d502",
-          "archive": "zip",
-          "entry": "goose-package/goose.exe"
-        }
+        "darwin-arm64": { "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-aarch64-apple-darwin.tar.bz2", "sha256": "2fbafa227ab28654c47065f1c9ebcd12f527f017e30c08e618bc6fcf363d7935", "archive": "tar.bz2", "entry": "goose" },
+        "darwin-x64": { "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-apple-darwin.tar.bz2", "sha256": "e48fe024891a4c272a89c74b9ae843d76a73229643c917b785b0680fef9c647a", "archive": "tar.bz2", "entry": "goose" },
+        "linux-arm64": { "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-aarch64-unknown-linux-gnu.tar.bz2", "sha256": "17c6b090db6acc5605da904bbe19cc2765bc7a6786019d85a6d0a361de06dbf7", "archive": "tar.bz2", "entry": "goose" },
+        "linux-x64": { "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-unknown-linux-gnu.tar.bz2", "sha256": "e54036f3b7f95d3b0d7854c09465af5ef52a28c7fa03d2497d0ea68a6382282d", "archive": "tar.bz2", "entry": "goose" },
+        "linux-arm64-musl": { "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-aarch64-unknown-linux-musl.tar.bz2", "sha256": "26dc9be443e92760c4b74c85a0c9be327ac8b48f74cca0985398e8dfdbb7e0d4", "archive": "tar.bz2", "entry": "goose" },
+        "linux-x64-musl": { "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-unknown-linux-musl.tar.bz2", "sha256": "90ac71084236e1a896098e26a4cb9c3e090de6eba30782886d64de839924a966", "archive": "tar.bz2", "entry": "goose" },
+        "win32-x64": { "url": "https://github.com/block/goose/releases/download/v1.57.0/goose-x86_64-pc-windows-msvc.zip", "sha256": "1ab2117ceec37f95be4d3ad0cdb921d3e97fd8b0fa244046631ecf4b7619d502", "archive": "zip", "entry": "goose-package/goose.exe" }
       },
       "unsupportedPlatforms": {
         "win32-arm64": "No binary distribution in fixed official registry snapshot"
       }
     },
     {
-      "name": "@augmentcode/auggie",
-      "kind": "npm",
-      "version": "0.37.0",
+      "name": "@augmentcode/auggie", "kind": "npm", "version": "0.37.0",
       "license": "proprietary",
       "bin": "auggie",
       "executable": "node",
@@ -812,9 +416,7 @@
       }
     },
     {
-      "name": "autohand",
-      "kind": "binary",
-      "source": "binary",
+      "name": "autohand", "kind": "binary", "source": "binary",
       "version": "0.9.10",
       "license": "Apache-2.0",
       "bin": "autohand",
@@ -824,57 +426,20 @@
       "registryId": "autohand",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/autohand/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-macos-arm64.tar.gz",
-          "sha256": "bd3aa36d0e0c5bc1105ffafa5d4f4e1723a98255b6e7d9c7b5c8705fa87eddc0",
-          "archive": "tar.gz",
-          "entry": "autohand"
-        },
-        "darwin-x64": {
-          "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-macos-x64.tar.gz",
-          "sha256": "2d91db448f4b5623e78610d7e743137a81c3a83fc9a70da31a7dab1f9760d05d",
-          "archive": "tar.gz",
-          "entry": "autohand"
-        },
-        "linux-arm64": {
-          "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-arm64.tar.gz",
-          "sha256": "174db918844cf0a7c78ad8bbfaf33093f28a38f4951182a893075e75b819fac5",
-          "archive": "tar.gz",
-          "entry": "autohand"
-        },
-        "linux-x64": {
-          "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-x64.tar.gz",
-          "sha256": "dcec59cf889db661c7f6678efa554616ce80758fda7ab4d5c03f18e0645a5e8a",
-          "archive": "tar.gz",
-          "entry": "autohand"
-        },
-        "linux-arm64-musl": {
-          "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-arm64-musl.tar.gz",
-          "sha256": "de3ef40020ceed8a19e5478b0e38220d1aadcd76490997b7eb6c068709f4ed57",
-          "archive": "tar.gz",
-          "entry": "autohand"
-        },
-        "linux-x64-musl": {
-          "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-x64-musl.tar.gz",
-          "sha256": "1d799472884281f8767e08a3634980412651a578d42f4d84feedcb0931d69828",
-          "archive": "tar.gz",
-          "entry": "autohand"
-        },
-        "win32-x64": {
-          "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-windows-x64.zip",
-          "sha256": "4dbce386c61d860c323bbfbbdb851e15b35dfbb2aa4bb32b13b4d53e54a04419",
-          "archive": "zip",
-          "entry": "autohand.exe"
-        }
+        "darwin-arm64": { "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-macos-arm64.tar.gz", "sha256": "bd3aa36d0e0c5bc1105ffafa5d4f4e1723a98255b6e7d9c7b5c8705fa87eddc0", "archive": "tar.gz", "entry": "autohand" },
+        "darwin-x64": { "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-macos-x64.tar.gz", "sha256": "2d91db448f4b5623e78610d7e743137a81c3a83fc9a70da31a7dab1f9760d05d", "archive": "tar.gz", "entry": "autohand" },
+        "linux-arm64": { "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-arm64.tar.gz", "sha256": "174db918844cf0a7c78ad8bbfaf33093f28a38f4951182a893075e75b819fac5", "archive": "tar.gz", "entry": "autohand" },
+        "linux-x64": { "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-x64.tar.gz", "sha256": "dcec59cf889db661c7f6678efa554616ce80758fda7ab4d5c03f18e0645a5e8a", "archive": "tar.gz", "entry": "autohand" },
+        "linux-arm64-musl": { "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-arm64-musl.tar.gz", "sha256": "de3ef40020ceed8a19e5478b0e38220d1aadcd76490997b7eb6c068709f4ed57", "archive": "tar.gz", "entry": "autohand" },
+        "linux-x64-musl": { "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-linux-x64-musl.tar.gz", "sha256": "1d799472884281f8767e08a3634980412651a578d42f4d84feedcb0931d69828", "archive": "tar.gz", "entry": "autohand" },
+        "win32-x64": { "url": "https://github.com/autohandai/code-cli/releases/download/v0.9.10/autohand-windows-x64.zip", "sha256": "4dbce386c61d860c323bbfbbdb851e15b35dfbb2aa4bb32b13b4d53e54a04419", "archive": "zip", "entry": "autohand.exe" }
       },
       "unsupportedPlatforms": {
         "win32-arm64": "No binary distribution in fixed official registry snapshot"
       }
     },
     {
-      "name": "cline",
-      "kind": "npm",
-      "version": "3.0.74",
+      "name": "cline", "kind": "npm", "version": "3.0.74",
       "license": "Apache-2.0",
       "bin": "cline",
       "executable": "node",
@@ -885,9 +450,7 @@
       "npmMetadata": "https://registry.npmjs.org/cline/3.0.74"
     },
     {
-      "name": "droid",
-      "kind": "npm",
-      "version": "1.6.0",
+      "name": "droid", "kind": "npm", "version": "1.6.0",
       "license": "proprietary",
       "bin": "droid",
       "executable": "auto",
@@ -903,9 +466,7 @@
       "$comment": "Published entry is a Node shim; postinstall may replace it with native/symlink/hardlink. Installer must validate actual installed entry and choose native vs Node execution; no install or runtime validation in this research."
     },
     {
-      "name": "kilo",
-      "kind": "binary",
-      "source": "binary",
+      "name": "kilo", "kind": "binary", "source": "binary",
       "version": "7.8.27",
       "license": "MIT",
       "bin": "kilo",
@@ -915,57 +476,20 @@
       "registryId": "kilo",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/kilo/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-darwin-arm64.zip",
-          "sha256": "768c8358783c34b7309c212af86c546df472d6df7d6f3254d72efe6010a8ffc7",
-          "archive": "zip",
-          "entry": "kilo"
-        },
-        "darwin-x64": {
-          "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-darwin-x64.zip",
-          "sha256": "54fee6c1e309b795df2bb4c554208d7031c7a1f2a46cfcd21195736a9bcd2300",
-          "archive": "zip",
-          "entry": "kilo"
-        },
-        "linux-arm64": {
-          "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-arm64.tar.gz",
-          "sha256": "65491b899f62b07beafb3ce89b88b987a03197c88563afbf976d38fb78df5ff6",
-          "archive": "tar.gz",
-          "entry": "kilo"
-        },
-        "linux-x64": {
-          "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-x64.tar.gz",
-          "sha256": "4c08aa46dd87453a329f48b0f00d34d0fa7b8f0ac910fe8937814d4e8582de08",
-          "archive": "tar.gz",
-          "entry": "kilo"
-        },
-        "linux-arm64-musl": {
-          "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-arm64-musl.tar.gz",
-          "sha256": "b527c57bc4226ca36f314d61d31cb3ace6a06188fbead1d9c7ddf56a9a63e6d8",
-          "archive": "tar.gz",
-          "entry": "kilo"
-        },
-        "linux-x64-musl": {
-          "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-x64-musl.tar.gz",
-          "sha256": "ef06e63c72e0ed9874eabe094359b1d112fb778c6013ceffd3aaa537e6fc8101",
-          "archive": "tar.gz",
-          "entry": "kilo"
-        },
-        "win32-x64": {
-          "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-windows-x64.zip",
-          "sha256": "5d8fe8a8fcbff260ab50612f69721ef8544960c9317c97ce556698269b90d035",
-          "archive": "zip",
-          "entry": "kilo.exe"
-        }
+        "darwin-arm64": { "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-darwin-arm64.zip", "sha256": "768c8358783c34b7309c212af86c546df472d6df7d6f3254d72efe6010a8ffc7", "archive": "zip", "entry": "kilo" },
+        "darwin-x64": { "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-darwin-x64.zip", "sha256": "54fee6c1e309b795df2bb4c554208d7031c7a1f2a46cfcd21195736a9bcd2300", "archive": "zip", "entry": "kilo" },
+        "linux-arm64": { "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-arm64.tar.gz", "sha256": "65491b899f62b07beafb3ce89b88b987a03197c88563afbf976d38fb78df5ff6", "archive": "tar.gz", "entry": "kilo" },
+        "linux-x64": { "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-x64.tar.gz", "sha256": "4c08aa46dd87453a329f48b0f00d34d0fa7b8f0ac910fe8937814d4e8582de08", "archive": "tar.gz", "entry": "kilo" },
+        "linux-arm64-musl": { "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-arm64-musl.tar.gz", "sha256": "b527c57bc4226ca36f314d61d31cb3ace6a06188fbead1d9c7ddf56a9a63e6d8", "archive": "tar.gz", "entry": "kilo" },
+        "linux-x64-musl": { "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-linux-x64-musl.tar.gz", "sha256": "ef06e63c72e0ed9874eabe094359b1d112fb778c6013ceffd3aaa537e6fc8101", "archive": "tar.gz", "entry": "kilo" },
+        "win32-x64": { "url": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.27/kilo-windows-x64.zip", "sha256": "5d8fe8a8fcbff260ab50612f69721ef8544960c9317c97ce556698269b90d035", "archive": "zip", "entry": "kilo.exe" }
       },
       "unsupportedPlatforms": {
         "win32-arm64": "No binary distribution in fixed official registry snapshot"
       }
     },
     {
-      "name": "@moonshot-ai/kimi-code",
-      "kind": "npm",
-      "version": "2.5.2",
+      "name": "@moonshot-ai/kimi-code", "kind": "npm", "version": "2.5.2",
       "license": "MIT",
       "bin": "kimi",
       "executable": "node",
@@ -976,9 +500,7 @@
       "npmMetadata": "https://registry.npmjs.org/%40moonshot-ai%2Fkimi-code/2.5.2"
     },
     {
-      "name": "kiro",
-      "kind": "binary",
-      "source": "binary",
+      "name": "kiro", "kind": "binary", "source": "binary",
       "version": "3.0.0",
       "license": "proprietary",
       "bin": "kiro-cli",
@@ -988,42 +510,12 @@
       "registryId": "kiro",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/kiro/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-universal-darwin.tar.gz",
-          "sha256": "fa32d8f2054d79642922db696683630114b2cea99a2c7f655becd923afe33ccf",
-          "archive": "tar.gz",
-          "entry": "kirocli/bin/kiro-cli"
-        },
-        "darwin-x64": {
-          "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-universal-darwin.tar.gz",
-          "sha256": "fa32d8f2054d79642922db696683630114b2cea99a2c7f655becd923afe33ccf",
-          "archive": "tar.gz",
-          "entry": "kirocli/bin/kiro-cli"
-        },
-        "linux-arm64": {
-          "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-aarch64-linux.tar.gz",
-          "sha256": "ee719fcf8d1166a44eb543e9acada6e2766cf13765787612336d0a43f3903766",
-          "archive": "tar.gz",
-          "entry": "kirocli/bin/kiro-cli"
-        },
-        "linux-x64": {
-          "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-x86_64-linux.tar.gz",
-          "sha256": "2ebb8688b84765e4baf46d6e28b3e79780e7724e198591c22d0528d03a88a282",
-          "archive": "tar.gz",
-          "entry": "kirocli/bin/kiro-cli"
-        },
-        "linux-arm64-musl": {
-          "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-aarch64-linux-musl.zip",
-          "sha256": "374cdf12c03ccd1c7d04a2e911a0f0b89277a3750c52b6cf10f44236fabb6fd9",
-          "archive": "zip",
-          "entry": "kirocli/bin/kiro-cli"
-        },
-        "linux-x64-musl": {
-          "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-x86_64-linux-musl.zip",
-          "sha256": "f11185c3edb2a9b80aa3b3f407e3fd6f003175c07ea9d83804d74f298d24eba3",
-          "archive": "zip",
-          "entry": "kirocli/bin/kiro-cli"
-        }
+        "darwin-arm64": { "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-universal-darwin.tar.gz", "sha256": "fa32d8f2054d79642922db696683630114b2cea99a2c7f655becd923afe33ccf", "archive": "tar.gz", "entry": "kirocli/bin/kiro-cli" },
+        "darwin-x64": { "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-universal-darwin.tar.gz", "sha256": "fa32d8f2054d79642922db696683630114b2cea99a2c7f655becd923afe33ccf", "archive": "tar.gz", "entry": "kirocli/bin/kiro-cli" },
+        "linux-arm64": { "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-aarch64-linux.tar.gz", "sha256": "ee719fcf8d1166a44eb543e9acada6e2766cf13765787612336d0a43f3903766", "archive": "tar.gz", "entry": "kirocli/bin/kiro-cli" },
+        "linux-x64": { "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-x86_64-linux.tar.gz", "sha256": "2ebb8688b84765e4baf46d6e28b3e79780e7724e198591c22d0528d03a88a282", "archive": "tar.gz", "entry": "kirocli/bin/kiro-cli" },
+        "linux-arm64-musl": { "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-aarch64-linux-musl.zip", "sha256": "374cdf12c03ccd1c7d04a2e911a0f0b89277a3750c52b6cf10f44236fabb6fd9", "archive": "zip", "entry": "kirocli/bin/kiro-cli" },
+        "linux-x64-musl": { "url": "https://prod.download.cli.kiro.dev/stable/3.0.0/kirocli-x86_64-linux-musl.zip", "sha256": "f11185c3edb2a9b80aa3b3f407e3fd6f003175c07ea9d83804d74f298d24eba3", "archive": "zip", "entry": "kirocli/bin/kiro-cli" }
       },
       "unsupportedPlatforms": {
         "win32-arm64": "No binary distribution in fixed official registry snapshot",
@@ -1031,9 +523,7 @@
       }
     },
     {
-      "name": "mistral-vibe",
-      "kind": "binary",
-      "source": "binary",
+      "name": "mistral-vibe", "kind": "binary", "source": "binary",
       "version": "3.1.0",
       "license": "Apache-2.0",
       "bin": "vibe-acp",
@@ -1043,45 +533,18 @@
       "registryId": "mistral-vibe",
       "registrySource": "https://raw.githubusercontent.com/agentclientprotocol/registry/4e23bad29bbbcc0d4bf8ee4fa358b5f952b637c7/mistral-vibe/agent.json",
       "assets": {
-        "darwin-arm64": {
-          "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-darwin-aarch64-3.1.0.tar.gz",
-          "sha256": "c56ec63bd6bcd60591bee441cf31f3fe555da493275a1756b2f5152039f65ec4",
-          "archive": "tar.gz",
-          "entry": "vibe-acp"
-        },
-        "darwin-x64": {
-          "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-darwin-x86_64-3.1.0.tar.gz",
-          "sha256": "6a7e3399f344e43ad38851b56cbff522cde5af714fca1139c5d04d778ba2dea9",
-          "archive": "tar.gz",
-          "entry": "vibe-acp"
-        },
-        "linux-arm64": {
-          "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-aarch64-3.1.0.tar.gz",
-          "sha256": "96276b6d7cc49473e48a79f95c397a05dc7f8b1d5c459893562e0dd533112074",
-          "archive": "tar.gz",
-          "entry": "vibe-acp"
-        },
-        "linux-x64": {
-          "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-x86_64-3.1.0.tar.gz",
-          "sha256": "31e03174516ddc1b8dc2a229a3085ba59a50f4b380753a510ebb204730da4def",
-          "archive": "tar.gz",
-          "entry": "vibe-acp"
-        },
-        "win32-x64": {
-          "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-windows-x86_64-3.1.0.zip",
-          "sha256": "2b65e70d0dc5cc0a5edba0ae836b225edf2068b6aebd321f047ccfae32275416",
-          "archive": "zip",
-          "entry": "vibe-acp.exe"
-        }
+        "darwin-arm64": { "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-darwin-aarch64-3.1.0.tar.gz", "sha256": "c56ec63bd6bcd60591bee441cf31f3fe555da493275a1756b2f5152039f65ec4", "archive": "tar.gz", "entry": "vibe-acp" },
+        "darwin-x64": { "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-darwin-x86_64-3.1.0.tar.gz", "sha256": "6a7e3399f344e43ad38851b56cbff522cde5af714fca1139c5d04d778ba2dea9", "archive": "tar.gz", "entry": "vibe-acp" },
+        "linux-arm64": { "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-aarch64-3.1.0.tar.gz", "sha256": "96276b6d7cc49473e48a79f95c397a05dc7f8b1d5c459893562e0dd533112074", "archive": "tar.gz", "entry": "vibe-acp" },
+        "linux-x64": { "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-x86_64-3.1.0.tar.gz", "sha256": "31e03174516ddc1b8dc2a229a3085ba59a50f4b380753a510ebb204730da4def", "archive": "tar.gz", "entry": "vibe-acp" },
+        "win32-x64": { "url": "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-windows-x86_64-3.1.0.zip", "sha256": "2b65e70d0dc5cc0a5edba0ae836b225edf2068b6aebd321f047ccfae32275416", "archive": "zip", "entry": "vibe-acp.exe" }
       },
       "unsupportedPlatforms": {
         "win32-arm64": "No binary distribution in fixed official registry snapshot"
       }
     },
     {
-      "name": "@qwen-code/qwen-code",
-      "kind": "npm",
-      "version": "0.27.0",
+      "name": "@qwen-code/qwen-code", "kind": "npm", "version": "0.27.0",
       "license": "Apache-2.0",
       "bin": "qwen",
       "executable": "node",

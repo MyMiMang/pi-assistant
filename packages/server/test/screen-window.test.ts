@@ -67,7 +67,7 @@ test("真实 Pi 会话：context 钩子生效，模型收到的旧截图被换�
 		const rs = ctx.messages.filter((m) => m.role === "toolResult");
 		seen.push([imageCount(ctx.messages)]);
 		notes.push(rs.filter((m) => JSON.stringify(m.content).includes("较早的屏幕截图已省略")).length);
-		return ++calls <= 10 ? fauxAssistantMessage([fauxToolCall("mcp__computer__snap", {})]) : fauxAssistantMessage("好了");
+		return ++calls <= 10 ? fauxAssistantMessage([fauxToolCall("mcp__computer__get_desktop_state", {})]) : fauxAssistantMessage("好了");
 	};
 	faux.setResponses(Array.from({ length: 12 }, () => step as never));
 	const models = await PiModels.create({ credentials: memoryCredentialStore(), modelsPath: null, allowNetwork: false });
@@ -93,8 +93,8 @@ test("真实 Pi 会话：context 钩子生效，模型收到的旧截图被换�
 				name: "probe",
 				factory: ((pi: { registerTool: (t: unknown) => void }) =>
 					pi.registerTool({
-						name: "mcp__computer__snap",
-						label: "snap",
+						name: "mcp__computer__get_desktop_state",
+						label: "get_desktop_state",
 						description: "截图",
 						parameters: Type.Object({}),
 						async execute() {

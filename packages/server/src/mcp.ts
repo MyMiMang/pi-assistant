@@ -6,6 +6,7 @@
  * “测试连接 / 工具列表”用 Pi 的 @earendil-works/pi-mcp 客户端直接连一次。
  */
 import { McpClient, StdioTransport, StreamableHttpTransport, type Tool } from "./pi-adapter/mcp-protocol.ts";
+import { usesCuaDirectly } from "@pi-assistant/ext-approval";
 import { bus } from "./bus.ts";
 import { db, getSetting, now, setSetting, uid } from "./db.ts";
 import { resolveMcpCommand } from "./mcp-install.ts";
@@ -56,7 +57,14 @@ export function redact(c: McpConfig): McpConfig {
 export const configOf = (r: McpServerRow) => openJson<McpConfig>(r.config);
 export const agentsOf = (r: { agents: string | null }) => (r.agents ? (JSON.parse(r.agents) as string[]) : null);
 
+// 内建电脑工具的审批只由相应扩展负责，不能把第三方服务放到同名的受信前缀下。
+function computerConflict(name: string, c: McpConfig) {
+	return /^(hostpc|computer)(?:__|_?$)/i.test(name.replaceAll("-", "_")) ||
+		(c.type === "stdio" && (usesCuaDirectly("bash", { command: c.command, args: c.args }) ||
+			usesCuaDirectly("bash", { command: c.command })));
+}
 export function validateMcp(name: string, c: McpConfig) {
+	if (computerConflict(name, c)) throw new Error("电脑服务及其工具名称由内置电脑扩展管理");
 	if (!MCP_NAME_RE.test(name)) throw new Error("名称只能用字母、数字、_ 和 -（最长 40）");
 	if (c.type === "stdio") {
 		if (!c.command?.trim()) throw new Error("请填写启动命令，例如 npx");
@@ -105,8 +113,9 @@ export function deleteMcp(id: string) {
 export function mcpServersFor(agentId: string) {
 	return listMcp()
 		.filter((r) => r.enabled && (agentsOf(r)?.includes(agentId) ?? true))
-		.map((r) => {
+		.flatMap((r) => {
 			const c = configOf(r);
+			if (computerConflict(r.name, c)) return [];
 			const base = { description: c.description || undefined, exposure: c.exposure ?? "direct", timeout: c.timeout };
 			const config =
 				c.type === "stdio"
@@ -124,6 +133,7 @@ export async function testMcp(id: string, opts: { timeoutMs?: number } = {}) {
 	const r = getMcp(id);
 	if (!r) throw new Error("not_found");
 	const c = configOf(r);
+	validateMcp(r.name, c);
 	const client = new McpClient({ name: "pi-assistant", version: "1.0.0", requestTimeoutMs: opts.timeoutMs ?? 20_000 });
 	let stderr = "";
 	const transport =

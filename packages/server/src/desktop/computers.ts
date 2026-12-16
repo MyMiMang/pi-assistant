@@ -52,6 +52,15 @@ export function mainScreenDecision(agentId: string, lease: Lease | undefined, no
 	return busy(lease.agentId) ? "contention" : "ok";
 }
 
+// 端口选择、建屏、指派和释放是同一台电脑上的一个事务。失败不毒化下一项。
+const screenTails = new Map<string, Promise<void>>();
+export function screenTransaction<T>(cid: string, action: () => Promise<T>): Promise<T> {
+	const next = (screenTails.get(cid) ?? Promise.resolve()).then(action);
+	const tail = next.then(() => {}, () => {});
+	screenTails.set(cid, tail);
+	return next.finally(() => { if (screenTails.get(cid) === tail) screenTails.delete(cid); });
+}
+
 /** 屏幕列表给模型 / 界面看的说明 */
 export function describeScreens(screens: { key: string; agentId?: string }[], me: string, mine: string, name: (agentId: string) => string) {
 	return screens

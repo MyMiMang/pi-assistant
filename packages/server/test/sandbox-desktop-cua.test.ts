@@ -68,9 +68,26 @@ test("容器 Dockerfile 与主/副屏导出完全复用四项 CUA_DRIVER_ENV 安
 test("Python 中继对子进程环境注入完全一致的四项安全值", () => {
   const text = source(`${sandbox}/pia-cua-mcp`);
   for (const [key, value] of Object.entries(CUA_DRIVER_ENV)) {
-    assert.match(text, new RegExp(`["']${key}["']\\s*[:,]\\s*["']${value}["']`), key);
+    assert.match(text, new RegExp(`os\\.environ\\[["']${key}["']\\]\\s*=\\s*["']${value}["']`), key);
   }
   assert.match(text, /os\.environ|env\s*=/);
+});
+
+test("固定官方 0.76.3 的五个平台归档及独立核验过的 SHA256，冒烟路径可用", () => {
+  const c = JSON.parse(source("third-party.json")).components.find((item: { name: string }) => item.name === binary);
+  assert.equal(c.version, "0.76.3");
+  assert.equal(c.checksums, "SHA256SUMS");
+  assert.equal(c.tagPrefix, "cua-driver-rs-v");
+  assert.ok(existsSync(join(root, c.smoke)));
+  const expected: Record<string, string> = {
+    "linux-x64": "51961012e8789e25049085e0c2190c6d2ebda5eef2b8215e4260cb7a99c020fc",
+    "linux-arm64": "643bdd302a45a47abc7f9d92376060f39f977ecb6d10c05c50cd0547eb263f18",
+    "darwin": "75152a94d69f0fd3577aeb0c49049e4912af0e5e59c4976cddede0938c7f6bbb",
+    "win-x64": "be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4",
+    "win-arm64": "7c56a0191809dc0ad43db84d7d2d4c77151236d3025cbcd9d549cd47d91e2b44",
+  };
+  assert.deepEqual(Object.keys(c.assets).sort(), Object.keys(expected).sort());
+  for (const [key, sha] of Object.entries(expected)) assert.equal(c.assets[key].sha256, sha);
 });
 
 test("归档脚本 import 不联网、不运行 CLI、不写默认输出", async (t) => {
@@ -181,22 +198,22 @@ test("官方 SHA256SUMS 与 third-party 固定 SHA256 必须同时成立", () =>
   assert.throws(() => verifyCuaArchive(bytes, sums + sums, asset, hash), /不唯一/);
 });
 
-test("Python 中继的四条默认赋值仅补缺失环境，启动行继续隐式继承", () => {
+test("Python 中继强制覆盖四项安全设置，保留无关环境，子进程继承", () => {
   const python = `import ast,json,sys,types
 payload=json.load(sys.stdin); tree=ast.parse(payload['source']); expected=payload['expected']; selected=[]
 for n in tree.body:
-    if not isinstance(n,ast.Expr) or not isinstance(n.value,ast.Call): continue
-    c=n.value
-    if ast.unparse(c.func)!='os.environ.setdefault': continue
-    assert len(c.args)==2 and not c.keywords
-    key,value=map(ast.literal_eval,c.args); assert expected[key]==value
+    if not isinstance(n,ast.Assign) or len(n.targets)!=1: continue
+    target=n.targets[0]
+    if not isinstance(target,ast.Subscript) or ast.unparse(target.value)!='os.environ': continue
+    key=ast.literal_eval(target.slice)
+    assert ast.literal_eval(n.value)==expected[key]
     selected.append(n)
 assert len(selected)==len(expected)==4
 calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and ast.unparse(n.func)=='subprocess.Popen']
 assert len(calls)==1 and not any(k.arg=='env' for k in calls[0].keywords)
 code=compile(ast.Module(body=selected,type_ignores=[]),'defaults-only','exec')
-first=next(iter(expected)); results=[]
-for prior in ({},{first:'explicit-value','UNRELATED':'retained'}):
+results=[]
+for prior in ({},{**dict.fromkeys(expected,'unsafe'),'UNRELATED':'retained'}):
     scope={'os':types.SimpleNamespace(environ=dict(prior))}; exec(code,scope)
     results.append(scope['os'].environ)
 print(json.dumps(results))`;
@@ -204,7 +221,7 @@ print(json.dumps(results))`;
     input: JSON.stringify({ source: source(`${sandbox}/pia-cua-mcp`), expected: CUA_DRIVER_ENV }), encoding: "utf8", timeout: 10_000,
   }));
   assert.deepEqual(missing, CUA_DRIVER_ENV);
-  assert.deepEqual(explicit, { ...CUA_DRIVER_ENV, [Object.keys(CUA_DRIVER_ENV)[0]!]: "explicit-value", UNRELATED: "retained" });
+  assert.deepEqual(explicit, { ...CUA_DRIVER_ENV, UNRELATED: "retained" });
 });
 
 test("nerdctl 新版环境门禁必须显式启用，旧镜像路径零新增调用", (t) => {
