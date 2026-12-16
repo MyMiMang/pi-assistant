@@ -1,5 +1,5 @@
-- [待发布(beta.129)] [唯一终身主会话全栈](design/one-agent-architecture.md)（[0045](decisions/0045-one-agent-entry.md)）：核心引擎、记忆分流、自主复盘、隔离自迭代与无损切换接入；见 [beta.129](release-notes/v0.1.0-beta.129.md)。
-- [待发布(beta.129)] 电脑操控 CUA 全链路加固与本机驱动升至 0.76.3（暂停双检、结构化敏感拦截、防串屏、60 秒超时与实例权限直查）；见 [beta.129](release-notes/v0.1.0-beta.129.md)。
+- [已发布(beta.129)，真机待实测] [唯一终身主会话全栈](design/one-agent-architecture.md)（[0045](decisions/0045-one-agent-entry.md)）：核心引擎、记忆分流、自主复盘、隔离自迭代与无损切换接入；见 [beta.129](release-notes/v0.1.0-beta.129.md)。
+- [已发布(beta.129)，真机待实测] 电脑操控 CUA 全链路加固与本机驱动升至 0.76.3（暂停双检、结构化敏感拦截、防串屏、60 秒超时与实例权限直查）；见 [beta.129](release-notes/v0.1.0-beta.129.md)。
 - [已发布(beta.128)，真机待实测] 界面卡死与跨对话串台全量修复、上下文整理防自毁加固及后台唤醒/跟进可靠性修复（侧栏拖拽/分栏条/大图/拖文件/弹窗防锁死、整理红字与全仓跨聊状态隔离、CLI 扩窗校准不中断整理、跟进诚实反馈与孤儿占位清理、预检窗唤醒队列与帮手通知防死锁）；见 [beta.128](release-notes/v0.1.0-beta.128.md)。
 - [已发布(beta.127)，真机待实测] 跨助理委派状态机与双向同步重构：执行代次与单调版本防倒写、断线重连同步、调用方补投/持久已处理、目标侧显式继续与唯一匹配非阻塞补关联；见 [beta.127](release-notes/v0.1.0-beta.127.md)。
 - [已发布(beta.127)，真机待实测] 本机编程工具上下文窗口官方获取、运行期校准与条件可调：Codex/Claude Code（仅压缩阈值）/OpenCode 可调，Antigravity 与原生 ACP 只读；见 [beta.127](release-notes/v0.1.0-beta.127.md)。
